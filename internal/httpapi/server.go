@@ -60,6 +60,12 @@ type Server struct {
 	// for those two DB operations — never across blob I/O.
 	uploadMu sync.Mutex
 
+	// uploadTimeout is NOTEROOT_UPLOAD_TIMEOUT, parsed once at startup.
+	// uploadResource extends its request's read/write deadline to this
+	// value via http.ResponseController so a large attachment isn't cut
+	// off by the much shorter default ReadTimeout/WriteTimeout (#114).
+	uploadTimeout time.Duration
+
 	stopGC     func()
 	stopBackup func()
 }
@@ -293,6 +299,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	readTimeout := parseDuration(cfg.ReadTimeout, "ReadTimeout", 10*time.Second)
 	writeTimeout := parseDuration(cfg.WriteTimeout, "WriteTimeout", 10*time.Second)
 	idleTimeout := parseDuration(cfg.IdleTimeout, "IdleTimeout", 60*time.Second)
+	s.uploadTimeout = parseDuration(cfg.UploadTimeout, "UploadTimeout", 5*time.Minute)
 
 	// Build dynamic connect-src: add S3 and Slink endpoints so the browser
 	// can send presigned PUTs to S3 and file uploads to Slink without the

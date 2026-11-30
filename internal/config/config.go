@@ -85,6 +85,12 @@ type Config struct {
 	// IdleTimeout is the maximum amount of time to wait for the next request when keep-alive is enabled.
 	// Defaults to "60s" if not set.
 	IdleTimeout string
+	// UploadTimeout overrides ReadTimeout/WriteTimeout for the resource
+	// upload route only, where a large attachment on a slow connection
+	// can easily exceed the short general-purpose timeout above and get
+	// cut off mid-transfer (surfacing as a 504 to the client — #114).
+	// Defaults to "5m" if not set.
+	UploadTimeout string
 	// MaxHeaderBytes is the maximum size of the request headers.
 	// Defaults to 1 << 16 (65536) if not set.
 	MaxHeaderBytes int
@@ -183,6 +189,7 @@ func Load() (Config, error) {
 		ReadTimeout:    env("NOTEROOT_READ_TIMEOUT", "10s"),
 		WriteTimeout:   env("NOTEROOT_WRITE_TIMEOUT", "10s"),
 		IdleTimeout:    env("NOTEROOT_IDLE_TIMEOUT", "60s"),
+		UploadTimeout:  env("NOTEROOT_UPLOAD_TIMEOUT", "5m"),
 		MaxHeaderBytes: envInt("NOTEROOT_MAX_HEADER_BYTES", 1<<16),
 
 		BreakerThreshold: envInt("NOTEROOT_BREAKER_THRESHOLD", 5),

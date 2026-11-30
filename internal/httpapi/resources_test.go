@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -228,6 +230,104 @@ func TestUpload_unknownSize_chargedPolicyMax(t *testing.T) {
 	srv.http.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusInsufficientStorage {
 		t.Errorf("status = %d, want 507 (unknown size charged at policy max)", rec.Code)
+	}
+}
+
+// --- Corruption check via client-declared checksum (#114) ---
+
+func TestUpload_checksumMatch_succeeds(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	content := []byte("checksum me")
+	sum := sha256.Sum256(content)
+	sha := hex.EncodeToString(sum[:])
+
+	target := "/n/work/resources?filename=ok.txt"
+	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(content))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Content-SHA256", sha)
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var raw map[string]any
+	decodeJSON(t, rec, &raw)
+	if raw["sha"] != sha {
+		t.Errorf("sha = %v, want %v", raw["sha"], sha)
+	}
+}
+
+// A declared checksum that doesn't match what was actually received is
+// treated as a transfer corrupted in flight: the upload is rejected and
+// the newly-written blob is removed rather than left orphaned.
+func TestUpload_checksumMismatch_rejectedAndCleanedUp(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	content := []byte("actual bytes received")
+	wrongSHA := strings.Repeat("a", 64)
+
+	target := "/n/work/resources?filename=bad.txt"
+	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(content))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Content-SHA256", wrongSHA)
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422, body = %s", rec.Code, rec.Body.String())
+	}
+
+	sum := sha256.Sum256(content)
+	actualSHA := hex.EncodeToString(sum[:])
+	stats := httptest.NewRequest(http.MethodGet, "/n/work/resources/stats", nil)
+	srec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(srec, stats)
+	var resp map[string]any
+	decodeJSON(t, srec, &resp)
+	if used, _ := resp["usedBytes"].(float64); used != 0 {
+		t.Errorf("usedBytes = %v, want 0 (rejected upload must not count against quota)", resp["usedBytes"])
+	}
+
+	// The blob itself must have been removed, not left orphaned.
+	getReq := httptest.NewRequest(http.MethodGet, "/n/work/resources/"+actualSHA, nil)
+	getRec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusNotFound {
+		t.Errorf("GET of corrupted blob status = %d, want 404 (blob should have been deleted)", getRec.Code)
+	}
+}
+
+// A checksum mismatch on a dedup hit must not delete the pre-existing
+// blob: the bytes this request actually received hashed to content that
+// was already stored by someone else, and that content is fine.
+func TestUpload_checksumMismatch_dedupHitNotDeleted(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	content := []byte("shared content")
+	sum := sha256.Sum256(content)
+	sha := hex.EncodeToString(sum[:])
+
+	// First upload establishes the blob, no checksum header involved.
+	rec1 := postResource(t, srv, "work", "first.txt", "text/plain", content)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("first upload: %d", rec1.Code)
+	}
+
+	// Second upload: same bytes (so it's a dedup hit), but declares a
+	// wrong checksum.
+	target := "/n/work/resources?filename=second.txt"
+	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(content))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Content-SHA256", strings.Repeat("b", 64))
+	rec2 := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422, body = %s", rec2.Code, rec2.Body.String())
+	}
+
+	// The blob from the first (legitimate) upload must still be there.
+	getReq := httptest.NewRequest(http.MethodGet, "/n/work/resources/"+sha, nil)
+	getRec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Errorf("GET of pre-existing blob status = %d, want 200 (must not be deleted by an unrelated mismatch)", getRec.Code)
 	}
 }
 

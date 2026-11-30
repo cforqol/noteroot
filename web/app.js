@@ -1,5 +1,5 @@
 import { VimWasm, checkBrowserCompatibility } from '/vim/vimwasm.js';
-import { uploadURL, markdownFor, rewriteImageThumbs, presignUpload, thumbURL, resolveAttachmentFilename } from '/lib/upload.js';
+import { uploadURL, markdownFor, rewriteImageThumbs, presignUpload, thumbURL, resolveAttachmentFilename, MAX_UPLOAD_SIZE } from '/lib/upload.js';
 import {
   getVimModeState,
   recordVimFailure,
@@ -3222,6 +3222,13 @@ window.addEventListener("resize", () => {
 
 async function uploadResource(file) {
   if (!slug) throw new Error("no notebook selected");
+  if (file.size > MAX_UPLOAD_SIZE) {
+    await infoDialog({
+      title: "File too large",
+      message: `"${file.name}" is ${humanSize(file.size)}, over the ${humanSize(MAX_UPLOAD_SIZE)} upload limit.`,
+    });
+    throw new Error(`file too large: ${humanSize(file.size)} > ${humanSize(MAX_UPLOAD_SIZE)} limit`);
+  }
   const pre = await presignUpload(slug, file);
   if (pre.mode === "exists") {
     return { sha: pre.sha, filename: file.name, mime: file.type, created: false };
@@ -3229,9 +3236,13 @@ async function uploadResource(file) {
   if (pre.mode === "s3") return pre.result;
   if (pre.mode === "error") throw new Error(pre.error);
   const url = uploadURL(slug, file.name);
+  const headers = { "Content-Type": file.type || "application/octet-stream" };
+  // Forward the sha presignUpload already computed so the server can
+  // catch a transfer corrupted in flight (#114).
+  if (pre.sha) headers["X-Content-SHA256"] = pre.sha;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": file.type || "application/octet-stream" },
+    headers,
     body: file,
   });
   if (!res.ok) {

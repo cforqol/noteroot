@@ -183,6 +183,19 @@ func (s *Server) globalUsedAndReserved(ctx context.Context) (used, reserved int6
 // The flow is: policy → journal.Begin → store.Put → journal.Commit.
 // Any failure aborts the journal entry and returns a structured error.
 func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
+	// Override the server-wide ReadTimeout/WriteTimeout, which are sized
+	// for ordinary API calls, with the longer UploadTimeout for this
+	// request only — a large attachment on a slow connection can easily
+	// run past 10s without this (#114). Unsupported on ResponseWriters
+	// that don't expose the underlying connection (e.g. in tests); that
+	// error is intentionally ignored, same as the stdlib examples do.
+	if s.uploadTimeout > 0 {
+		deadline := time.Now().Add(s.uploadTimeout)
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline)
+	}
+
 	nb, ok := s.reg.Get(r.PathValue("slug"))
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
@@ -305,10 +318,32 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	// Verify size matches what policy allowed (guards against a lying
 	// Content-Length that snuck past MaxBytesReader).
 	if size > 0 && storedSize != size {
-		_ = store.Delete(sha)
+		if created {
+			_ = store.Delete(sha)
+		}
 		_ = journal.Abort(entryID)
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": fmt.Sprintf("size mismatch: declared %d, stored %d", size, storedSize),
+		})
+		return
+	}
+
+	// Corruption check (#114): the client may already have computed a
+	// sha256 of the file locally (app.js's presignUpload() does this to
+	// probe for dedup/S3 even when the eventual upload is a direct
+	// server-side one) and declares it here. store.Put's sha is derived
+	// from the bytes actually received, so comparing the two catches a
+	// transfer mangled in flight that a size check alone would miss.
+	// Only delete the just-written blob (created) — never a dedup hit,
+	// which is unrelated pre-existing content that happens to share the
+	// (wrong) hash the corrupted bytes landed on.
+	if want := strings.ToLower(r.Header.Get("X-Content-SHA256")); want != "" && want != sha {
+		if created {
+			_ = store.Delete(sha)
+		}
+		_ = journal.Abort(entryID)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "upload corrupted in transit: checksum mismatch, please retry",
 		})
 		return
 	}

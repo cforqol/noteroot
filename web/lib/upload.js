@@ -7,6 +7,15 @@
  */
 
 /**
+ * Maximum single-file upload size the server will accept (mirrors
+ * resources.DefaultMaxSize in internal/resources/policy.go). Checking
+ * this client-side before a transfer starts lets the UI warn
+ * immediately instead of the user waiting through a large upload that
+ * the server will reject with 413 anyway (#114).
+ */
+export const MAX_UPLOAD_SIZE = 50 * 1024 * 1024;
+
+/**
  * Build the upload URL for a notebook and filename.
  */
 export function uploadURL(slug, filename) {
@@ -239,7 +248,10 @@ export async function presignUpload(slug, file, deps = {}) {
   const body = await presignRes.json();
 
   if (body.exists) return { mode: "exists", sha: body.sha };
-  if (body.direct) return { mode: "direct" };
+  // Carry the sha we already computed along even though S3 isn't
+  // configured: the caller forwards it to the direct upload fallback
+  // as a checksum so a transfer mangled in flight is caught (#114).
+  if (body.direct) return { mode: "direct", sha };
 
   // Direct-to-S3 PUT with the presigned URL.
   const putRes = await putFn(body.uploadURL, {

@@ -277,6 +277,30 @@ func TestLoad_stage8Overrides(t *testing.T) {
 	}
 }
 
+func TestLoad_uploadTimeoutDefault(t *testing.T) {
+	unsetenv(t, "NOTEROOT_UPLOAD_TIMEOUT")
+	setenv(t, "NOTEROOT_DATA_DIR", "/tmp/uploadtimeouttest")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.UploadTimeout != "5m" {
+		t.Errorf("UploadTimeout default = %q, want 5m", cfg.UploadTimeout)
+	}
+}
+
+func TestLoad_uploadTimeoutOverride(t *testing.T) {
+	setenv(t, "NOTEROOT_DATA_DIR", "/tmp/uploadtimeouttest")
+	setenv(t, "NOTEROOT_UPLOAD_TIMEOUT", "15m")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.UploadTimeout != "15m" {
+		t.Errorf("UploadTimeout = %q, want 15m", cfg.UploadTimeout)
+	}
+}
+
 func TestLoad_breakerDefaults(t *testing.T) {
 	for _, k := range []string{"NOTEROOT_BREAKER_THRESHOLD", "NOTEROOT_BREAKER_COOLDOWN"} {
 		unsetenv(t, k)

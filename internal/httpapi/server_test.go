@@ -275,6 +275,41 @@ func TestListenAndServe_afterShutdown(t *testing.T) {
 	}
 }
 
+// --- timeouts (#114) ---
+
+func TestNew_uploadTimeoutDefault(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, nil) // cfg.UploadTimeout unset
+	if srv.uploadTimeout != 5*time.Minute {
+		t.Errorf("uploadTimeout = %v, want 5m default", srv.uploadTimeout)
+	}
+}
+
+func TestNew_uploadTimeoutOverride(t *testing.T) {
+	cfg := config.Config{
+		DataDir:       filepath.Join(t.TempDir(), "data"),
+		ListenAddr:    ":0",
+		AuthMode:      config.AuthNone,
+		UploadTimeout: "15m",
+	}
+	srv := New(cfg, newTestLogger(), openTestRegistry(t))
+	if srv.uploadTimeout != 15*time.Minute {
+		t.Errorf("uploadTimeout = %v, want 15m", srv.uploadTimeout)
+	}
+}
+
+func TestNew_uploadTimeoutInvalidFallsBackToDefault(t *testing.T) {
+	cfg := config.Config{
+		DataDir:       filepath.Join(t.TempDir(), "data"),
+		ListenAddr:    ":0",
+		AuthMode:      config.AuthNone,
+		UploadTimeout: "not a duration",
+	}
+	srv := New(cfg, newTestLogger(), openTestRegistry(t))
+	if srv.uploadTimeout != 5*time.Minute {
+		t.Errorf("uploadTimeout = %v, want 5m fallback", srv.uploadTimeout)
+	}
+}
+
 // --- content-type ---
 
 func TestWriteJSON_contentType(t *testing.T) {
