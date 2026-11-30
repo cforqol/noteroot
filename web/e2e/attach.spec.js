@@ -57,6 +57,7 @@ test.beforeAll(async () => {
   await put('links.md', '# Links\n\nSee:\n');
   await put('uploads.md', '# Uploads\n\nFiles:\n');
   await put('media.md', '# Media\n\nClips:\n');
+  await put('pdf.md', '# Docs\n\nDocs:\n');
   await put('vim.md', '# Vim note\n\nbody\n');
   await put('ref/deep-dive.md', '# Deep dive\n\nDetails live here.\n');
 });
@@ -261,6 +262,39 @@ test('an uploaded video plays inline with a poster and serves byte ranges', asyn
   const poster = await page.request.get(`${BASE}${src}/poster`);
   expect(poster.status()).toBe(200);
   expect(poster.headers()['content-type']).toBe('image/jpeg');
+});
+
+// A PDF embeds as a viewer frame that spans the note container
+// (#116), not the narrower prose measure text wraps to.
+test('an uploaded PDF embeds as a full-width viewer frame', async ({ page }) => {
+  await openNote(page, 'pdf.md', 'Docs:');
+  await editAtEnd(page);
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    attachMenu(page, 'Upload file'),
+  ]);
+  await chooser.setFiles({
+    name: 'manual.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n%fake test fixture\n'),
+  });
+  await expect(page.locator('#editbody')).toHaveValue(
+    new RegExp(`Docs:\\n\\[manual\\.pdf\\]\\(/n/${SLUG}/resources/[a-f0-9]{64}\\)`),
+    { timeout: 15000 },
+  );
+  await expect(page.locator('#savestate')).toHaveText('Saved.', { timeout: 15000 });
+  await page.click('#closebtn');
+
+  const frame = page.locator('#note iframe.embed-pdf');
+  await expect(frame).toBeVisible();
+  const src = await frame.getAttribute('src');
+  expect(src).toMatch(new RegExp(`^/n/${SLUG}/resources/[a-f0-9]{64}$`));
+
+  const [frameBox, noteBox] = await Promise.all([
+    frame.boundingBox(),
+    page.locator('#note').boundingBox(),
+  ]);
+  expect(frameBox.width).toBeGreaterThan(noteBox.width - 2);
 });
 
 // A one-second MP3 clip, for the audio-player tests below.

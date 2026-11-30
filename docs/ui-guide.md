@@ -184,10 +184,11 @@ Settings → *Editor* has a few toggles specific to the plain-text editor
   right after a run of spaces inserted by Tab, at a tab-stop column, Backspace
   removes the whole run instead of one space. Has no effect when Tab key is
   set to "Moves focus" or "Inserts a tab".
-- **Show whitespace** (default off, plain-text editor only — Vim's canvas
-  can't be styled this way) draws a light, user-changeable character and
-  color over every space and line ending. It's purely visual and never
-  changes the note's text.
+- **Markers** (default off, plain-text editor only — Vim's canvas can't be
+  styled this way): an **End-of-line marker** and a **Space marker**, each
+  with its own toggle, draw a light, user-changeable character and color
+  over line endings and/or spaces. Either can be on without the other.
+  Purely visual; never changes the note's text.
 
 ## Plugins
 

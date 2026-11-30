@@ -378,6 +378,17 @@ article#split-note { padding: 16px 20px 28px; }
 .bookmark-link:hover { color: var(--accent); }
 .bookmark-remove { opacity: 0; padding: 0 4px; font-size: 14px; line-height: 1; color: var(--muted); }
 .bookmark-item:hover .bookmark-remove { opacity: 1; }
+/* Sidebar section reordering (#115): unlocked in Settings → Sidebar,
+   the section's title becomes a drag handle (native HTML5 DnD — a
+   plain click still toggles the fold, drag-reorder only engages once
+   the pointer actually moves). Pins and the notebook tree never carry
+   [data-sidebar-section] and so are never affected by either rule. */
+body[data-sidebar-locked="off"] #daily-notes-section .daily-notes-header,
+body[data-sidebar-locked="off"] #tags-section .tags-header,
+body[data-sidebar-locked="off"] #trash-section .trash-toggle {
+  cursor: grab;
+}
+.sidebar-section-dragging { opacity: 0.4; }
 .tree-status { padding: 6px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .tree-empty { padding: 10px; font-size: 13px; }
 .tree-locked { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; text-align: center; }
@@ -477,8 +488,12 @@ article#split-note { padding: 16px 20px 28px; }
 
 /* --- reader ----------------------------------------------------------- */
 article {
+  /* Named so elements that need to break out of the measured reading
+     column (the PDF viewer below) can negate exactly this inset
+     instead of duplicating the formula. */
+  --note-pad-x: max(28px, calc((100% - var(--measure)) / 2));
   overflow-y: auto; flex: 1;
-  padding: 32px max(28px, calc((100% - var(--measure)) / 2)) 48px;
+  padding: 32px var(--note-pad-x) 48px;
   line-height: 1.7;
 }
 /* --- read-mode line-number column ---------------------------------------- */
@@ -609,7 +624,20 @@ article p > img:only-child { margin: 0 auto; }
 pre.mermaid-error { border-color: var(--danger); }
 article video { display: block; max-width: 100%; margin: 1em 0; background: #000; border-radius: var(--radius); }
 article audio { display: block; max-width: 100%; margin: 1em 0; }
-article iframe.embed-pdf { display: block; width: 100%; height: 600px; border: none; margin: 1em 0; border-radius: var(--radius); }
+/* #116: a PDF needs its own page width to be legible, not the prose
+   measure text wraps to — break the frame out to the full note
+   container by negating the article's horizontal inset, then (in
+   read mode only) the wider left gutter reserved for line numbers. */
+article iframe.embed-pdf {
+  display: block;
+  width: calc(100% + 2 * var(--note-pad-x));
+  margin: 1em 0 1em calc(-1 * var(--note-pad-x));
+  height: 600px; border: none; border-radius: var(--radius);
+}
+article#note iframe.embed-pdf, article#split-note iframe.embed-pdf {
+  width: calc(100% + var(--note-pad-x) + var(--read-gutter-x) + var(--read-content-gap));
+  margin-left: calc(-1 * (var(--read-gutter-x) + var(--read-content-gap)));
+}
 article .embed-epub { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin: 1em 0; }
 article .embed-epub-icon { font-size: 1.4em; flex-shrink: 0; }
 article .embed-epub-link { font-weight: 500; word-break: break-all; }

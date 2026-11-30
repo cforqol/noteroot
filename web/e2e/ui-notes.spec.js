@@ -964,3 +964,47 @@ test('task list checkboxes render in read mode', async ({ page }) => {
   await expect(page.locator('#note')).toContainText('still here');
   await expect(page.locator('#note input')).toHaveCount(0);
 });
+
+// #115: Daily Notes/Tags/Trash can be reordered by dragging a section's
+// title, gated behind a lock setting; Pins and the notebook tree are
+// never part of it. Resets its own localStorage afterward so it never
+// leaks the unlocked state or a reordering into another test.
+test('sidebar sections: locked by default, draggable once unlocked, order persists', async ({ page }) => {
+  await put('tagged.md', '---\ntags: [demo]\n---\n# Tagged\n');
+  await put('trashme.md', '# Trash me\n');
+  await openApp(page);
+  await (await fetch(`${BASE}/n/${SLUG}/note?path=${encodeURIComponent('trashme.md')}`, { method: 'DELETE' }));
+  await page.reload();
+  await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
+
+  await page.waitForSelector('#tags-section:not([hidden])');
+  await page.waitForSelector('#trash-section:not([hidden])');
+
+  // Locked by default: a plain click still folds the section, not a drag.
+  await expect(page.locator('#daily-notes-toggle')).not.toHaveJSProperty('draggable', true);
+  const before = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+  expect(before).toEqual(['daily-notes', 'tags', 'trash']);
+
+  try {
+    await page.click('#settingsbtn');
+    await page.click('#settings-modal .settings-nav button[data-target="set-tree"]');
+    await page.uncheck('[data-setting="sidebarSectionsLocked"]');
+    await page.click('#settings-close');
+    await expect(page.locator('#trash-toggle')).toHaveJSProperty('draggable', true);
+
+    await page.locator('#trash-toggle').dragTo(page.locator('#tags-toggle'));
+    const after = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+    expect(after).toEqual(['daily-notes', 'trash', 'tags']);
+
+    // Persists across reload.
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
+    const afterReload = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+    expect(afterReload).toEqual(after);
+  } finally {
+    await page.evaluate(() => {
+      localStorage.removeItem('nr.sidebarSectionOrder');
+      localStorage.removeItem('nr.sidebarSectionsLocked');
+    });
+  }
+});

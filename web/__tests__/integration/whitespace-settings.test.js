@@ -31,7 +31,7 @@ function rawFor(title, id) {
   ].join('\n');
 }
 
-const NOTES = ['ws-trim-off', 'ws-trim-on', 'ws-backspace-on', 'ws-backspace-off', 'ws-overlay'];
+const NOTES = ['ws-trim-off', 'ws-trim-on', 'ws-backspace-on', 'ws-backspace-off', 'ws-overlay', 'ws-overlay2'];
 const rawByPath = Object.fromEntries(NOTES.map((n, i) => [
   `${n}.md`, rawFor(n, `01ABCDEFGHJKMNPQRSTVWXYZ020${i}`),
 ]));
@@ -165,21 +165,49 @@ describe('Backspace removes a whole soft-tab indent', () => {
   });
 });
 
-describe('show whitespace overlay', () => {
-  test('hidden by default; enabling it renders space and EOL markers', async () => {
+describe('whitespace marker overlay (#100: independent toggles)', () => {
+  test('hidden until at least one marker is on', async () => {
     await openNoteAndEditor('ws-overlay');
     const overlay = $('editbody').closest('.editor-wrap').querySelector('.ws-overlay');
     expect(overlay.hidden).toBe(true);
 
     const { setSetting } = await import('../../lib/prefs.js');
-    setSetting('showWhitespace', 'on');
     setSetting('spaceChar', '·');
     setSetting('eolChar', '°');
+
+    setSetting('markerEol', 'on');
     $('editbody').value = 'a b\nc';
     $('editbody').dispatchEvent(new Event('input'));
     expect(overlay.hidden).toBe(false);
+    setSetting('markerEol', 'off');
+  });
+
+  test('each marker renders independently of the other', async () => {
+    await openNoteAndEditor('ws-overlay2');
+    const overlay = $('editbody').closest('.editor-wrap').querySelector('.ws-overlay');
+    const { setSetting } = await import('../../lib/prefs.js');
+    setSetting('spaceChar', '·');
+    setSetting('eolChar', '°');
+
+    // EOL marker only: spaces stay plain, line endings get the glyph.
+    setSetting('markerEol', 'on');
+    setSetting('markerSpace', 'off');
+    $('editbody').value = 'a b\nc';
+    $('editbody').dispatchEvent(new Event('input'));
+    expect(overlay.textContent).toBe('a b°\nc');
+
+    // Space marker only: line endings stay plain, spaces get the glyph.
+    setSetting('markerEol', 'off');
+    setSetting('markerSpace', 'on');
+    $('editbody').dispatchEvent(new Event('input'));
+    expect(overlay.textContent).toBe('a·b\nc');
+
+    // Both on together.
+    setSetting('markerEol', 'on');
+    $('editbody').dispatchEvent(new Event('input'));
     expect(overlay.textContent).toBe('a·b°\nc');
 
-    setSetting('showWhitespace', 'off');
+    setSetting('markerEol', 'off');
+    setSetting('markerSpace', 'off');
   });
 });

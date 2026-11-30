@@ -219,6 +219,9 @@ export const SETTINGS = {
   spellcheck: { key: 'nr.spellcheck', choices: ['on', 'off'], fallback: 'off' },
   wrap: { key: 'nr.wrap', choices: ['on', 'off'], fallback: 'on' },
   treeCounts: { key: 'nr.treeCounts', choices: ['on', 'off'], fallback: 'on' },
+  // On by default: reordering a sidebar section is an explicit opt-in
+  // (#115), not something a stray drag should trigger.
+  sidebarSectionsLocked: { key: 'nr.sidebarSectionsLocked', choices: ['on', 'off'], fallback: 'on' },
   statusBar: { key: 'nr.statusBar', choices: ['on', 'off'], fallback: 'on' },
   readingSpeed: { key: 'nr.readingSpeed', choices: ['150', '200', '250', '300'], fallback: '200' },
   splitEditSide: { key: 'nr.splitEditSide', choices: ['left', 'right'], fallback: 'left' },
@@ -241,8 +244,10 @@ export const SETTINGS = {
   // so trimming them on every save could silently remove one.
   trimTrailingSpaces: { key: 'nr.trimTrailingSpaces', choices: ['on', 'off'], fallback: 'off' },
   // Plain-text editor only (a textarea can't style individual characters
-  // in Vim's canvas-rendered buffer).
-  showWhitespace: { key: 'nr.showWhitespace', choices: ['on', 'off'], fallback: 'off' },
+  // in Vim's canvas-rendered buffer). Independent toggles (#100) — each
+  // marker can be shown on its own, rather than one switch for both.
+  markerEol: { key: 'nr.markerEol', choices: ['on', 'off'], fallback: 'off' },
+  markerSpace: { key: 'nr.markerSpace', choices: ['on', 'off'], fallback: 'off' },
   eolChar: { key: 'nr.eolChar', choices: [], fallback: '°' },
   eolColor: { key: 'nr.eolColor', choices: [], fallback: '#9ca3af' },
   spaceChar: { key: 'nr.spaceChar', choices: [], fallback: '·' },
@@ -439,6 +444,70 @@ export function getTrashCollapsed(storage = defaultStorage()) {
 export function setTrashCollapsed(collapsed, storage = defaultStorage()) {
   writeRaw(K_TRASH_COLLAPSED, collapsed ? '1' : '0', storage);
   return Boolean(collapsed);
+}
+
+// --- sidebar section order & last-opened notebook (#115) -----------------
+
+/** The reorderable sidebar sections. Pins and the notebook tree are
+ * fixed above/around these and excluded from reordering entirely. */
+export const SIDEBAR_SECTIONS = ['daily-notes', 'tags', 'trash'];
+
+const K_SIDEBAR_ORDER = 'nr.sidebarSectionOrder';
+
+/**
+ * Order to render the movable sidebar sections in. Unknown or duplicate
+ * entries are dropped and any section missing from a stored value is
+ * appended in its default position, so a corrupted or stale value can
+ * never hide a section.
+ */
+export function getSidebarSectionOrder(storage = defaultStorage()) {
+  let raw = null;
+  try {
+    const v = storage?.getItem(K_SIDEBAR_ORDER);
+    raw = v ? JSON.parse(v) : null;
+  } catch {
+    raw = null;
+  }
+  return sanitizeSidebarOrder(Array.isArray(raw) ? raw : []);
+}
+
+function sanitizeSidebarOrder(list) {
+  const seen = new Set();
+  const order = [];
+  for (const key of list) {
+    if (SIDEBAR_SECTIONS.includes(key) && !seen.has(key)) {
+      order.push(key);
+      seen.add(key);
+    }
+  }
+  for (const key of SIDEBAR_SECTIONS) {
+    if (!seen.has(key)) order.push(key);
+  }
+  return order;
+}
+
+/** Persist a full reordering of the movable sidebar sections. */
+export function setSidebarSectionOrder(order, storage = defaultStorage()) {
+  const clean = sanitizeSidebarOrder(Array.isArray(order) ? order : []);
+  writeJSON(K_SIDEBAR_ORDER, clean, storage);
+  return clean;
+}
+
+const K_LAST_NOTEBOOK = 'nr.lastNotebook';
+
+/** Slug of the last notebook the user had open, or '' before any pick. */
+export function getLastNotebook(storage = defaultStorage()) {
+  try {
+    return storage?.getItem(K_LAST_NOTEBOOK) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Remember the active notebook so the next visit reopens it instead of
+ * always falling back to the first notebook in the list. */
+export function setLastNotebook(slug, storage = defaultStorage()) {
+  writeRaw(K_LAST_NOTEBOOK, String(slug || ''), storage);
 }
 
 const K_TRASH_SORT_BY = 'nr.trashSortBy';
@@ -729,7 +798,7 @@ export function toggleBookmark(slug, path, storage = defaultStorage()) {
  */
 const PREF_KEYS = [
   K_THEME, K_PLACE, K_LAST, K_COLLAPSED, K_HOMEPAGE, K_STATUS, K_HELP,
-  K_KEYBINDINGS, K_TEMPLATES,
+  K_KEYBINDINGS, K_TEMPLATES, K_SIDEBAR_ORDER,
   'nr.editorPref', 'nr.vimMode', 'nr.bookmarks', 'nr.vimrc',
   ...Object.values(SETTINGS).map((s) => s.key),
 ];

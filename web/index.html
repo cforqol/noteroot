@@ -67,26 +67,26 @@
       <button id="tree-unlock-btn" class="btn">Unlock notebook…</button>
     </div>
     <nav id="tree" aria-label="Notes"></nav>
-    <div id="daily-notes-section" class="daily-notes-section" hidden>
+    <div id="daily-notes-section" class="daily-notes-section sidebar-section" data-sidebar-section="daily-notes" hidden>
       <button id="daily-notes-toggle" type="button" class="daily-notes-header" aria-expanded="true" aria-controls="daily-notes-list">
         <span id="daily-notes-caret" class="caret">▾</span><span id="daily-notes-label">Daily Notes</span><span id="daily-notes-count" class="count"></span>
       </button>
       <div id="daily-notes-list" class="daily-notes-list" role="list" aria-label="Daily notes"></div>
     </div>
-    <div id="tags-section" class="tags-section" hidden>
+    <div id="tags-section" class="tags-section sidebar-section" data-sidebar-section="tags" hidden>
       <button id="tags-toggle" type="button" class="tags-header" aria-expanded="true" aria-controls="tags-list">
         <span id="tags-caret" class="caret">▾</span><span>Tags</span>
       </button>
       <div id="tags-list" class="tags-list" role="list" aria-label="Tags"></div>
     </div>
-    <div id="trash-section" class="trash-section" hidden>
+    <div id="trash-section" class="trash-section sidebar-section" data-sidebar-section="trash" hidden>
       <div class="trash-header">
         <button id="trash-toggle" type="button" class="trash-toggle" aria-expanded="true" aria-controls="trash-sidebar-list">
           <span id="trash-caret" class="caret">▾</span><span>Trash</span><span id="trash-section-count" class="count"></span>
         </button>
-        <button id="trash-sort-field" class="btn small icon-btn ghost" aria-label="Sort trash by" title="Sort trash by…">⇅</button>
-        <button id="trash-sort-dir" class="btn small icon-btn ghost" aria-label="Sort direction: ascending" title="Sort direction: ascending (click to reverse)">▲</button>
-        <button id="trash-empty-all" class="btn small icon-btn ghost-danger" aria-label="Empty trash" title="Permanently delete everything in the trash">🗑</button>
+        <button id="trash-sort-field" class="btn small icon-btn ghost" aria-label="Sort trash by" title="Sort trash by…" draggable="false">⇅</button>
+        <button id="trash-sort-dir" class="btn small icon-btn ghost" aria-label="Sort direction: ascending" title="Sort direction: ascending (click to reverse)" draggable="false">▲</button>
+        <button id="trash-empty-all" class="btn small icon-btn ghost-danger" aria-label="Empty trash" title="Permanently delete everything in the trash" draggable="false">🗑</button>
       </div>
       <div id="trash-sidebar-list" class="trash-sidebar-list" role="list" aria-label="Trashed notes"></div>
     </div>
@@ -383,19 +383,25 @@
             <span class="setting-label">Backspace removes a whole indent<small>When the cursor sits right after spaces inserted by Tab, at a tab-stop column. Plain-text editor.</small></span>
             <input type="checkbox" data-setting="backspaceDedent">
           </label>
+          <h4 class="settings-subheading" style="margin-top:1.5rem">Markers</h4>
+          <p class="help-text">A light, user-changeable character over spaces and/or line endings. Plain-text editor only.</p>
           <label class="setting switch">
-            <span class="setting-label">Show whitespace<small>A light character for spaces and line endings. Plain-text editor only.</small></span>
-            <input type="checkbox" data-setting="showWhitespace">
+            <span class="setting-label">End-of-line marker</span>
+            <input type="checkbox" data-setting="markerEol">
           </label>
           <div class="setting">
-            <span class="setting-label">End-of-line marker<small>Shown when "Show whitespace" is on.</small></span>
+            <span class="setting-label">End-of-line character &amp; color</span>
             <span class="ws-char-controls">
               <input type="text" class="ws-char-input" data-setting="eolChar" maxlength="4" aria-label="End-of-line character">
               <input type="color" data-setting="eolColor" aria-label="End-of-line color">
             </span>
           </div>
+          <label class="setting switch">
+            <span class="setting-label">Space marker</span>
+            <input type="checkbox" data-setting="markerSpace">
+          </label>
           <div class="setting">
-            <span class="setting-label">Space marker<small>Shown when "Show whitespace" is on.</small></span>
+            <span class="setting-label">Space character &amp; color</span>
             <span class="ws-char-controls">
               <input type="text" class="ws-char-input" data-setting="spaceChar" maxlength="4" aria-label="Space character">
               <input type="color" data-setting="spaceColor" aria-label="Space color">
@@ -439,6 +445,10 @@
           <label class="setting switch">
             <span class="setting-label">Show note counts<small>The [n] beside each folder.</small></span>
             <input type="checkbox" data-setting="treeCounts">
+          </label>
+          <label class="setting switch">
+            <span class="setting-label">Lock section order<small>When off, drag a section's title (Daily Notes, Tags, Trash) up or down to reorder it. Pins and the notebook tree always stay put.</small></span>
+            <input type="checkbox" data-setting="sidebarSectionsLocked">
           </label>
         </section>
 

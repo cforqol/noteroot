@@ -65,6 +65,8 @@ import {
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getKeybindings, setKeybinding, resetKeybindings, DEFAULT_KEYBINDINGS,
   KEYBINDING_LABELS, matchesBinding,
+  SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
+  getLastNotebook, setLastNotebook,
 } from '/lib/prefs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -551,6 +553,70 @@ $("daily-notes-toggle")?.addEventListener("click", () => {
   setDailyNotesCollapsed(!getDailyNotesCollapsed());
   drawDailyNotesCollapsed();
 });
+
+// --- sidebar section reordering (#115) ---
+//
+// Pins and the notebook tree are fixed; Daily Notes/Tags/Trash can be
+// dragged by their title into a different order, gated behind a lock
+// setting (default on) so a stray drag never rearranges the sidebar by
+// accident. Dragging is native HTML5 DnD on each section's header
+// element — a plain click (no pointer movement) still toggles that
+// section's fold as before, since dragstart only fires once the
+// pointer actually moves while held down.
+
+const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", trash: "trash-toggle" };
+
+let sidebarDragKey = null;
+
+// Reinserts the three movable sections, in the saved order, right
+// before #tree-status (their fixed lower boundary) — Pins and #tree
+// above are never touched.
+function applySidebarSectionOrder() {
+  const anchor = $("tree-status");
+  if (!anchor) return;
+  for (const key of getSidebarSectionOrder()) {
+    const el = $(SIDEBAR_SECTIONS.includes(key) ? `${key}-section` : "");
+    if (el) anchor.parentNode.insertBefore(el, anchor);
+  }
+}
+
+function persistSidebarSectionOrder() {
+  const order = qa("#sidebar [data-sidebar-section]").map((el) => el.dataset.sidebarSection);
+  setSidebarSectionOrder(order);
+}
+
+for (const [key, handleId] of Object.entries(SIDEBAR_DRAG_HANDLE)) {
+  const handle = $(handleId);
+  if (!handle) continue;
+  handle.addEventListener("dragstart", (e) => {
+    if (getSetting("sidebarSectionsLocked") !== "off") { e.preventDefault(); return; }
+    sidebarDragKey = key;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", key);
+    $(`${key}-section`)?.classList.add("sidebar-section-dragging");
+  });
+  handle.addEventListener("dragend", () => {
+    $(`${key}-section`)?.classList.remove("sidebar-section-dragging");
+    if (sidebarDragKey) persistSidebarSectionOrder();
+    sidebarDragKey = null;
+  });
+}
+
+for (const section of qa("#sidebar .sidebar-section")) {
+  section.addEventListener("dragover", (e) => {
+    if (!sidebarDragKey) return;
+    e.preventDefault();
+    const dragged = $(`${sidebarDragKey}-section`);
+    if (!dragged || dragged === section) return;
+    const rect = section.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    section.parentNode.insertBefore(dragged, before ? section : section.nextSibling);
+  });
+  section.addEventListener("drop", (e) => {
+    if (!sidebarDragKey) return;
+    e.preventDefault();
+  });
+}
 
 // --- sidebar multi-select (Ctrl/Cmd-click, Shift-click for a range) ---
 
@@ -2024,6 +2090,7 @@ function effectiveTimezone() {
 }
 
 async function boot() {
+  applySidebarSectionOrder(); // #115: browser-local, independent of notebook
   fetchVersion(); // not awaited: never delay the first notebook load
   const { notebooks } = await api("/api/v1/notebooks");
   fillNotebookOptions(notebooks);
@@ -2032,7 +2099,11 @@ async function boot() {
     showNoNotebooks();
     return;
   }
-  await loadTree(notebooks[0].slug);
+  // Reopen the notebook the user had open last (#115), falling back to
+  // the first one when there's no memory of it yet or it no longer exists.
+  const remembered = getLastNotebook();
+  const target = notebooks.some((nb) => nb.slug === remembered) ? remembered : notebooks[0].slug;
+  await loadTree(target);
 }
 
 // Pseudo-options ride at the bottom of the selector. Their values can
@@ -2116,6 +2187,7 @@ async function loadTree(s) {
   $("split-pane").hidden = true;
   $("splitbtn").setAttribute("aria-pressed", "false");
   slug = s;
+  setLastNotebook(s); // #115: reopen this notebook on the next visit
   current = null;
   lastNote = null;
   sessionUnlocked.clear();
@@ -3311,9 +3383,10 @@ function updateLineGutter(ta, gutter, mirror) {
 function updateWhitespaceOverlay(ta) {
   const overlay = ta?.closest(".editor-wrap")?.querySelector(".ws-overlay");
   if (!overlay) return;
-  const on = getSetting("showWhitespace") === "on";
-  overlay.hidden = !on;
-  if (!on) return;
+  const showEol = getSetting("markerEol") === "on";
+  const showSpace = getSetting("markerSpace") === "on";
+  overlay.hidden = !showEol && !showSpace;
+  if (overlay.hidden) return;
 
   const wrapEl = ta.closest(".editor-wrap");
   const wr = wrapEl.getBoundingClientRect();
@@ -3333,13 +3406,13 @@ function updateWhitespaceOverlay(ta) {
   lines.forEach((line, i) => {
     for (const run of splitLineForWhitespace(line)) {
       const span = document.createElement("span");
-      span.textContent = run.space ? spaceChar.repeat(run.text.length) : run.text;
-      span.style.color = run.space ? spaceColor : "transparent";
+      span.textContent = run.space && showSpace ? spaceChar.repeat(run.text.length) : run.text;
+      span.style.color = run.space && showSpace ? spaceColor : "transparent";
       frag.append(span);
     }
     if (i < lines.length - 1) {
       const eol = document.createElement("span");
-      eol.textContent = eolChar;
+      eol.textContent = showEol ? eolChar : "";
       eol.style.color = eolColor;
       frag.append(eol, "\n");
     }
@@ -5617,6 +5690,12 @@ function applyPreferences() {
   document.body.dataset.arrowSize = s.headingArrowSize;
   document.body.dataset.counts = s.treeCounts;
   document.documentElement.lang = s.language;
+  const sidebarLocked = s.sidebarSectionsLocked !== "off";
+  document.body.dataset.sidebarLocked = sidebarLocked ? "on" : "off";
+  for (const handleId of Object.values(SIDEBAR_DRAG_HANDLE)) {
+    const el = $(handleId);
+    if (el) el.draggable = !sidebarLocked;
+  }
   $("statusbar").hidden = s.statusBar !== "on";
   applyStatusFields();
   applyReadPane();

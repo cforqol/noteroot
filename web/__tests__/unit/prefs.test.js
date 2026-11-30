@@ -11,6 +11,8 @@ import {
   getTagsCollapsed, setTagsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getBookmarks, addBookmark, removeBookmark, toggleBookmark,
+  SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
+  getLastNotebook, setLastNotebook,
   DEFAULT_KEYBINDINGS, KEYBINDING_LABELS, getKeybindings, setKeybinding,
   resetKeybindings, matchesBinding,
   formatDateTime, formatTime,
@@ -500,6 +502,51 @@ describe('trash section state (#109: same fold behaviour as Tags/Daily Notes)', 
     const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
     expect(getTrashCollapsed(broken)).toBe(false);
     expect(setTrashCollapsed(true, broken)).toBe(true);
+  });
+});
+
+describe('sidebar section order (#115)', () => {
+  test('defaults to daily-notes, tags, trash', () => {
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+  });
+
+  test('persists a full reordering', () => {
+    expect(setSidebarSectionOrder(['trash', 'daily-notes', 'tags']))
+      .toEqual(['trash', 'daily-notes', 'tags']);
+    expect(getSidebarSectionOrder()).toEqual(['trash', 'daily-notes', 'tags']);
+    setSidebarSectionOrder(SIDEBAR_SECTIONS);
+  });
+
+  test('unknown or duplicate entries are dropped; a missing section is appended', () => {
+    expect(setSidebarSectionOrder(['trash', 'bogus', 'trash'])).toEqual(['trash', 'daily-notes', 'tags']);
+  });
+
+  test('a corrupted stored value falls back to the default', () => {
+    window.localStorage.setItem('nr.sidebarSectionOrder', 'not json');
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    window.localStorage.setItem('nr.sidebarSectionOrder', JSON.stringify({ not: 'an array' }));
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    window.localStorage.removeItem('nr.sidebarSectionOrder');
+  });
+
+  test('inaccessible storage reads and writes as the default', () => {
+    expect(getSidebarSectionOrder(broken)).toEqual(['daily-notes', 'tags', 'trash']);
+    expect(setSidebarSectionOrder(['trash'], broken)).toEqual(['trash', 'daily-notes', 'tags']);
+  });
+});
+
+describe('last-opened notebook (#115)', () => {
+  test('empty until a notebook is remembered', () => {
+    expect(getLastNotebook()).toBe('');
+    setLastNotebook('work');
+    expect(getLastNotebook()).toBe('work');
+    setLastNotebook('');
+    expect(getLastNotebook()).toBe('');
+  });
+
+  test('inaccessible storage reads as empty', () => {
+    expect(getLastNotebook(broken)).toBe('');
+    expect(() => setLastNotebook('work', broken)).not.toThrow();
   });
 });
 
