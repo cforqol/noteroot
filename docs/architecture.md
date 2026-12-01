@@ -194,7 +194,8 @@ is held to 100 % Jest coverage:
 | `lib/tree.js` | counts per folder, tree status text, path validation (`cleanRelPath`, `resolveChild`) |
 | `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder |
 | `lib/prefs.js` | browser-local theme, tree placement, collapsed state |
-| `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`) |
+| `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118) |
+| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
@@ -212,6 +213,40 @@ CSS-only: `body[data-tree=left|right|hidden]` selects the grid, and below
 bar reads the textarea live; vim.wasm exposes no buffer, cursor or selection
 API, so Vim mode shows the last synced buffer (open and each save) and no
 row:col. See [ui-guide.md](ui-guide.md).
+
+**Service worker and offline mode** — `web/sw.js` (#118) handles same-origin
+GETs only and keeps two Cache Storage buckets. `noteroot-static-v1` is the
+app shell, cache-first: `index.html`, `style.css` and the whole static
+`import` graph of `app.js` are precached at install (`cache.addAll` is
+all-or-nothing, so the list must name every statically imported module).
+`noteroot-offline-v1` is the read-only note cache, network-first: a
+successful `GET` of `/n/{slug}/{note,raw,tree,tags,folder-prefs}`,
+`/n/{slug}/resources/{sha}/{thumb,poster}` or `/api/v1/notebooks` is stored
+(query string included in the key) and served back only when the network
+fails, tagged `X-Noteroot-Served-From: offline-cache`. Every other `/n/` or
+`/api/` GET — originals, exports, backups, search — is network-only, and
+mutations are never intercepted.
+
+Connectivity lives in `lib/offline.js`. The signal is `navigator.onLine`
+plus the window `online`/`offline` events (wired in `app.js`) — not a
+reachability probe; a heartbeat ping is the noted follow-up if that proves
+too slow or too eager. It self-corrects on reads: `notes-api.js` passes
+each response to `syncOnlineFromResponse`, so a cache-tagged response flips
+the app offline and an untagged one flips it back online. A failed request
+never flips the state by itself. While offline, `notes-api.js` throws
+`OfflineError` for any non-GET before it reaches the network (resumable
+import chunks, which bypass `request()`, carry the same check), and
+`app.js` shows the top-bar badge, disables the entry points that start a
+write (`OFFLINE_GATED_IDS`) and refuses to open an editor. The few
+mutating calls made with a bare `fetch()` outside `notes-api.js`
+(attachment upload, the advisory edit lock, Lua plugin reload, the
+Karakeep/Slink calls in `lib/services.js`) are not pre-checked; they simply
+fail on the network. Settings → Offline → *Clear cache* is
+`caches.delete('noteroot-offline-v1')` from the page — Cache Storage is
+shared with the worker, so no message round-trip is needed. Cross-origin
+requests (the CDN-loaded highlight.js and Mermaid) are not handled by the
+worker at all. This is a read cache, not a replica: no outbox, no offline
+writes, ADR 0001 unchanged.
 
 ## 9. Extensibility
 
@@ -304,7 +339,18 @@ returns `"skipped"`. `?dry_run=true` classifies without writing.
 Strict sanitizer, CSRF enforcement, path/Origin allowlists, and
 COOP/COEP headers for SharedArrayBuffer isolation (ship). Every mutation is recorded in platform.db's audit
 trail (actor, action, resource, detail) — HTTP writes say who, plugin and
-hook writes say which extension. CSP is planned. Structured
+hook writes say which extension. A Content-Security-Policy ships on every
+response (`SecurityHeaders`, `internal/httpapi/middleware.go`):
+`default-src 'none'`; `script-src 'self' 'wasm-unsafe-eval'
+https://cdn.jsdelivr.net`; `style-src 'self'`; `img-src 'self' data: https:
+blob:`; `media-src 'self' blob:`; `connect-src 'self'` plus the configured
+S3/Slink origins; `font-src 'self'`; `worker-src`, `object-src` and
+`frame-src` `'self' blob:`; `frame-ancestors 'none'`; `base-uri 'self'`;
+`form-action 'self'` — alongside `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY` and `Referrer-Policy:
+strict-origin-when-cross-origin`. `'wasm-unsafe-eval'` exists only so the
+browser may compile vim.wasm (without it the Vim editor never starts); it
+does not permit JavaScript `eval`, and inline scripts stay blocked. Structured
 logs and forward-only migrations ship. Stage 9 shipped: plugin substrate,
 scoped API tokens, integrations. Diagnostics and health visibility shipped
 (#49): `POST /n/{slug}/diagnostics` returns a zip (version/runtime info,

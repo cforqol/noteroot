@@ -238,6 +238,51 @@ per notebook in the browser (`nr.homepage`).
   The app opens on the note list. The status bar drops characters,
   paragraphs and reading time. Row actions (⋯) are always visible on touch.
 
+## Offline mode
+
+What you have already read stays readable without a connection, **read-only**.
+Nothing is edited, queued or synced offline — the server stays the only place
+a write can land (ADR 0001).
+
+- **What is kept**: the app itself, the notebook list and — every time you
+  open them while online — a note, its notebook's folder tree, tags and folder
+  icons/colors, and the resized images and video posters the note shows.
+  Never an attachment's original file, and never search, history, the trash
+  list, exports or backups: those need a connection. While the server is
+  reachable a saved copy is never shown in place of the live note; it is only
+  the fallback once the network fails. Code highlighting and Mermaid
+  diagrams load from a CDN and are not saved by the app: offline they appear
+  only if the browser itself still has them cached, otherwise the blocks
+  stay plain.
+- **Locked content is never kept.** A note behind a content lock — its own,
+  its folder's or the notebook's — is not saved for offline reading even
+  while you have it unlocked, and setting or re-engaging a lock discards the
+  copies that notebook already had. A notebook or folder you have unlocked
+  has no offline folder tree either, since the tree would list what the lock
+  hides.
+- **While offline** the top bar shows an **Offline — read-only** badge.
+  **+** (new note) and its ▾ menu, 📅 *Today's note*, **Edit** and the split
+  pane's **Edit** are disabled. Everything else that writes — rename, move,
+  delete, restore, task-list checkboxes, locking and unlocking, import,
+  notebook create/rename/delete, a save from an editor that was already
+  open — is refused with *"You're offline — notebooks are read-only until
+  you're back online."* Everything comes back by itself when the connection
+  does.
+- A note you never opened in this browser shows a **You're offline** screen
+  rather than an error. An image that was never loaded shows a *Not available
+  offline* placeholder instead of the broken-attachment recovery card (above),
+  and opening an image full-size falls back to its saved thumbnail.
+- **⟳ Reload**, in the bar above an open note, fetches the note from the
+  server again and refreshes its saved copy.
+- **Settings → *Offline* → Clear cache** deletes every saved note and image
+  copy from this browser. The app itself stays available offline.
+
+Connectivity is read from the browser's own online/offline signal, not from an
+active check of the server. Reads correct it both ways: a note served from its
+saved copy switches the app to offline, and any read the server answers
+switches it back. Offline reading needs a browser that runs service workers —
+in practice an HTTPS (or `localhost`) address.
+
 ## Stored in the browser
 
 | Key | Content |
@@ -259,6 +304,12 @@ back into any browser. Only allowlisted preference keys are ever written:
 drafts (`nr.pad.*`), sessionStorage and unknown keys in the file are counted
 as skipped and ignored. **Reset preferences** still only clears the listed
 keys in the current browser.
+
+The offline copies (see Offline mode, above) are not `localStorage` keys: they
+live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
+images, `noteroot-static-v1` for the app itself). Exporting, importing or
+resetting preferences does not touch them; Settings → *Offline* → **Clear
+cache** empties the first.
 
 ## Server storage
 
@@ -312,4 +363,5 @@ Notebook CRUD also lives in the notebook selector as pseudo-options (**＋ New n
 - **Vim viewport offset**: The Vim edit window may need a slight bottom offset so the top few lines are not cut off on certain viewports. This requires CSS adjustments to `#vim-container` or the Vim drawing logic.
 - **Modified note re-edit**: When a note is modified and the user navigates to another note and back, the note cannot be edited again until the page is refreshed. This is a state management issue that needs fixing.
 - **Calendar reminders**: The calendar widget is display-only. Integration with a reminder or alarm system (e.g. a Lua hook that fires before an event) is deferred.
+- **Offline detection**: Connectivity comes from the browser's online/offline events plus what note reads report, not from a real reachability check, so a captive portal or a dead upstream can leave the app believing it is online until the next read fails over to a saved copy. A small heartbeat ping is the candidate redesign.
 - **Pomodoro session count**: Phase lengths are saved in your plugin preferences and survive a restart; the session completed count still resets on page reload. A server-side or localStorage-backed counter would preserve it across sessions.

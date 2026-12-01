@@ -84,7 +84,9 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "walk failed"})
 		return
 	}
-	s.markLockedTree(r, slug, t)
+	if s.markLockedTree(r, slug, t) {
+		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
+	}
 	writeJSON(w, http.StatusOK, t)
 }
 
@@ -92,10 +94,13 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 // ancestors include an unopened lock is marked Locked, and a locked
 // folder's children are dropped so the tree does not reveal what is
 // inside. Note existence (the node itself) stays visible.
-func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) {
+//
+// It reports whether the tree it leaves behind shows the inside of a
+// folder or notebook lock this request has opened.
+func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) (reveals bool) {
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		return
+		return false
 	}
 	defer ls.close()
 	// A notebook-wide lock hides the whole tree: keep the root so the
@@ -103,8 +108,9 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 	if blocked, err := lockBlocked(ls, r, ""); err == nil && blocked {
 		root.Locked = true
 		root.Children = nil
-		return
+		return false
 	}
+	reveals = ls.revealsLockedTree(r)
 	var walk func(n *vault.Node)
 	walk = func(n *vault.Node) {
 		keep := n.Children[:0]
@@ -132,6 +138,7 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 		n.Children = keep
 	}
 	walk(root)
+	return reveals
 }
 
 // lockBlocked reports whether target is behind an unopened lock.

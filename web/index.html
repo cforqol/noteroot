@@ -23,6 +23,7 @@
     <button class="btn icon-btn ghost search-popup-close" aria-label="Close search">✕</button>
   </div>
   <span class="spacer"></span>
+  <span id="netstatus" class="net-status" data-state="online" aria-live="polite" hidden></span>
   <button id="notemenu" class="btn icon-btn ghost" aria-label="Note actions" title="Note actions" hidden>⋯</button>
   <button id="splitbtn" class="btn icon-btn ghost" aria-label="Split view" title="Split view: two panes side by side" aria-pressed="false">◫</button>
   <button id="readpanebtn" class="btn icon-btn ghost" aria-label="Note panel" title="Note panel: contents, tags and links" aria-pressed="true">▤</button>
@@ -100,6 +101,7 @@
       <span class="spacer"></span>
       <button id="copybtn" class="btn small ghost" title="Copy the note contents without its frontmatter" hidden>⧉ Copy</button>
       <button id="historybtn" class="btn small ghost" title="Note history" hidden>🕐 History</button>
+      <button id="notereloadbtn" class="btn small ghost" title="Reload this note from the server and refresh its offline copy" hidden>⟳ Reload</button>
       <button id="editbtn" class="btn small edit-inline" title="Edit this note (E)" hidden>Edit</button>
     </div>
     <article id="note"></article>
@@ -243,6 +245,7 @@
         <button type="button" data-target="set-homepage">Startpage</button>
         <button type="button" data-target="set-status">Status bar</button>
         <button type="button" data-target="set-data">Data</button>
+        <button type="button" data-target="set-offline">Offline</button>
         <button type="button" data-target="set-trash">Trash</button>
         <button type="button" data-target="set-server">Server</button>
         <button type="button" data-target="set-integrations">Integrations</button>
@@ -538,6 +541,15 @@
             <div class="setting-label">Import preferences<small>Applies an exported .json to this browser. Drafts are never touched.</small></div>
             <button id="import-prefs" class="btn">Import preferences…</button>
             <input id="import-prefs-file" type="file" accept=".json,application/json" hidden>
+          </div>
+        </section>
+
+        <section class="settings-section" id="set-offline">
+          <h3>Offline</h3>
+          <p class="help-text">A note, its folder tree and the resized images it shows (never the original file) are kept in this browser the first time you open them while online, so they still open read-only without a connection. Writing anything — editing, moving, trashing, locking — needs to be online.</p>
+          <div class="setting">
+            <div class="setting-label">Offline copies<small>Notes and images saved in this browser for reading without a connection.</small></div>
+            <button id="clear-offline-cache" class="btn">Clear cache</button>
           </div>
         </section>
 

@@ -71,5 +71,28 @@ consequences for design decisions elsewhere.
   token API where a path-qualified scope cannot describe a whole subtree. The
   UI renders every server- and user-supplied string with `textContent`;
   folder colors are validated as `#rrggbb` before they reach a style.
+- Every response carries a Content-Security-Policy (`default-src 'none'`,
+  `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`,
+  `style-src 'self'`, `frame-ancestors 'none'`; full header in
+  [architecture.md](architecture.md) §13–15). `'wasm-unsafe-eval'` is a
+  deliberate, narrow allowance: the browser cannot compile vim.wasm without
+  it, and it permits WebAssembly compilation only — JavaScript `eval` and
+  inline scripts stay blocked, so the sanitizer is still backed by a policy
+  that refuses injected script.
+- Offline reading (#118) leaves plaintext copies of every note, tree and
+  resized image opened in a browser in that browser's Cache Storage. They
+  are served by the service worker without contacting the server, so
+  forward-auth is not consulted for them, and they outlive the session
+  until Settings → Offline → *Clear cache* or the browser's own site-data
+  clearing removes them. Content behind a content lock is the exception: the
+  server marks every response it serves from behind an opened lock
+  (`X-Noteroot-Offline-Cache: deny`, also on a tree that lists an opened
+  folder's contents) and the worker never keeps those, a `423` evicts what
+  that request cached earlier, and engaging or re-engaging a lock purges the
+  whole notebook's copies — so locked content is not readable offline at
+  all. Otherwise the posture is that of
+  adversary 3: whoever holds the device's browser profile holds what was
+  read on it. Originals, exports and backups are never cached, and offline
+  is read-only — nothing is written or queued locally.
 - `/healthz` stays unauthenticated, accepting that it reveals that the service
   is running.

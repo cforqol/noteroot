@@ -8,6 +8,8 @@
  * `currentSha`.
  */
 
+import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook } from './offline.js';
+
 const enc = encodeURIComponent;
 
 async function failure(r) {
@@ -23,10 +25,28 @@ async function failure(r) {
   return err;
 }
 
+/**
+ * Single chokepoint for every mutation (#118): a non-GET call is
+ * refused outright while offline, before it ever reaches the network,
+ * so trash/lock/notebook/import actions all read "offline" from one
+ * place. GETs pass through fetchImpl untouched — the service worker
+ * decides whether to answer from the network or its offline cache.
+ *
+ * A request's own failure never flips `isOnline()` to false here: an
+ * isolated network error (a flaky connection, a mocked-but-unexpected
+ * call in a test) is not proof the whole app is offline, only that
+ * this one call failed, and the caller already gets that failure as a
+ * normal rejected promise. Going offline is read from the browser's
+ * own online/offline events; coming back online is confirmed the
+ * moment any request succeeds without the service worker's
+ * offline-cache tag (syncOnlineFromResponse).
+ */
 async function request(method, url, { body, headers = {} } = {}, fetchImpl = globalThis.fetch) {
+  if (method !== 'GET' && !isOnline()) throw new OfflineError();
   const init = { method, headers: { Accept: 'application/json', ...headers } };
   if (body !== undefined) init.body = body;
   const r = await fetchImpl(url, init);
+  syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
   try {
     return await r.json();
@@ -87,6 +107,7 @@ export async function getRaw(slug, path, f = globalThis.fetch) {
  */
 export async function getSource(slug, path, f = globalThis.fetch) {
   const r = await f(`/n/${enc(slug)}/raw?path=${enc(path)}`);
+  syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
   const header = (name) => r.headers?.get?.(name) || '';
   const sha = header('ETag').replace(/^W\//, '').replace(/"/g, '') || null;
@@ -313,6 +334,7 @@ export function cancelImportJob(slug, id, f) {
  * treating a stale offset as a hard failure.
  */
 async function appendImportChunk(slug, id, offset, chunk, f) {
+  if (!isOnline()) throw new OfflineError();
   const r = await f(`/n/${enc(slug)}/import/jobs/${enc(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/octet-stream', 'X-Noteroot-Offset': String(offset) },
@@ -445,11 +467,15 @@ export function lockStatus(slug, path = '', kind = '', f) {
 }
 
 /** Set or change the password on a notebook, folder or note. */
-export function setLock(slug, path, kind, password, f) {
-  return request('PUT', `/n/${enc(slug)}/contentlock`, {
+export async function setLock(slug, path, kind, password, f) {
+  const reply = await request('PUT', `/n/${enc(slug)}/contentlock`, {
     headers: JSON_TYPE,
     body: JSON.stringify({ path, kind, password }),
   }, f);
+  // Whatever was read before the lock existed must not stay readable
+  // offline behind it.
+  await purgeOfflineNotebook(slug);
+  return reply;
 }
 
 /** Remove a lock. Requires the path to be unlocked first. */
@@ -467,11 +493,13 @@ export function unlock(slug, path, password, kind = '', f) {
 }
 
 /** Re-lock a path, dropping the session that opened it. */
-export function relock(slug, path, kind = '', f) {
-  return request('POST', `/n/${enc(slug)}/contentlock/lock`, {
+export async function relock(slug, path, kind = '', f) {
+  const reply = await request('POST', `/n/${enc(slug)}/contentlock/lock`, {
     headers: JSON_TYPE,
     body: JSON.stringify({ path, kind }),
   }, f);
+  await purgeOfflineNotebook(slug);
+  return reply;
 }
 
 /** Get note history (git log for a file). */

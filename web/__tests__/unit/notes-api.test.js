@@ -12,6 +12,9 @@ import {
   createImportJob, importJobStatus, cancelImportJob, importNotebookResumable,
   uploadImportArchive, completeImportJob,
 } from '../../lib/notes-api.js';
+import { setOnline, isOnline } from '../../lib/offline.js';
+
+afterEach(() => setOnline(true));
 
 function mockFetch(responses) {
   const calls = [];
@@ -564,6 +567,36 @@ describe('content locks', () => {
     expect(f.calls[0].init.method).toBe('POST');
     expect(JSON.parse(f.calls[0].init.body)).toEqual({ path: '', kind: 'notebook' });
   });
+
+  // A note read before it was locked sits in the service worker's
+  // offline cache (#118); engaging a lock must not leave it there.
+  describe('offline copies', () => {
+    let store;
+    beforeEach(() => {
+      store = new Map(['http://localhost/n/nb/note?path=a.md', 'http://localhost/n/other/note?path=a.md']
+        .map((u) => [u, { url: u }]));
+      const cache = { keys: async () => [...store.values()], delete: async (req) => store.delete(req.url) };
+      globalThis.caches = { open: async () => cache };
+    });
+    afterEach(() => { delete globalThis.caches; });
+
+    test('setLock purges the notebook from the offline cache', async () => {
+      await setLock('nb', 'a.md', 'note', 'hunter2', mockFetch([{ status: 200, body: { locked: true } }]));
+      expect([...store.keys()]).toEqual(['http://localhost/n/other/note?path=a.md']);
+    });
+
+    test('relock purges the notebook from the offline cache and still returns the reply', async () => {
+      const reply = await relock('nb', '', 'notebook', mockFetch([{ status: 200, body: { locked: true } }]));
+      expect(reply).toEqual({ locked: true });
+      expect([...store.keys()]).toEqual(['http://localhost/n/other/note?path=a.md']);
+    });
+
+    test('a refused lock purges nothing', async () => {
+      const f = mockFetch([{ status: 423, body: { error: 'locked' } }]);
+      await expect(setLock('nb', 'a.md', 'note', 'pw', f)).rejects.toMatchObject({ status: 423 });
+      expect(store.size).toBe(2);
+    });
+  });
 });
 
 describe('resumable export/import jobs', () => {
@@ -727,5 +760,64 @@ describe('resumable export/import jobs', () => {
     ]);
     await expect(importNotebookResumable('nb', fakeFile(5), { chunkSize: 10, maxRetries: 1 }, f))
       .rejects.toMatchObject({ status: 500, message: 'write failed' });
+  });
+});
+
+// --- offline read-only mode (#118) ---
+
+describe('offline', () => {
+  test('a mutation is refused before touching the network', async () => {
+    setOnline(false);
+    const f = mockFetch([{ status: 200, body: { sha: 's' } }]);
+    await expect(createNote('nb', 'a.md', '# a', f)).rejects.toMatchObject({ name: 'OfflineError', offline: true });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  test('a GET is not refused offline — the service worker decides', async () => {
+    setOnline(false);
+    const f = mockFetch([{ status: 200, body: { children: [] } }]);
+    expect(await getTree('nb', f)).toEqual({ children: [] });
+  });
+
+  test('a normal response (no offline-cache tag) marks the app online', async () => {
+    setOnline(false);
+    const f = mockFetch([{ status: 200, body: { children: [] } }]);
+    await getTree('nb', f);
+    expect(isOnline()).toBe(true);
+  });
+
+  test('a response tagged by the service worker marks the app offline', async () => {
+    const headers = new Headers({ 'X-Noteroot-Served-From': 'offline-cache' });
+    const f = jest.fn(async () => ({ ok: true, status: 200, headers, json: async () => ({ children: [] }) }));
+    await getTree('nb', f);
+    expect(isOnline()).toBe(false);
+  });
+
+  test('getSource is not refused offline and syncs state from its response', async () => {
+    setOnline(false);
+    const headers = new Headers({ ETag: '"abc"' });
+    const f = jest.fn(async () => ({ ok: true, headers, text: async () => 'hello' }));
+    const src = await getSource('nb', 'a.md', f);
+    expect(src.text).toBe('hello');
+    expect(isOnline()).toBe(true);
+  });
+
+  test('appendImportChunk (bypasses the request() chokepoint) is refused offline too', async () => {
+    // The job-creation response itself is tagged as served from the
+    // offline cache (request()'s own syncOnlineFromResponse would
+    // otherwise read the plain response as proof we're online and
+    // undo it), so the app is offline by the time the loop reaches its
+    // first chunk. maxRetries: 0 skips the GET-based resync a real
+    // failure would attempt, so a second fetch call would mean
+    // appendImportChunk's own guard, not request()'s, is missing.
+    const f = jest.fn(async () => ({
+      ok: true,
+      status: 201,
+      headers: new Headers({ 'X-Noteroot-Served-From': 'offline-cache' }),
+      json: async () => ({ id: 'job1', offset: 0 }),
+    }));
+    const file = { size: 4, slice: (start, end) => ({ start, end }) };
+    await expect(uploadImportArchive('nb', file, { maxRetries: 0 }, f)).rejects.toMatchObject({ name: 'OfflineError' });
+    expect(f).toHaveBeenCalledTimes(1);
   });
 });

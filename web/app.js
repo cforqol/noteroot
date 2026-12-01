@@ -41,6 +41,7 @@ import {
 } from '/lib/attach.js';
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
+import { isOnline, setOnline, onOfflineChange, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -193,7 +194,9 @@ function attachImgLightbox(container) {
       lbImg.onerror = full === thumb ? null : () => {
         lbImg.onerror = null;
         lbImg.src = thumb;
-        toast("Original image is no longer available; showing the saved thumbnail.", true);
+        toast(isOnline()
+          ? "Original image is no longer available; showing the saved thumbnail."
+          : "You're offline; showing the saved thumbnail instead of the original.", true);
       };
       lbImg.src = full;
       lbImg.alt = img.alt || "";
@@ -225,6 +228,16 @@ function attachBrokenImageRecovery(container, notePath) {
 
 function showBrokenAttachment(img, sha, notePath) {
   if (!img.isConnected) return; // the note was already re-rendered/closed
+  // Offline, this image simply was never cached (#118) — it isn't
+  // actually broken, so skip the "Replace…" card: that would suggest
+  // data loss and offer an upload that can't succeed without a network.
+  if (!isOnline()) {
+    const note = document.createElement("div");
+    note.className = "broken-attachment offline";
+    note.textContent = "🖼️ Not available offline — this image wasn't opened before going offline.";
+    img.replaceWith(note);
+    return;
+  }
   const card = document.createElement("div");
   card.className = "broken-attachment";
   const msg = document.createElement("div");
@@ -1122,6 +1135,7 @@ function setView(next) {
   $("editbtn").hidden = next !== "read";
   $("historybtn").hidden = next !== "read";
   $("copybtn").hidden = next !== "read";
+  $("notereloadbtn").hidden = next !== "read";
   $("note-bar").hidden = next !== "read";
   if (next === "read") $("note-path").textContent = current || "";
   $("notemenu").hidden = next !== "read" && next !== "edit";
@@ -1171,13 +1185,29 @@ async function openNote(path, btn) {
       showLockedState(path);
       return;
     }
-    $("note").replaceChildren(emptyState({
+    $("note").replaceChildren(offlineAware(path) || emptyState({
       icon: "⚠️",
       title: "Could not open this note",
       body: e.message,
     }));
     setView("empty");
   }
+}
+
+/**
+ * When a read fails while offline, say so plainly instead of showing
+ * whatever generic network-error text the browser gave the failed
+ * fetch() — this note simply was never opened while online, so it was
+ * never saved for offline reading (#118). Returns null when online, so
+ * callers can fall back to their normal error state.
+ */
+function offlineAware(path) {
+  if (isOnline()) return null;
+  return emptyState({
+    icon: "📡",
+    title: "You're offline",
+    body: `“${path}” hasn't been opened before in this browser, so it isn't saved for offline reading.`,
+  });
 }
 
 // The pane shown when a note is behind an unopened lock: an explicit
@@ -1567,7 +1597,7 @@ async function openInSplit(path) {
   const seq = ++splitSeq;
   splitPath = path;
   $("split-path").textContent = path;
-  $("split-edit").disabled = false;
+  $("split-edit").disabled = !isOnline();
   $("split-swap").disabled = !current;
   try {
     const n = await notesApi.getNote(slug, path);
@@ -1575,7 +1605,7 @@ async function openInSplit(path) {
     renderSplitRead(n);
   } catch (e) {
     if (seq !== splitSeq) return;
-    $("split-note").replaceChildren(emptyState({
+    $("split-note").replaceChildren(offlineAware(path) || emptyState({
       icon: "⚠️",
       title: "Could not open this note",
       body: e.message,
@@ -1607,6 +1637,7 @@ function renderSplitRead(n) {
 
 async function openSplitEditor() {
   if (!splitPath || splitSession) return;
+  if (!isOnline()) { toast(OFFLINE_WRITE_MESSAGE, true); return; }
   let src;
   try {
     src = await notesApi.getSource(slug, splitPath);
@@ -2516,6 +2547,7 @@ function releaseLock(path, keepalive) {
 
 async function openEditor() {
   if (!lastNote || editing) return;
+  if (!isOnline()) { toast(OFFLINE_WRITE_MESSAGE, true); return; }
   if (lastNote.ready) await lastNote.ready; // let an on-open header fix land first
   const path = lastNote.path;
   if (current !== path) return;
@@ -7033,4 +7065,63 @@ if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => { /* offline support unavailable */ });
   });
 }
+
+// --- offline / read-only mode (#118) ---
+//
+// navigator.onLine plus its events are the primary signal; see
+// lib/offline.js for the self-correction layered on top of that.
+// Every mutation is also refused at the data layer (notes-api.js),
+// which is the real guarantee — this list is just the small set of
+// "start something new" controls worth disabling proactively so an
+// attempt doesn't have to fail first to tell the user why.
+const OFFLINE_GATED_IDS = ["editbtn", "new-note", "new-more", "todays-note", "split-edit"];
+
+function updateNetStatus() {
+  const el = $("netstatus");
+  if (!el) return;
+  const online = isOnline();
+  el.hidden = online;
+  el.dataset.state = online ? "online" : "offline";
+  el.textContent = online ? "" : "Offline — read-only";
+  el.title = online ? "" : OFFLINE_WRITE_MESSAGE;
+}
+
+function applyOfflineUI() {
+  const offline = !isOnline();
+  document.body.classList.toggle("offline", offline);
+  for (const id of OFFLINE_GATED_IDS) {
+    const el = $(id);
+    if (el) el.disabled = offline;
+  }
+  updateNetStatus();
+}
+
+window.addEventListener("online", () => setOnline(true));
+window.addEventListener("offline", () => setOnline(false));
+onOfflineChange(applyOfflineUI);
+applyOfflineUI();
+
+// Reload: re-fetch the open note over the network (refreshing its
+// offline copy on success) and re-render it — works offline too,
+// where it just re-confirms what's already cached or, for a note that
+// was never opened before, shows the "You're offline" empty state.
+$("notereloadbtn")?.addEventListener("click", async () => {
+  if (!current) return;
+  const btn = $("notereloadbtn");
+  btn.disabled = true;
+  try {
+    await openNote(current, null);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("clear-offline-cache")?.addEventListener("click", async () => {
+  if (!("caches" in window)) {
+    toast("This browser has no offline cache to clear.", true);
+    return;
+  }
+  const had = await caches.delete(OFFLINE_CACHE_NAME);
+  toast(had ? "Offline cache cleared." : "Offline cache was already empty.");
+});
 

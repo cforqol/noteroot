@@ -62,17 +62,50 @@ func (ls *lockState) close() {
 // allows reports whether the current sessions unlock target, considering
 // every lock on an ancestor path.
 func (ls *lockState) allows(r *http.Request, target string) (bool, error) {
+	_, allowed, err := ls.check(r, target)
+	return allowed, err
+}
+
+// check is allows plus whether any lock covers target at all: a read
+// that is allowed *because a lock was opened* is still lock-protected
+// content, which matters to whoever might keep a copy of the response.
+func (ls *lockState) check(r *http.Request, target string) (protected, allowed bool, err error) {
 	locks, err := ls.db.LocksFor(r.Context(), target)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	for _, c := range locks {
 		if !lock.Covers(ls.sessions, c.Path) {
-			return false, nil
+			return true, false, nil
 		}
 	}
-	return true, nil
+	return len(locks) > 0, true, nil
 }
+
+// revealsLockedTree reports whether the request holds an open session on
+// a folder or notebook lock — the case where the tree lists what that
+// lock would otherwise hide. A note lock never changes the tree.
+func (ls *lockState) revealsLockedTree(r *http.Request) bool {
+	configs, err := ls.db.LockConfigs(r.Context())
+	if err != nil {
+		return false
+	}
+	for _, c := range configs {
+		if c.Kind != state.KindNote && lock.Covers(ls.sessions, c.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// The browser's service worker keeps opened notes for offline reading
+// (web/sw.js, #118). A response carrying this header is content from
+// behind a content lock: the worker must not keep it, or the copy would
+// still be served after the lock is re-engaged.
+const (
+	offlineCacheHeader = "X-Noteroot-Offline-Cache"
+	offlineCacheDeny   = "deny"
+)
 
 // notebookLocked reports whether this request's session cannot read
 // slug's notebook root — the same check every note read already makes
@@ -109,7 +142,7 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 		return true
 	}
 	defer ls.close()
-	allowed, err := ls.allows(r, target)
+	protected, allowed, err := ls.check(r, target)
 	if err != nil {
 		s.log.Warn("lock check skipped: read failed", "notebook", slug, "err", err)
 		return true
@@ -117,6 +150,9 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 	if !allowed {
 		writeLocked(w, target)
 		return false
+	}
+	if protected {
+		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
 	}
 	return true
 }

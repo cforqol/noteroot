@@ -943,6 +943,18 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 .broken-attachment-msg { font-size: 13px; color: var(--fg); }
 .broken-attachment-msg strong { color: var(--danger); }
 .broken-attachment-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Offline-and-uncached, not actually broken (#118): neutral, no actions. */
+.broken-attachment.offline {
+  border-style: solid; border-color: var(--line); background: transparent;
+  font-size: 13px; color: var(--muted);
+}
+
+/* --- offline / read-only status (#118) --------------------------------- */
+.net-status {
+  font: 600 11px/1 var(--font); text-transform: uppercase; letter-spacing: 0.06em;
+  padding: 5px 8px; border-radius: 999px; white-space: nowrap;
+}
+.net-status[data-state="offline"] { color: var(--warn); background: var(--warn-bg); }
 
 /* --- settings --------------------------------------------------------- */
 .settings-content { max-width: 840px; }

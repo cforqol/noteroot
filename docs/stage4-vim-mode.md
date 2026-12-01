@@ -250,6 +250,14 @@ connect-src 'self';
 default-src 'none';
 ```
 
+> **As shipped** there is no iframe document, so no separate policy: Vim
+> runs under the app's one CSP (`internal/httpapi/middleware.go`), whose
+> script directive is `script-src 'self' 'wasm-unsafe-eval'
+> https://cdn.jsdelivr.net` with `style-src 'self'` (no `'unsafe-inline'`).
+> `'wasm-unsafe-eval'` is what lets the browser compile `vim.wasm`; without
+> it the editor hangs on "Starting Vim…". It allows WebAssembly compilation
+> only — JavaScript `eval` and inline scripts stay blocked.
+
 ### 4.2 postMessage Protocol
 
 **Commands** (parent → iframe):
@@ -575,6 +583,10 @@ Failure scenarios:
 | Vim crash mid-edit | Auto-save draft, reload with textarea, banner: "Vim crashed, recovered draft" |
 | Network offline | Vim works (fully client-side), saves queue until online |
 
+> **As shipped** (#118) there is no save queue: offline the app is
+> read-only and refuses to open an editor at all — see
+> [ui-guide.md](ui-guide.md#offline-mode).
+
 ---
 
 ## 10. Performance Targets
@@ -610,7 +622,7 @@ Failure scenarios:
 ### 11.2 Mitigations
 
 1. **Message origin validation**: Every `postMessage` handler checks `event.origin`
-2. **Strict CSP**: `script-src 'self' 'wasm-unsafe-eval'` (no `unsafe-inline`, no CDN)
+2. **Strict CSP**: `script-src 'self' 'wasm-unsafe-eval'` (no `unsafe-inline`, no CDN) — as shipped, the app-wide header is `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`: still no `unsafe-inline` or `unsafe-eval`, but the jsDelivr CDN is allowed (see §4.1)
 3. **Input sanitization**: Content loaded into Vim never interpreted as HTML (rendered as plain text in terminal)
 4. **Iframe sandbox**: Minimal permissions (`allow-scripts allow-same-origin` only)
 5. **WASM integrity**: Sub-resource integrity (SRI) hash on wasi-vim.wasm
