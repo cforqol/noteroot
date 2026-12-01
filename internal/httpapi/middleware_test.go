@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"noteroot/internal/config"
@@ -197,5 +198,66 @@ func TestSharedArrayBuffer_callsNext(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	if !called {
 		t.Error("next handler not called")
+	}
+}
+
+// scriptSrc returns the sources of the CSP's script-src directive.
+func scriptSrc(t *testing.T, csp string) []string {
+	t.Helper()
+	for _, d := range strings.Split(csp, ";") {
+		f := strings.Fields(d)
+		if len(f) > 0 && f[0] == "script-src" {
+			return f[1:]
+		}
+	}
+	t.Fatalf("no script-src directive in CSP %q", csp)
+	return nil
+}
+
+// vim.wasm is compiled in the browser: without 'wasm-unsafe-eval' the
+// CSP blocks WebAssembly.instantiate and the Vim editor never starts.
+// JavaScript eval and inline scripts must stay blocked all the same.
+func TestSecurityHeaders_cspAllowsWasmButNotEval(t *testing.T) {
+	handlers := map[string]http.Handler{
+		"SecurityHeaders":    SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+		"SecurityHeadersFor": SecurityHeadersFor("https://s3.example.com")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+	}
+	for name, h := range handlers {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		srcs := scriptSrc(t, rec.Header().Get("Content-Security-Policy"))
+		has := func(want string) bool {
+			for _, s := range srcs {
+				if s == want {
+					return true
+				}
+			}
+			return false
+		}
+		if !has("'self'") || !has("'wasm-unsafe-eval'") {
+			t.Errorf("%s: script-src = %v, want 'self' and 'wasm-unsafe-eval'", name, srcs)
+		}
+		for _, banned := range []string{"'unsafe-eval'", "'unsafe-inline'", "*"} {
+			if has(banned) {
+				t.Errorf("%s: script-src = %v, must not contain %s", name, srcs, banned)
+			}
+		}
+	}
+}
+
+func TestSecurityHeadersFor_extendsConnectSrcOnly(t *testing.T) {
+	h := SecurityHeadersFor("https://s3.example.com")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "connect-src 'self' https://s3.example.com;") {
+		t.Errorf("CSP = %q, want the extra origin in connect-src", csp)
+	}
+	if strings.Count(csp, "https://s3.example.com") != 1 {
+		t.Errorf("CSP = %q, extra origin must appear in connect-src only", csp)
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("missing nosniff / frame-deny headers: %v", rec.Header())
 	}
 }

@@ -83,6 +83,7 @@ If Vim crashes 3 times consecutively, it's automatically disabled:
 2. **Check Viewport**: Vim requires ≥768px width (unless "Always Vim" in settings)
 3. **Check Circuit Breaker**: Open settings, reset if disabled
 4. **Check Console**: Open DevTools, look for errors in Console tab
+5. **Stuck on "Starting Vim…"**: The browser may only compile `vim.wasm` when the page's Content-Security-Policy has `'wasm-unsafe-eval'` in `script-src`. The server sends it (`script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`); older builds did not, so update the server. If a reverse proxy adds or replaces the CSP header with a stricter one, Vim cannot start and the console shows a WebAssembly/CSP error
 
 ### Vim Keeps Crashing
 

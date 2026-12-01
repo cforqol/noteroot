@@ -328,6 +328,15 @@ function setupHeadingFolds(container) {
   }
 }
 
+// A heading's own text, without the fold caret setupHeadingFolds
+// prepends to it — anything that lists headings (the panel's Contents)
+// wants the title, not "▾Title".
+function headingText(h) {
+  const copy = h.cloneNode(true);
+  copy.querySelector(".fold-caret")?.remove();
+  return copy.textContent.trim();
+}
+
 function toggleHeadingFold(heading, caret) {
   const level = Number(heading.tagName[1]);
   const folded = !heading.classList.contains("folded");
@@ -1373,7 +1382,7 @@ function renderReadPane(n) {
     const level = Number(h.tagName[1]) || 1;
     const a = document.createElement("a");
     a.href = "#";
-    a.textContent = h.textContent.trim() || "(untitled)";
+    a.textContent = headingText(h) || "(untitled)";
     a.style.paddingLeft = `${Math.min(level, 5) * 10}px`;
     a.addEventListener("click", (e) => {
       e.preventDefault();

@@ -244,7 +244,10 @@ test('rename a note, then delete it, then restore it from the sidebar Trash sect
   await expect(row(page, 'work/plan.md')).toBeVisible();
 
   await row(page, 'work/plan.md').click();
-  await expect(page.locator('#note')).toContainText('roadmap'); // content is unchanged by the rename
+  // A sidebar rename carries the title and the H1 along: the note was
+  // only its "# roadmap" heading, which now reads "plan".
+  await expect(page.locator('#note h1')).toContainText('plan');
+  await expect(page.locator('#note')).not.toContainText('roadmap');
   await rowMenu(page, 'work/plan.md', 'Delete note');
   await expect(page.locator('.dialog-message')).toContainText('work/plan.md');
   await page.locator('.dialog button[type=submit]').click();
@@ -295,6 +298,10 @@ test('theme: header button cycles and persists; dark really darkens the page', a
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(await bg()).toBe('rgb(22, 24, 29)');
+  await page.click('#themebtn'); // solarized-light
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'solarized-light');
+  await page.click('#themebtn'); // solarized-dark
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'solarized-dark');
   await page.click('#themebtn'); // auto
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.+/);
   expect(await bg()).toBe('rgb(255, 255, 255)');
@@ -439,7 +446,7 @@ test('tablet/desktop breakpoints keep the tree docked', async ({ page }) => {
 test('homepage: adopt the open note, auto-open on load and after Esc, clear restores empty state', async ({ page }) => {
   await openApp(page);
   await row(page, 'work/plan.md').click();
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Adopt the open note via Settings → Startpage.
   await page.click('#settingsbtn');
@@ -451,19 +458,19 @@ test('homepage: adopt the open note, auto-open on load and after Esc, clear rest
 
   // Esc while ON the homepage is a no-op.
   await page.keyboard.press('Escape');
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Reload: the homepage opens by itself once the notebook is selected.
   await page.reload();
   await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
   await page.selectOption('#notebooks', SLUG);
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Esc from another note falls back to the homepage.
   await row(page, 'essay.md').click();
   await expect(page.locator('#note')).toContainText('alpha beta gamma');
   await page.keyboard.press('Escape');
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Clearing the homepage restores the plain empty state.
   await page.click('#settingsbtn');
@@ -508,6 +515,7 @@ test('an old note can be saved, left and re-edited without a false conflict', as
   await row(page, 'aged.md').click();
   await expect(page.locator('#note')).toContainText('Original text.');
   await page.click('#editbtn');
+  await expect(page.locator('#editbody')).toBeVisible(); // press() would not wait for it
   await page.locator('#editbody').press('Control+End');
   await page.keyboard.type('First edit.\n');
   await page.click('#savebtn');
@@ -662,9 +670,13 @@ test('read mode numbers its blocks in a gutter column, one per pane', async ({ p
   });
   const shot = (clip) => page.screenshot({ clip });
   const before = await Promise.all(clips.flatMap((c) => [shot(c.column), shot(c.text)]));
-  await page.addStyleTag({
-    content: '#note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before,'
-      + '#split-note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before { content: none !important; }',
+  // Through the CSSOM: the page's CSP (style-src 'self') refuses an injected
+  // <style> tag, so page.addStyleTag cannot be used here.
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('#note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before,'
+      + '#split-note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before { content: none !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   });
   const after = await Promise.all(clips.flatMap((c) => [shot(c.column), shot(c.text)]));
   expect(Buffer.compare(before[0], after[0])).not.toBe(0); // main column inked
@@ -674,8 +686,12 @@ test('read mode numbers its blocks in a gutter column, one per pane', async ({ p
 });
 
 test('folding a heading does not renumber the gutter for blocks that follow it (#98)', async ({ page }) => {
+  // A complete header, so the note is rendered once: opening a note
+  // without one fixes the header and renders it again, and a fold made on
+  // the first render does not carry over (fold state lives on the DOM).
   await put('fold-numbers.md',
-    '# Title\n\n## Section A\n\nFirst paragraph of A.\n\n## Section B\n\nFirst paragraph of B.\n');
+    '---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV00\ntitle: Title\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n'
+    + '# Title\n\n## Section A\n\nFirst paragraph of A.\n\n## Section B\n\nFirst paragraph of B.\n');
   await openApp(page);
   await row(page, 'fold-numbers.md').click();
   await expect(page.locator('#note')).toContainText('First paragraph of B.');
@@ -955,9 +971,11 @@ test('task list checkboxes render in read mode', async ({ page }) => {
   await expect(boxes.nth(1)).toBeChecked();
 
   // The checkbox stands in for the bullet rather than sitting next to it.
-  const marker = await boxes.first().evaluate((el) =>
-    getComputedStyle(el.closest('li')).getPropertyValue('list-style-type'));
-  expect(marker.trim()).toBe('none');
+  // (A retrying assertion: opening the note gives it frontmatter and
+  // renders it a second time, and a one-shot read can land on the first,
+  // already detached render.)
+  await expect(page.locator('#note li', { has: page.locator('input[type="checkbox"]') }).first())
+    .toHaveCSS('list-style-type', 'none');
 
   // Raw input HTML from a note never reaches the DOM.
   await row(page, 'rawinput.md').click();

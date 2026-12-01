@@ -90,7 +90,7 @@ test('the caret next to + opens New note / New folder / Import file', async ({ p
   await expect(page.locator('#new-folder')).toBeHidden();
   await page.click('#new-more');
   await expect(page.locator('#new-more')).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('.ctx-menu .ctx-item')).toHaveText(['New note', 'New note from template…', 'New folder', 'Import file…']);
+  await expect(page.locator('.ctx-menu .ctx-item')).toHaveText(['New note', 'New note from template…', 'New note from URL…', 'New folder', 'Import file…']);
   await page.keyboard.press('Escape');
   await expect(page.locator('.ctx-menu')).toHaveCount(0);
 });
@@ -99,6 +99,9 @@ test('Esc in the plain-text editor saves and closes it', async ({ page }) => {
   await openApp(page);
   await row(page, 'a.md').click();
   await page.click('#editbtn');
+  // press() does not wait for the editor to be on screen: keys sent while
+  // it is still opening land on the page instead, and Esc closes the note.
+  await expect(page.locator('#editbody')).toBeVisible();
   await page.locator('#editbody').press('Control+End');
   await page.locator('#editbody').pressSequentially('added by esc');
   await page.keyboard.press('Escape');

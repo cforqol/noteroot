@@ -316,8 +316,12 @@ describe('status bar', () => {
     node('welcome.md').click();
     await until(() => $('sb-words').textContent !== '—', 'reader stats');
     expect($('sb-mode').textContent).toBe('Read');
-    expect($('sb-words').textContent).toBe('7'); // frontmatter excluded
-    expect($('sb-paras').textContent).toBe('2');
+    // Opening welcome.md (in the tree tests above) gave it a "# welcome"
+    // heading: 2 more whitespace-delimited words and 1 more paragraph on
+    // top of the fixture's 7 and 2. Frontmatter stays excluded.
+    expect(notes.get('welcome.md')).toMatch(/\n---\n# welcome\n\nHello brave new world\n\nSecond paragraph here\.$/);
+    expect($('sb-words').textContent).toBe('9');
+    expect($('sb-paras').textContent).toBe('3');
     expect($('sb-size').textContent).toMatch(/B$/);
     expect($('sb-pos').textContent).toBe('—');
   });
@@ -396,7 +400,9 @@ describe('CRUD', () => {
     await submitDialog({ name: 'journal/day one' });
     await until(() => notes.has('journal/day one.md'), 'note created');
     expect(requests).toContain('PUT /n/nb/note?path=journal%2Fday%20one.md');
-    const fm = /^---\nid: [0-9A-HJKMNP-TV-Z]{28}\ntitle: day one\ncreated: \d{4}-\d{2}-\d{2}\nupdated: \d{4}-\d{2}-\d{2}\n---\n\n# day one\n\n$/;
+    // created/updated are local date-times (frontmatter.js localDateTime).
+    const stamp = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}`;
+    const fm = new RegExp(String.raw`^---\nid: [0-9A-HJKMNP-TV-Z]{28}\ntitle: day one\ncreated: ${stamp}\nupdated: ${stamp}\n---\n\n# day one\n\n$`);
     await until(() => fm.test(notes.get('journal/day one.md')), 'frontmatter auto-added');
     await until(() => labels().includes('day one'), 'tree refresh');
     await until(() => !$('editor').hidden, 'editor opened');
