@@ -2,8 +2,10 @@
 // worker — a note opened while online still reads offline after a hard
 // reload, an unopened note shows the "you're offline" state instead of a
 // raw error, mutating controls are disabled while offline and re-enabled
-// on reconnect, Settings > Offline > Clear cache empties the copy, and a
-// note behind a content lock is never kept for offline reading.
+// on reconnect, Settings > Offline > Clear cache empties the copy, a
+// note behind a content lock is never kept for offline reading, Reload
+// refreshes the saved copy, the E shortcut and the second pane stay
+// read-only, and pictures fall back to what was saved.
 // Run with: npx playwright test --config web/playwright.config.js e2e/offline.spec.js
 // Requires `make build` (the service worker and app.js are embedded).
 
@@ -12,6 +14,7 @@ import { spawn, execSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 
 const PORT = 18800;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -28,6 +31,39 @@ async function put(path, body) {
     body,
   });
   if (!r.ok) throw new Error(`seed ${path}: ${r.status}`);
+}
+
+// A solid-colour PNG, big enough to click; a different colour is a
+// different attachment (the store is content-addressed).
+function png(rgb, size = 64) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // truecolour
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3, Buffer.from(rgb))]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.concat(Array(size).fill(row)))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+async function uploadImage(name, rgb) {
+  const form = new FormData();
+  form.append('file', new Blob([png(rgb)], { type: 'image/png' }), name);
+  const r = await fetch(`${BASE}/n/${SLUG}/resources`, { method: 'POST', body: form });
+  if (!r.ok) throw new Error(`upload ${name}: ${r.status}`);
+  return (await r.json()).sha;
 }
 
 test.beforeAll(async () => {
@@ -57,6 +93,10 @@ test.beforeAll(async () => {
   await put('cached.md', '# Cached\n\nThis note was opened while online.\n');
   await put('never-opened.md', '# Never opened\n\nThis one never was.\n');
   await put('secret.md', '# Secret\n\nThis is for my eyes only.\n');
+  const seen = await uploadImage('seen.png', [200, 30, 30]);
+  const unseen = await uploadImage('unseen.png', [30, 30, 200]);
+  await put('pic-seen.md', `# Seen picture\n\n![seen](/n/${SLUG}/resources/${seen})\n`);
+  await put('pic-unseen.md', `# Unseen picture\n\n![unseen](/n/${SLUG}/resources/${unseen})\n`);
 });
 
 test.afterAll(async () => {
@@ -199,5 +239,108 @@ test('a note behind a content lock is never kept for offline reading', async ({ 
   await openSecret();
   await expect(page.locator('#note')).toContainText("You're offline");
   await expect(page.locator('#note')).not.toContainText('for my eyes only');
+  await context.setOffline(false);
+});
+
+test('Reload fetches the open note again and refreshes its offline copy', async ({ page, context }) => {
+  await put('reload.md', '# Reload\n\nFirst version.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="reload.md"]').click();
+  await expect(page.locator('#note')).toContainText('First version.');
+  await expect(page.locator('#notereloadbtn')).toBeVisible();
+
+  // Changed elsewhere: the open note only learns of it on Reload.
+  await put('reload.md', '# Reload\n\nSecond version.\n');
+  await page.click('#notereloadbtn');
+  await expect(page.locator('#note')).toContainText('Second version.');
+  await expect(page.locator('#notereloadbtn')).toBeEnabled();
+  await page.waitForTimeout(300);
+
+  await context.setOffline(true);
+  await page.reload();
+  await selectNotebookAndWaitForTree(page);
+  await page.locator('#tree [data-path="reload.md"]').click();
+  await expect(page.locator('#note')).toContainText('Second version.');
+  await context.setOffline(false);
+});
+
+test('offline, the E shortcut does not open the editor', async ({ page, context }) => {
+  await openApp(page);
+  await page.locator('#tree [data-path="cached.md"]').click();
+  await expect(page.locator('#note')).toContainText('opened while online');
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(page.locator('#editbtn')).toBeDisabled();
+  // The shortcut does not go through the disabled button.
+  await page.keyboard.press('e');
+  await expect(page.locator('#toast')).toContainText('read-only until you');
+  await expect(page.locator('#editor')).toBeHidden();
+  await expect(page.locator('#note')).toContainText('opened while online');
+  await context.setOffline(false);
+});
+
+test('offline, the second pane is read-only and says why a note is missing', async ({ page, context }) => {
+  const openInSplit = async (path) => {
+    await page.locator(`#tree [data-path="${path}"]`).click({ button: 'right' });
+    await page.locator('.ctx-menu .ctx-item', { hasText: 'Open in split pane' }).click();
+  };
+  await openApp(page);
+  await page.locator('#tree [data-path="cached.md"]').click();
+  await expect(page.locator('#note')).toContainText('opened while online');
+  await openInSplit('cached.md');
+  await expect(page.locator('#split-note')).toContainText('opened while online');
+  await expect(page.locator('#split-edit')).toBeEnabled();
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(page.locator('#split-edit')).toBeDisabled();
+
+  await openInSplit('never-opened.md');
+  await expect(page.locator('#split-note')).toContainText("You're offline");
+  await expect(page.locator('#split-note')).not.toContainText('Could not open this note');
+  await expect(page.locator('#split-edit')).toBeDisabled();
+
+  // The pane's editor refuses on its own too, whatever the button says.
+  await page.evaluate(() => {
+    const btn = document.getElementById('split-edit');
+    btn.disabled = false;
+    btn.click();
+  });
+  await expect(page.locator('#toast')).toContainText('read-only until you');
+  await expect(page.locator('#split-body')).toBeHidden();
+  await context.setOffline(false);
+});
+
+test('offline, a picture seen before opens from its saved thumbnail and an unseen one says so', async ({ page, context }) => {
+  const loaded = (img) => img.evaluate((el) => el.complete && el.naturalWidth > 0);
+  await openApp(page);
+  await page.locator('#tree [data-path="pic-seen.md"]').click();
+  await expect.poll(() => loaded(page.locator('#note img'))).toBe(true);
+  // The other note's text is saved without its picture ever being shown.
+  await page.evaluate(async (slug) => {
+    await fetch(`/n/${slug}/note?path=pic-unseen.md`);
+    await fetch(`/n/${slug}/raw?path=pic-unseen.md`);
+  }, SLUG);
+  await page.waitForTimeout(300);
+
+  await context.setOffline(true);
+  await page.reload();
+  await selectNotebookAndWaitForTree(page);
+
+  // Seen: the thumbnail is there; the original was never kept, so the
+  // viewer falls back to the thumbnail and says it is because of offline.
+  await page.locator('#tree [data-path="pic-seen.md"]').click();
+  await expect.poll(() => loaded(page.locator('#note img'))).toBe(true);
+  await page.locator('#note img').click();
+  await expect(page.locator('#img-lightbox')).toBeVisible();
+  await expect(page.locator('#toast')).toContainText("You're offline; showing the saved thumbnail");
+  await expect(page.locator('#img-lightbox-img')).toHaveAttribute('src', /\/thumb\?/);
+  await page.click('#img-lightbox-close');
+
+  // Unseen: not a broken attachment, so no "Replace…" card.
+  await page.locator('#tree [data-path="pic-unseen.md"]').click();
+  await expect(page.locator('#note .broken-attachment.offline')).toContainText('Not available offline');
+  await expect(page.locator('#note .broken-attachment-actions')).toHaveCount(0);
   await context.setOffline(false);
 });
