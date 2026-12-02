@@ -109,7 +109,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// Unauthenticated
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /readyz", s.ready)
-	mux.Handle("/", http.FileServerFS(web.FS))
+	mux.Handle("/", StaticHandler(web.FS))
 
 	// Authenticated
 	auth := func(h http.HandlerFunc) http.Handler {
@@ -323,7 +323,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		extraConnect = append(extraConnect, o)
 	}
 	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
-	h := Chain(mux, RequestID, Recover(log), Log(log), SharedArrayBuffer, secHdrs)
+	h := Chain(mux, RequestID, Recover(log), Log(log), SharedArrayBuffer, secHdrs, Gzip)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,
