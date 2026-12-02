@@ -384,6 +384,47 @@ describe('startHeartbeat / stopHeartbeat (#127)', () => {
     expect(() => stopHeartbeat()).not.toThrow();
   });
 
+  describe('hidden tabs (#26)', () => {
+    function setHidden(hidden) {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    }
+    afterEach(() => { delete document.hidden; });
+
+    test('interval ticks are skipped while the tab is hidden', () => {
+      const fetchFn = jest.fn(async () => ({ ok: true }));
+      startHeartbeat(fetchFn, 5000);
+      setHidden(true);
+      jest.advanceTimersByTime(20000);
+      expect(fetchFn).toHaveBeenCalledTimes(1); // only the immediate one
+      setHidden(false);
+      jest.advanceTimersByTime(5000);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+
+    test('becoming visible again pings right away', () => {
+      const fetchFn = jest.fn(async () => ({ ok: true }));
+      startHeartbeat(fetchFn, 5000);
+      setHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      setHidden(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+
+    test('stopHeartbeat removes the visibility listener; restarting does not stack it', () => {
+      const fetchFn = jest.fn(async () => ({ ok: true }));
+      startHeartbeat(fetchFn, 5000);
+      startHeartbeat(fetchFn, 5000);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(fetchFn).toHaveBeenCalledTimes(3); // one listener, not two
+      stopHeartbeat();
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+    });
+  });
+
   test('defaults to the global fetch and HEARTBEAT_INTERVAL_MS when neither is given', () => {
     const real = globalThis.fetch;
     globalThis.fetch = jest.fn(async () => ({ ok: true }));

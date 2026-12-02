@@ -206,6 +206,7 @@ export async function offlineCacheSize(cacheStorage = globalThis.caches) {
 export const HEARTBEAT_INTERVAL_MS = 30000;
 
 let heartbeatTimer = null;
+let heartbeatVisibility = null;
 
 /**
  * One liveness check against the server's own `GET /healthz` —
@@ -239,13 +240,20 @@ export async function pingServer(fetchFn = (...a) => fetch(...a)) {
 export function startHeartbeat(fetchFn = (...a) => fetch(...a), intervalMs = HEARTBEAT_INTERVAL_MS) {
   stopHeartbeat();
   pingServer(fetchFn);
-  heartbeatTimer = setInterval(() => pingServer(fetchFn), intervalMs);
+  // A hidden tab has no one watching the status dot, and a periodic
+  // request keeps a phone's radio awake, so ticks are skipped while
+  // hidden and one ping on return brings the status up to date.
+  heartbeatTimer = setInterval(() => { if (!document.hidden) pingServer(fetchFn); }, intervalMs);
+  heartbeatVisibility = () => { if (!document.hidden) pingServer(fetchFn); };
+  document.addEventListener('visibilitychange', heartbeatVisibility);
 }
 
 /** Stop the heartbeat started by startHeartbeat(), if any. Safe to call repeatedly. */
 export function stopHeartbeat() {
   clearInterval(heartbeatTimer);
   heartbeatTimer = null;
+  if (heartbeatVisibility) document.removeEventListener('visibilitychange', heartbeatVisibility);
+  heartbeatVisibility = null;
 }
 
 /**
