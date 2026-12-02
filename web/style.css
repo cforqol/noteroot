@@ -1274,6 +1274,8 @@ body.offline .online-dot { background: var(--danger); }
    Plugin settings section
    ==================================================================== */
 .settings-subheading { font-size: 14px; font-weight: 600; margin: 1rem 0 0.4rem; color: var(--fg-muted); }
+.settings-subheading--spaced { margin-top: 1.5rem; }
+.setting--spaced { margin-top: 0.75rem; }
 .plugin-list { display: flex; flex-direction: column; gap: 8px; }
 .plugin-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--subtle); }
 .plugin-toggle-label { display: flex; align-items: center; gap: 8px; cursor: pointer; }

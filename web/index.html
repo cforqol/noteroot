@@ -387,7 +387,7 @@
             <span class="setting-label">Backspace removes a whole indent<small>When the cursor sits right after spaces inserted by Tab, at a tab-stop column. Plain-text editor.</small></span>
             <input type="checkbox" data-setting="backspaceDedent">
           </label>
-          <h4 class="settings-subheading" style="margin-top:1.5rem">Markers</h4>
+          <h4 class="settings-subheading settings-subheading--spaced">Markers</h4>
           <p class="help-text">A light, user-changeable character over spaces and/or line endings. Plain-text editor only.</p>
           <label class="setting switch">
             <span class="setting-label">End-of-line marker</span>
@@ -660,11 +660,11 @@
           <h4 class="settings-subheading">Built-in plugins</h4>
           <p class="help-text">Toggle these per notebook. Changes take effect immediately.</p>
           <div id="ui-plugins-list" class="plugin-list"></div>
-          <h4 class="settings-subheading" style="margin-top:1.5rem">Lua plugins</h4>
+          <h4 class="settings-subheading settings-subheading--spaced">Lua plugins</h4>
           <p class="help-text">Lua plugins live in <code>.notebook/plugins/</code> inside the notebook folder.
             Install by placing a directory there with a <code>plugin.toml</code> manifest and a <code>plugin.lua</code> script.</p>
           <div id="lua-plugins-list" class="plugin-list"></div>
-          <div class="setting" style="margin-top:0.75rem">
+          <div class="setting setting--spaced">
             <button id="reload-lua-plugins" class="btn">Reload Lua plugins</button>
           </div>
         </section>

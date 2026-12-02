@@ -449,6 +449,11 @@ S3/Slink origins; `font-src 'self'`; `worker-src`, `object-src` and
 strict-origin-when-cross-origin`. `'wasm-unsafe-eval'` exists only so the
 browser may compile vim.wasm (without it the Vim editor never starts); it
 does not permit JavaScript `eval`, and inline scripts stay blocked.
+Because `style-src` has no `'unsafe-inline'`, `web/index.html` must not carry
+inline `style=` attributes (the browser blocks them and logs a CSP violation):
+put the rule in `web/style.css` as a class instead (e.g.
+`.settings-subheading--spaced`, `.setting--spaced`). The integration test
+`web/__tests__/integration/csp-inline-style.test.js` guards this (GH #130).
 `frame-ancestors`/`X-Frame-Options` allow same-origin framing only — a
 note's own PDF embed (`<iframe class="embed-pdf">`, rewritten from a PDF
 resource link by `embedMedia` in `internal/httpapi/media.go`) relies on
