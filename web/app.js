@@ -26,6 +26,7 @@ import {
   yamlString,
 } from '/lib/frontmatter.js';
 import { formatPipeTables } from '/lib/tables.js';
+import { coalesceFrame } from '/lib/frame.js';
 import { indentEdit } from '/lib/textedit.js';
 import { trimTrailingSpaces, splitLineForWhitespace, softTabBackspaceRange } from '/lib/whitespace.js';
 import {
@@ -3502,9 +3503,7 @@ async function uploadResource(file, onProgress) {
    and width supplies the per-line heights. */
 function updateLineGutter(ta, gutter, mirror) {
   if (!ta || !gutter) return;
-  const lines = ta.value.split("\n");
-  const n = lines.length;
-  const wrap = getComputedStyle(ta).whiteSpace === "pre-wrap";
+  const n = ta.value.split("\n").length;
 
   // Grow/shrink the gutter to match the line count.
   while (gutter.children.length > n) gutter.lastChild.remove();
@@ -3514,6 +3513,23 @@ function updateLineGutter(ta, gutter, mirror) {
     s.textContent = gutter.children.length + 1;
     gutter.append(s);
   }
+
+  // Measuring and the whitespace overlay rebuild one node per line and
+  // force layout, so a burst of keystrokes pays for them once per frame.
+  let layout = gutterLayouts.get(ta);
+  if (!layout) {
+    layout = coalesceFrame(() => layoutLineGutter(ta, gutter, mirror));
+    gutterLayouts.set(ta, layout);
+  }
+  layout();
+}
+const gutterLayouts = new WeakMap();
+
+function layoutLineGutter(ta, gutter, mirror) {
+  const lines = ta.value.split("\n");
+  const n = lines.length;
+  if (gutter.children.length !== n) return; // a newer edit re-synced the count and will re-lay out
+  const wrap = getComputedStyle(ta).whiteSpace === "pre-wrap";
 
   if (wrap && mirror) {
     // Position the mirror exactly over the textarea's content box.
@@ -3530,10 +3546,11 @@ function updateLineGutter(ta, gutter, mirror) {
       frag.append(d);
     }
     mirror.replaceChildren(frag);
+    // Read every height before writing any, so layout runs once.
     const kids = mirror.children;
-    for (let i = 0; i < n; i++) {
-      gutter.children[i].style.height = `${kids[i].offsetHeight}px`;
-    }
+    const heights = new Array(n);
+    for (let i = 0; i < n; i++) heights[i] = kids[i].offsetHeight;
+    for (let i = 0; i < n; i++) gutter.children[i].style.height = `${heights[i]}px`;
   } else {
     for (const span of gutter.children) span.style.height = "";
   }

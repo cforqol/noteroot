@@ -10,6 +10,7 @@
  * the note being opened — otherwise it can resolve against a leftover
  * value from whichever note was open before.
  */
+import { jest } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -31,7 +32,7 @@ function rawFor(title, id) {
   ].join('\n');
 }
 
-const NOTES = ['ws-trim-off', 'ws-trim-on', 'ws-backspace-on', 'ws-backspace-off', 'ws-overlay', 'ws-overlay2'];
+const NOTES = ['ws-trim-off', 'ws-trim-on', 'ws-backspace-on', 'ws-backspace-off', 'ws-overlay', 'ws-overlay2', 'ws-overlay-burst'];
 const rawByPath = Object.fromEntries(NOTES.map((n, i) => [
   `${n}.md`, rawFor(n, `01ABCDEFGHJKMNPQRSTVWXYZ020${i}`),
 ]));
@@ -178,7 +179,25 @@ describe('whitespace marker overlay (#100: independent toggles)', () => {
     setSetting('markerEol', 'on');
     $('editbody').value = 'a b\nc';
     $('editbody').dispatchEvent(new Event('input'));
-    expect(overlay.hidden).toBe(false);
+    await until(() => overlay.hidden === false, 'overlay shown next frame');
+    setSetting('markerEol', 'off');
+  });
+
+  test('a burst of keystrokes rebuilds the overlay once per frame (#26)', async () => {
+    await openNoteAndEditor('ws-overlay-burst');
+    const overlay = $('editbody').closest('.editor-wrap').querySelector('.ws-overlay');
+    const { setSetting } = await import('../../lib/prefs.js');
+    setSetting('markerEol', 'on');
+    const spy = jest.spyOn(overlay, 'replaceChildren');
+    for (let i = 0; i < 10; i++) {
+      $('editbody').value += 'x';
+      $('editbody').dispatchEvent(new Event('input'));
+    }
+    expect(spy).not.toHaveBeenCalled();
+    await until(() => spy.mock.calls.length > 0, 'overlay rebuilt');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
     setSetting('markerEol', 'off');
   });
 
@@ -194,18 +213,18 @@ describe('whitespace marker overlay (#100: independent toggles)', () => {
     setSetting('markerSpace', 'off');
     $('editbody').value = 'a b\nc';
     $('editbody').dispatchEvent(new Event('input'));
-    expect(overlay.textContent).toBe('a b°\nc');
+    await until(() => overlay.textContent === 'a b°\nc', 'eol-only overlay');
 
     // Space marker only: line endings stay plain, spaces get the glyph.
     setSetting('markerEol', 'off');
     setSetting('markerSpace', 'on');
     $('editbody').dispatchEvent(new Event('input'));
-    expect(overlay.textContent).toBe('a·b\nc');
+    await until(() => overlay.textContent === 'a·b\nc', 'space-only overlay');
 
     // Both on together.
     setSetting('markerEol', 'on');
     $('editbody').dispatchEvent(new Event('input'));
-    expect(overlay.textContent).toBe('a·b°\nc');
+    await until(() => overlay.textContent === 'a·b°\nc', 'both-marker overlay');
 
     setSetting('markerEol', 'off');
     setSetting('markerSpace', 'off');
