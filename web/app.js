@@ -6714,6 +6714,11 @@ let _attachmentsCache = [];
 // sha -> "ok" | "missing" | "corrupted" | "error", populated by runVerifyAll().
 // Absent = not yet verified this session.
 const _verifyStatus = new Map();
+// Rows per page (#128): a vault with hundreds of attachments otherwise
+// means hundreds of DOM rows — thumbnails, action buttons, listeners —
+// built in one go every time the list (re)renders.
+const ATTACHMENTS_PAGE_SIZE = 50;
+let _attachmentsPage = 0; // 0-based, into the current filtered list
 
 /** Open the manager, optionally pre-filtering to one sha/name (e.g. from
  * a broken-attachment recovery card in a rendered note). */
@@ -6723,6 +6728,7 @@ function openAttachmentsModal(filterTerm = "") {
   if (m) m.hidden = false;
   const s = $("attachments-search"); if (s) s.value = filterTerm;
   const f = $("attachments-filter"); if (f) f.value = "all";
+  _attachmentsPage = 0;
   loadAttachmentsManager();
 }
 
@@ -6804,6 +6810,7 @@ function statusInfoFor(sha) {
 function renderAttachmentsManager(items) {
   const grid = $("attachments-grid");
   const sum = $("attachments-summary");
+  const pager = $("attachments-pagination");
   if (!grid) return;
   const qv = ($("attachments-search")?.value || "").toLowerCase();
   const fv = $("attachments-filter")?.value || "all";
@@ -6818,10 +6825,20 @@ function renderAttachmentsManager(items) {
   if (sum) sum.textContent = `${filtered.length} of ${items.length} file${items.length === 1 ? "" : "s"}`;
   if (filtered.length === 0) {
     grid.innerHTML = '<p class="muted small attachments-empty">No attachments match.</p>';
+    if (pager) pager.replaceChildren();
     return;
   }
+  // Only the current page is ever actually built as DOM (#128) — a
+  // filter/page-size change can leave _attachmentsPage past the end
+  // (e.g. narrowing a search from page 3 down to one page), so it's
+  // clamped back into range before slicing rather than after.
+  const pageCount = Math.max(1, Math.ceil(filtered.length / ATTACHMENTS_PAGE_SIZE));
+  _attachmentsPage = Math.min(Math.max(_attachmentsPage, 0), pageCount - 1);
+  const pageStart = _attachmentsPage * ATTACHMENTS_PAGE_SIZE;
+  const paged = filtered.slice(pageStart, pageStart + ATTACHMENTS_PAGE_SIZE);
+  renderAttachmentsPager(pager, pageCount);
   grid.textContent = "";
-  for (const res of filtered) {
+  for (const res of paged) {
     const sha = res.SHA || res.sha || "";
     const name = res.Filename || res.filename || sha;
     const mime = res.MIME || res.mime || "—";
@@ -6990,6 +7007,38 @@ function renderAttachmentsManager(items) {
   attachImgLightbox(grid);
 }
 
+/** Prev/"Page X of Y"/Next controls for the manager's row list (#128);
+ * empty (no controls at all) when everything fits on one page. */
+function renderAttachmentsPager(pager, pageCount) {
+  if (!pager) return;
+  pager.replaceChildren();
+  if (pageCount <= 1) return;
+  const prev = document.createElement("button");
+  prev.type = "button";
+  prev.className = "btn small ghost";
+  prev.textContent = "‹ Prev";
+  prev.dataset.pageAction = "prev";
+  prev.disabled = _attachmentsPage === 0;
+  prev.addEventListener("click", () => {
+    _attachmentsPage -= 1;
+    renderAttachmentsManager(_attachmentsCache);
+  });
+  const info = document.createElement("span");
+  info.className = "attachments-page-info";
+  info.textContent = `Page ${_attachmentsPage + 1} of ${pageCount}`;
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "btn small ghost";
+  next.textContent = "Next ›";
+  next.dataset.pageAction = "next";
+  next.disabled = _attachmentsPage >= pageCount - 1;
+  next.addEventListener("click", () => {
+    _attachmentsPage += 1;
+    renderAttachmentsManager(_attachmentsCache);
+  });
+  pager.append(prev, info, next);
+}
+
 /**
  * Re-hash every committed attachment in the current notebook against
  * its recorded sha (server-side; see GET .../resources/{sha}/verify)
@@ -7059,8 +7108,8 @@ function initAttachmentsEvents() {
   $("attachments-close")?.addEventListener("click", closeAttachmentsModal);
   $("attachments-modal")?.querySelector(".modal-backdrop")?.addEventListener("click", closeAttachmentsModal);
   $("attachments-refresh2")?.addEventListener("click", loadAttachmentsManager);
-  $("attachments-search")?.addEventListener("input", () => renderAttachmentsManager(_attachmentsCache));
-  $("attachments-filter")?.addEventListener("change", () => renderAttachmentsManager(_attachmentsCache));
+  $("attachments-search")?.addEventListener("input", () => { _attachmentsPage = 0; renderAttachmentsManager(_attachmentsCache); });
+  $("attachments-filter")?.addEventListener("change", () => { _attachmentsPage = 0; renderAttachmentsManager(_attachmentsCache); });
   $("attachments-upload")?.addEventListener("click", () => $("attachments-upload-file")?.click());
   const uploadFileInput = $("attachments-upload-file");
   if (uploadFileInput) {

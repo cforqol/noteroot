@@ -173,11 +173,21 @@ row instead of an embed; there is no in-browser reader for them yet.
 
 **Manager**: Settings → *Attachments* → **Open manager…** lists every
 committed attachment as a scrollable, full-width row (not a fixed-width card
-grid, so long filenames no longer get clipped). Each row has, in order: a
-status icon, a thumbnail, name/mime/size/sha8, and its action buttons
-(**Insert**, **Open**, **Copy URL**, **References**, **Replace…**,
-**Delete**).
+grid, so long filenames no longer get clipped), 50 rows per page. Each row
+has, in order: a status icon, a thumbnail, name/mime/size/sha8, and its
+action buttons (**Insert**, **Open**, **Copy URL**, **References**,
+**Replace…**, **Delete**).
 
+- **Pages**: only the current page's rows are built as DOM, so a vault with
+  hundreds of committed attachments doesn't mean hundreds of thumbnails,
+  action buttons and listeners rendered at once. **Prev** / **Page X of Y**
+  / **Next** controls appear below the list once there's more than one
+  page; nothing renders there at all when everything fits on one. The page
+  resets to 1 whenever the search box or type filter changes, or when the
+  manager is reopened. It's clamped back into range instead of reset if a
+  filter or a row deletion leaves it past the new last page — so, for
+  example, deleting a row near the end doesn't unexpectedly bounce you back
+  to page 1.
 - The **status icon** is gray `○` (not yet verified this session), green `●`
   (verified against its recorded hash), red `✕` (missing or corrupted), or
   `?` (the verify request itself failed — network or server error, not a
