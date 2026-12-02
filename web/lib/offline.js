@@ -43,6 +43,22 @@ export function onOfflineChange(cb) {
   return () => listeners.delete(cb);
 }
 
+/**
+ * Resolves once the app is online: at once when it already is, else on
+ * the next change (a change away from offline can only be to online).
+ * Long-running work such as a chunked upload (#117) parks here rather
+ * than spend its retries on a connection that is known to be down.
+ */
+export function whenOnline() {
+  if (online) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = onOfflineChange(() => {
+      stop();
+      resolve();
+    });
+  });
+}
+
 /** Shown wherever a mutating action is refused because we're offline. */
 export const OFFLINE_WRITE_MESSAGE = "You're offline — notebooks are read-only until you're back online.";
 

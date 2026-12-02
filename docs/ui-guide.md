@@ -103,6 +103,23 @@ works in both the plain and Vim editors):
   wikilink `[[path]]` — or `[[path|label]]` when you give the link a label —
   so it resolves through the notebook's index like any other wiki link.
 
+**Large files**: a file over 4 MiB is uploaded in 4 MiB pieces instead of in
+one request, so a dropped connection costs the piece in flight rather than
+the whole file. While it runs, the save-status line of the editor (or of the
+split pane) shows *Uploading name… NN%*. A piece that fails is retried, up
+to five times in a row with a growing pause, after asking the server how
+much it already holds; while the app knows it is offline the upload waits
+for the connection instead. If it still gives up — or the page is reloaded
+mid-upload — pick the same file again and it continues from where the
+server got to rather than from zero. Resuming that way needs a browser that
+can hash the file (in practice an HTTPS or `localhost` address), and the
+server keeps an unfinished upload for 48 hours. A refusal — too large, type
+not allowed, quota full, corrupted in transit — ends the upload at once
+with the server's message. This applies wherever a file is uploaded
+(drop, paste, **Upload file…**, the manager, **Replace…**, note import);
+the 50 MiB per-file limit is unchanged, and files sent directly to S3 are
+not split.
+
 **Playback**: links to uploaded video and audio render as HTML players
 (`<video>`/`<audio>` with controls, plus a poster frame for video) instead of
 plain links — the server adds them after sanitizing the note. Video is fixed
@@ -294,6 +311,7 @@ in practice an HTTPS (or `localhost`) address.
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
 | `noteroot_uiplugins_<slug>` | per-notebook built-in UI plugin enabled state (`{html-renderer: true, …}`) |
 | `noteroot_uipluginprefs` | per-user built-in UI plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
+| `noteroot_upload_<slug>_<sha>` | id of an unfinished chunked upload of the file with that SHA-256 (see Attachments → Large files), so picking the file again resumes it; removed once the file is stored. Not a preference: never exported, imported or reset |
 | `nr.trashRetention` | **server-side**: notebook‑level auto‑delete after N days (default 30) or never; stored in `notebook.toml`, not in localStorage |
 | `nr.trashCollapsed` | fold state of the sidebar Trash section |
 | `nr.trashSortBy`, `nr.trashSortDir` | Trash section sort field (`title` / `expires`) and direction (`asc` / `desc`); defaults to title, ascending |
@@ -345,6 +363,11 @@ Settings → *About*, read once from `GET /healthz` (`version` field;
 | `GET /n/{slug}/folder-prefs` | — | 200 `{"prefs": {"projects": {"emoji","color"}}}` — every folder's emoji/color, keyed by path |
 | `PUT /n/{slug}/folder-prefs` | `{"path","emoji","color"}` | 200 `{"path","emoji","color"}`; empty emoji and color clears the folder's decoration |
 | `GET /n/{slug}/resources/{sha}/verify` | — | 200 `{"sha","status":"ok"\|"missing"\|"corrupted","size"}`; re-hashes the stored blob and compares it to `sha` (the content-addressed key) — catches truncation/bit-rot that a mere existence check would miss |
+| `POST /n/{slug}/uploads` | `{"filename","size","mime"}` | 201 `{"id","offset":0,"size","maxChunkSize"}`; begins a resumable upload (size must be positive) — policy and quota are checked and the size reserved before any byte is sent: 413 too large, 415 name/type not allowed, 507 over quota |
+| `PATCH /n/{slug}/uploads/{id}` | chunk bytes (max 16 MiB); `X-Noteroot-Offset` header | 200 `{"offset"}`; appends one chunk at that offset; 409 with the true `offset` if it is stale; 413 past the declared size or over 16 MiB; 507 if a lapsed quota reservation no longer fits |
+| `GET /n/{slug}/uploads/{id}` | — | 200 `{"id","offset","size"}` — how much has arrived; 404 once finished, cancelled or expired |
+| `POST /n/{slug}/uploads/{id}/complete` | optional `X-Content-SHA256` header | 201 `{"id","sha","filename","size","mime","created"}`, the same body as `POST /n/{slug}/resources`; 422 on a checksum mismatch (nothing stored, upload discarded); 409 `{"offset","size"}` if bytes are missing; repeating it after a lost reply returns 200 with `created: false` |
+| `DELETE /n/{slug}/uploads/{id}` | — | 200 `{"deleted":true}`; discards the staged bytes and releases the quota reservation |
 | `GET /n/{slug}/trash` | — | 200 `{"entries":[...],"retentionDays":N}`; each entry has `name,origPath,actor,sha,size,deletedAt,expiresAt`; `retentionDays` 0 = never, default 30, max 3650 |
 | `PUT /n/{slug}/trash/settings` | `{"retentionDays":N}` | 200 `{"retentionDays":N,"purged":M}`; shortens retention immediately, purges stale entries |
 | `POST /n/{slug}/trash/purge` | `?all=1` optional | 200 `{"purged":M}`; removes entries past their expiry; `?all=1` empties the entire trash |

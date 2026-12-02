@@ -106,9 +106,9 @@ v1. Upload journal with resume, verification, dedup, GC with grace.
 interface allows a vips-backed swap later.
 
 **Quota** — `NOTEROOT_QUOTA_BYTES` per notebook (0 = unlimited), enforced at
-every upload entry point (direct, presign, and server-side URL fetch) with
-HTTP 507. Stats expose `usedBytes`/`quotaBytes`; usage is dedup-aware
-(content-addressed bytes counted once).
+every upload entry point (direct, chunked, presign, and server-side URL
+fetch) with HTTP 507. Stats expose `usedBytes`/`quotaBytes`; usage is
+dedup-aware (content-addressed bytes counted once).
 
 **Import attachment fetch** — `POST /n/{slug}/resources/fetch` (#107) lets
 plain-markdown note import resolve an attachment that is only an external
@@ -125,6 +125,37 @@ immediately before `connect(2)`, rejecting loopback/private/link-local
 (including the `169.254.169.254` cloud metadata address)/unspecified/
 multicast ranges, and redirects are never followed. See
 [threat-model.md](threat-model.md).
+
+**Resumable upload** — `/n/{slug}/uploads` (#117) takes one attachment in
+pieces, with the same offset-fenced chunk protocol as the notebook import
+jobs (`/n/{slug}/import/jobs`), so a dropped connection costs a chunk
+rather than the whole file. `POST /n/{slug}/uploads` (`{filename,size,mime}`,
+size required) runs `Policy.Validate` and reserves quota before any byte is
+sent — 413/415/507 up front — and returns the upload id, which is the
+pending upload-journal entry's id. `PATCH .../{id}` appends one chunk (at
+most 16 MiB) at the offset named in `X-Noteroot-Offset`; a stale offset is
+answered 409 with the true one, and `GET .../{id}` reports it. The staged
+bytes live in `.notebook/transfers/upload/{id}/upload.part` and the offset
+is that file's size, never a separate counter; offset check and append run
+under a per-upload lock, so two racing chunks cannot both land.
+`POST .../{id}/complete` hashes the staged bytes, compares them with the
+optional `X-Content-SHA256` (422 on a mismatch — nothing stored, the upload
+discarded), then goes through the same `store.Put` → journal commit as a
+direct upload and answers with the same body; it is retry-safe (a repeat
+after a lost reply returns 200 with `created: false`), and a store failure
+leaves the upload intact to complete again. `DELETE .../{id}` cancels and
+releases the reservation. Each chunk refreshes the journal entry
+(`Journal.Touch`) so the reservation lasts as long as the upload makes
+progress; one that sat idle past the reservation window is re-checked
+against both quotas on the next chunk or complete, 507 if the space has
+gone. Chunk and complete requests get `NOTEROOT_UPLOAD_TIMEOUT`, like the
+single-request upload. The routes work with either store — with S3 the
+server assembles locally and puts the blob in the bucket at complete — but
+the web client only takes them for files over 4 MiB (`UPLOAD_CHUNK_SIZE`)
+that are not going straight to S3 by presigned URL; the single-request
+`POST /n/{slug}/resources`, the 50 MiB size limit and S3 presigned uploads
+are unchanged. Not under `/n/{slug}/resources/`: that would collide with
+the `/n/{slug}/resources/{sha}/...` patterns in `ServeMux`.
 
 **Global quota** — `NOTEROOT_GLOBAL_QUOTA_BYTES` (0 = unlimited) is a
 second ceiling on top of (not instead of) each notebook's own quota: the
@@ -143,7 +174,9 @@ vault markdown, git history, state/index/platform DB files, or backups.
 
 **GC** — background sweep every `NOTEROOT_GC_INTERVAL` (default 24h) plus a
 manual trigger `POST /n/{slug}/resources/gc`; deletes unreferenced blobs
-past their grace period and returns removal counts.
+past their grace period and returns removal counts. The background sweep
+also removes resumable uploads nobody has sent a chunk to for 48 h (the
+same `transferTTL` as import/export jobs) and aborts their journal entries.
 
 **Verify** — `GET /n/{slug}/resources/{sha}/verify` streams the stored blob
 through SHA-256 and compares the result to `sha` (the content-addressed
@@ -195,13 +228,13 @@ is held to 100 % Jest coverage:
 | `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder |
 | `lib/prefs.js` | browser-local theme, tree placement, collapsed state |
 | `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118) |
-| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response |
+| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
 | `lib/plugins/calendar.js` | Calendar widget plugin: floating draggable monthly calendar toggled from the top bar |
 | `lib/plugins/pomodoro.js` | Pomodoro timer plugin: floating three-row timer (phase buttons / SVG ring countdown / Start-Reset), configurable sound + widget-flash notifications, background running indicator on the top-bar button; lengths and notification flags read from / written to the plugin preference store |
-| `lib/upload.js` | Upload helpers: presigned direct-to-S3 request/confirm flow, video-resource extraction from rendered HTML, and recovery of the real filename for images pasted/dragged from a web page (`resolveAttachmentFilename`, from the paste/drop HTML's `<img src>`) when the browser only hands over a generic placeholder name |
+| `lib/upload.js` | Upload helpers: presigned direct-to-S3 request/confirm flow, the resumable chunked upload for files over `UPLOAD_CHUNK_SIZE` (4 MiB) (#117: `uploadChunked` — sequential offset-fenced chunks, up to 5 retries in a row with backoff that ask the server for its offset before resending, the upload id remembered in `localStorage` under `noteroot_upload_{slug}_{sha}` so re-picking the file resumes — plus `uploadsURL`/`uploadJobURL`/`uploadProgressText`), video-resource extraction from rendered HTML, and recovery of the real filename for images pasted/dragged from a web page (`resolveAttachmentFilename`, from the paste/drop HTML's `<img src>`) when the browser only hands over a generic placeholder name |
 | `lib/import-attachments.js` | Plain-markdown import attachment resolution (#107): finds markdown/`<img>` references in imported note text, classifies each as an already-resolved resource link, an external URL, a local companion-file path, or unresolvable, and rewrites a resolved reference to the new `/n/{slug}/resources/{sha}` link |
 
 Most preferences are per browser (`localStorage`), never server state — the
@@ -241,12 +274,15 @@ write (`OFFLINE_GATED_IDS`) and refuses to open an editor. The few
 mutating calls made with a bare `fetch()` outside `notes-api.js`
 (attachment upload, the advisory edit lock, Lua plugin reload, the
 Karakeep/Slink calls in `lib/services.js`) are not pre-checked; they simply
-fail on the network. Settings → Offline → *Clear cache* is
-`caches.delete('noteroot-offline-v1')` from the page — Cache Storage is
-shared with the worker, so no message round-trip is needed. Cross-origin
-requests (the CDN-loaded highlight.js and Mermaid) are not handled by the
-worker at all. This is a read cache, not a replica: no outbox, no offline
-writes, ADR 0001 unchanged.
+fail on the network. The one exception is a chunked upload already under
+way (`uploadChunked`, #117): while the app is offline its retry loop waits
+on `whenOnline()` instead of spending its retries, and carries on from the
+server's offset when the connection returns. Settings → Offline → *Clear
+cache* is `caches.delete('noteroot-offline-v1')` from the page — Cache
+Storage is shared with the worker, so no message round-trip is needed.
+Cross-origin requests (the CDN-loaded highlight.js and Mermaid) are not
+handled by the worker at all. This is a read cache, not a replica: no
+outbox, no offline writes, ADR 0001 unchanged.
 
 ## 9. Extensibility
 

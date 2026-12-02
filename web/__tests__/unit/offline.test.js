@@ -2,7 +2,7 @@ import { jest } from '@jest/globals';
 import {
   isOnline, setOnline, onOfflineChange, syncOnlineFromResponse,
   OfflineError, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_HEADER, OFFLINE_CACHE_HEADER_VALUE,
-  OFFLINE_CACHE_NAME, purgeOfflineNotebook,
+  OFFLINE_CACHE_NAME, purgeOfflineNotebook, whenOnline,
 } from '../../lib/offline.js';
 
 beforeEach(() => setOnline(true));
@@ -138,5 +138,27 @@ describe('purgeOfflineNotebook', () => {
   test('never throws: a failing cache counts as nothing purged', async () => {
     const broken = { open: async () => { throw new Error('quota'); } };
     expect(await purgeOfflineNotebook('work', broken)).toBe(0);
+  });
+});
+
+describe('whenOnline', () => {
+  test('resolves at once when already online', async () => {
+    await expect(whenOnline()).resolves.toBeUndefined();
+  });
+
+  test('waits for the connection to come back, then stops listening', async () => {
+    setOnline(false);
+    let done = false;
+    const waiting = whenOnline().then(() => { done = true; });
+    await Promise.resolve();
+    expect(done).toBe(false);
+
+    setOnline(true);
+    await waiting;
+    expect(done).toBe(true);
+
+    // A later drop and return must not disturb the settled promise.
+    setOnline(false);
+    setOnline(true);
   });
 });

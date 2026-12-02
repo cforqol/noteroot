@@ -183,18 +183,7 @@ func (s *Server) globalUsedAndReserved(ctx context.Context) (used, reserved int6
 // The flow is: policy → journal.Begin → store.Put → journal.Commit.
 // Any failure aborts the journal entry and returns a structured error.
 func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
-	// Override the server-wide ReadTimeout/WriteTimeout, which are sized
-	// for ordinary API calls, with the longer UploadTimeout for this
-	// request only — a large attachment on a slow connection can easily
-	// run past 10s without this (#114). Unsupported on ResponseWriters
-	// that don't expose the underlying connection (e.g. in tests); that
-	// error is intentionally ignored, same as the stdlib examples do.
-	if s.uploadTimeout > 0 {
-		deadline := time.Now().Add(s.uploadTimeout)
-		rc := http.NewResponseController(w)
-		_ = rc.SetReadDeadline(deadline)
-		_ = rc.SetWriteDeadline(deadline)
-	}
+	s.extendUploadDeadline(w)
 
 	nb, ok := s.reg.Get(r.PathValue("slug"))
 	if !ok {
@@ -271,14 +260,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	// Policy check.
 	sanitizedName, err := policy.Validate(filename, size, mime)
 	if err != nil {
-		status := http.StatusBadRequest
-		switch {
-		case errors.Is(err, resources.ErrTooLarge):
-			status = http.StatusRequestEntityTooLarge
-		case errors.Is(err, resources.ErrBadMIME), errors.Is(err, resources.ErrBadName):
-			status = http.StatusUnsupportedMediaType
-		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -307,11 +289,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	sha, storedSize, created, err := store.Put(src)
 	if err != nil {
 		_ = journal.Abort(entryID)
-		status := http.StatusInternalServerError
-		if strings.Contains(err.Error(), "write:") || strings.Contains(err.Error(), "hash:") {
-			status = http.StatusBadGateway
-		}
-		writeJSON(w, status, map[string]string{"error": "store failed: " + err.Error()})
+		writeJSON(w, storeErrorStatus(err), map[string]string{"error": "store failed: " + err.Error()})
 		return
 	}
 
@@ -591,14 +569,7 @@ func (s *Server) presignUpload(w http.ResponseWriter, r *http.Request) {
 	policy := s.resourcePolicy()
 	_, err := policy.Validate(req.Filename, req.Size, req.MIME)
 	if err != nil {
-		status := http.StatusBadRequest
-		switch {
-		case errors.Is(err, resources.ErrTooLarge):
-			status = http.StatusRequestEntityTooLarge
-		case errors.Is(err, resources.ErrBadMIME), errors.Is(err, resources.ErrBadName):
-			status = http.StatusUnsupportedMediaType
-		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 

@@ -106,8 +106,9 @@ func (s *Server) runGCSweep() {
 		}
 		journalN, _ := journal.GC(gcGrace)
 		blobN := s.sweepBlobs(nb, store, journal)
+		uploadsN := s.sweepUploads(nb, journal)
 		cleanup()
-		transfersN := s.sweepTransfers(nb)
+		transfersN := s.sweepTransfers(nb) + uploadsN
 		if journalN > 0 || blobN > 0 || transfersN > 0 {
 			s.log.Info("gc sweep",
 				"notebook", nb.Manifest.Slug,

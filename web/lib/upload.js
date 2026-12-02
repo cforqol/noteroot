@@ -289,3 +289,199 @@ export async function presignUpload(slug, file, deps = {}) {
     },
   };
 }
+
+/**
+ * Bytes sent per request of a chunked upload (#117). Small enough that
+ * a dropped connection costs little and each request stays well inside
+ * the server's per-request limits (it accepts up to 16 MiB a chunk).
+ */
+export const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024;
+
+/** URL that begins a chunked upload in a notebook. */
+export function uploadsURL(slug) {
+  return `/n/${encodeURIComponent(slug)}/uploads`;
+}
+
+/** URL of one chunked upload: PATCH appends, GET reports, DELETE cancels. */
+export function uploadJobURL(slug, id) {
+  return `${uploadsURL(slug)}/${encodeURIComponent(id)}`;
+}
+
+/** Save-state text for an upload in flight: "Uploading a.mp4… 42%". */
+export function uploadProgressText(name, sent, total) {
+  const pct = total > 0 ? Math.min(100, Math.floor((sent / total) * 100)) : 0;
+  return `Uploading ${name}… ${pct}%`;
+}
+
+// Longest pause between two retries of a chunked upload.
+const UPLOAD_RETRY_MAX_DELAY = 8000;
+
+/**
+ * Where a chunked upload's id is kept between page loads, keyed by
+ * notebook and file hash, so picking the same file again continues the
+ * upload instead of starting over. Inert without a key (hash unknown)
+ * or a store, and never lets a storage failure reach the upload.
+ */
+function uploadMemory(storage, key) {
+  const guard = (fn) => {
+    try {
+      return fn();
+    } catch (_) {
+      return null;
+    }
+  };
+  const store = storage === undefined ? guard(() => globalThis.localStorage) : storage;
+  const on = !!(store && key);
+  return {
+    on,
+    get: () => (on && guard(() => store.getItem(key))) || "",
+    set: (id) => { if (on) guard(() => store.setItem(key, id)); },
+    clear: () => { if (on) guard(() => store.removeItem(key)); },
+  };
+}
+
+/**
+ * Upload a file in chunks, surviving a flaky connection (#117).
+ *
+ * The file goes up as sequential PATCH requests, each fenced by the
+ * offset it starts at, and the server commits it to the store on a
+ * final "complete" that checks the whole file's sha256. A failed
+ * request is never blindly repeated: the server is asked how many
+ * bytes it holds and sending carries on from there, so a chunk that
+ * landed but whose answer was lost is not sent twice.
+ *
+ * Network errors and 5xx answers are retried with a growing pause, up
+ * to `maxRetries` in a row (any chunk getting through starts the count
+ * again); while the app knows it is offline it waits for the
+ * connection instead. A refusal (too large, type not allowed, out of
+ * quota, checksum mismatch, not signed in) ends the upload at once
+ * with the server's message.
+ *
+ * When `sha` is known the upload id is remembered in localStorage until
+ * the file is stored, so an upload cut short by a closed tab or an
+ * exhausted retry budget continues when the same file is picked again.
+ * Without a sha there is nothing to recognise the file by, and an
+ * abandoned upload is cancelled on the server to free its quota.
+ *
+ * Resolves to the server's resource record: {id, sha, filename, size,
+ * mime, created}.
+ *
+ * @param {string} slug
+ * @param {File} file
+ * @param {object} [opts] {sha, chunkSize, maxRetries, onProgress(sent, total)}
+ * @param {object} [deps] injectables: {fetchFn, sleep, storage, isOnline, whenOnline}
+ */
+export async function uploadChunked(slug, file, opts = {}, deps = {}) {
+  const { sha = "", maxRetries = 5, onProgress = () => {} } = opts;
+  let chunkSize = opts.chunkSize || UPLOAD_CHUNK_SIZE;
+  const fetchFn = deps.fetchFn || ((...a) => fetch(...a));
+  const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  // Passed together or not at all; without them offline is just a failure.
+  const { isOnline, whenOnline } = deps;
+  const memory = uploadMemory(deps.storage, sha && `noteroot_upload_${slug}_${sha}`);
+
+  // One request, never throwing: a network failure reads as status 0.
+  const send = async (url, init) => {
+    let res;
+    try {
+      res = await fetchFn(url, init);
+    } catch (e) {
+      return { status: 0, body: { error: e.message } };
+    }
+    let body;
+    try {
+      body = await res.json();
+    } catch (_) { /* non-JSON body */ }
+    return { status: res.status, body: body || {} };
+  };
+
+  let id = memory.get();
+  let offset = -1; // bytes the server holds; -1 = not known, ask it
+  let failures = 0;
+
+  for (;;) {
+    const asking = id !== "" && offset < 0;
+    let r;
+    if (!id) {
+      r = await send(uploadsURL(slug), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: file.name,
+          size: file.size,
+          mime: file.type || "application/octet-stream",
+        }),
+      });
+      if (r.status === 201) {
+        id = r.body.id;
+        offset = r.body.offset;
+        chunkSize = Math.min(chunkSize, r.body.maxChunkSize || chunkSize);
+        memory.set(id);
+        onProgress(offset, file.size);
+        continue;
+      }
+    } else if (asking) {
+      r = await send(uploadJobURL(slug, id));
+      if (r.status === 200) {
+        offset = r.body.offset;
+        onProgress(offset, file.size);
+        continue;
+      }
+    } else if (offset < file.size) {
+      r = await send(uploadJobURL(slug, id), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/octet-stream", "X-Noteroot-Offset": String(offset) },
+        body: file.slice(offset, offset + chunkSize),
+      });
+      if (r.status === 200) {
+        offset = r.body.offset;
+        failures = 0;
+        onProgress(offset, file.size);
+        continue;
+      }
+    } else {
+      r = await send(`${uploadJobURL(slug, id)}/complete`, {
+        method: "POST",
+        headers: sha ? { "X-Content-SHA256": sha } : {},
+      });
+      if (r.status === 200 || r.status === 201) {
+        memory.clear();
+        return r.body;
+      }
+      // A checksum mismatch: the server has thrown the bytes away.
+      if (r.status === 422) memory.clear();
+    }
+
+    const message = r.body.error || `upload failed (${r.status})`;
+    const flaky = r.status === 0 || r.status === 408 || r.status === 429
+      || (r.status >= 500 && r.status !== 507);
+    if (r.status === 409 && Number.isInteger(r.body.offset)) {
+      // The server holds a different amount than we assumed; it says how much.
+      offset = r.body.offset;
+    } else if (r.status === 404 && id) {
+      // Expired or cancelled: nothing to resume, start a new upload.
+      memory.clear();
+      id = "";
+      offset = -1;
+      // "No" to a remembered id is an answer, not a failure.
+      if (asking) continue;
+    } else if (!flaky) {
+      throw new Error(message);
+    } else if (id && offset < file.size) {
+      // A chunk may or may not have landed: ask before sending more.
+      // (A failed complete is simply asked again; it is retry-safe.)
+      offset = -1;
+    }
+
+    if (flaky && whenOnline && !isOnline()) {
+      await whenOnline();
+      continue;
+    }
+    failures++;
+    if (failures > maxRetries) {
+      if (id && !memory.on) await send(uploadJobURL(slug, id), { method: "DELETE" });
+      throw new Error(`upload interrupted: ${message}`);
+    }
+    if (flaky) await sleep(Math.min(500 * 2 ** (failures - 1), UPLOAD_RETRY_MAX_DELAY));
+  }
+}

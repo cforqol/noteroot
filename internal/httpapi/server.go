@@ -66,6 +66,10 @@ type Server struct {
 	// off by the much shorter default ReadTimeout/WriteTimeout (#114).
 	uploadTimeout time.Duration
 
+	// uploadLocks serializes the requests of one chunked upload (#117):
+	// the offset check and the append it guards must be one step.
+	uploadLocks keyedMutex
+
 	stopGC     func()
 	stopBackup func()
 }
@@ -204,6 +208,13 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/import/jobs/{id}", nbAuth(s.importJobStatus))
 	mux.Handle("POST /n/{slug}/import/jobs/{id}/complete", nbMutating(s.completeImportJob))
 	mux.Handle("DELETE /n/{slug}/import/jobs/{id}", nbMutating(s.deleteImportJob))
+	// Resumable attachment uploads (#117): the same offset-fenced chunk
+	// protocol as the import jobs above, ending in an ordinary resource.
+	mux.Handle("POST /n/{slug}/uploads", nbMutating(s.beginUpload))
+	mux.Handle("PATCH /n/{slug}/uploads/{id}", nbMutating(s.appendUpload))
+	mux.Handle("GET /n/{slug}/uploads/{id}", nbAuth(s.uploadStatus))
+	mux.Handle("POST /n/{slug}/uploads/{id}/complete", nbMutating(s.completeUpload))
+	mux.Handle("DELETE /n/{slug}/uploads/{id}", nbMutating(s.deleteUpload))
 	mux.Handle("GET /n/{slug}/resources", nbAuth(s.listResources))
 	mux.Handle("GET /n/{slug}/resources/stats", nbAuth(s.resourceStats))
 	mux.Handle("GET /n/{slug}/resources/{sha}", nbAuth(s.getResource))

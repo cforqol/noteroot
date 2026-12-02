@@ -232,3 +232,50 @@ test('the attachments manager lists, filters, uploads and closes on Esc', async 
   await page.keyboard.press('Escape');
   await expect(page.locator('#attachments-modal')).toBeHidden();
 });
+
+test('a large picture pasted into the second pane uploads in chunks and shows its progress there (#117)', async ({ page }) => {
+  await openApp(page);
+  await row(page, 'a.md').click();
+  await expect(page.locator('#note')).toContainText('first note');
+  await row(page, 'c.md').click({ button: 'right' });
+  await page.locator('.ctx-menu .ctx-item', { hasText: 'Open in split pane' }).click();
+  await page.click('#split-edit');
+  await expect(page.locator('#split-body')).toBeVisible();
+
+  const chunks = [];
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH' && req.url().includes(`/n/${SLUG}/uploads/`)) {
+      chunks.push(Number(req.headers()['x-noteroot-offset']));
+    }
+  });
+  // Every text the second pane's save-state line goes through.
+  await page.evaluate(() => {
+    window.__splitStates = [];
+    const el = document.getElementById('split-savestate');
+    new MutationObserver(() => window.__splitStates.push(el.textContent))
+      .observe(el, { childList: true, characterData: true, subtree: true });
+  });
+
+  // A 5 MiB picture: a real 1x1 PNG padded out past one 4 MiB chunk,
+  // ending in fresh random bytes so the store has never seen it before.
+  await page.evaluate(() => {
+    const png = Uint8Array.from(atob(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+    const bytes = new Uint8Array(5 * 1024 * 1024);
+    bytes.set(png);
+    crypto.getRandomValues(bytes.subarray(bytes.length - 16));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], 'diagram.png', { type: 'image/png' }));
+    document.getElementById('split-body').dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+
+  await expect(page.locator('#split-savestate')).toContainText('Uploaded diagram.png', { timeout: 30000 });
+  await expect(page.locator('#split-body')).toHaveValue(
+    new RegExp(`!\\[diagram\\.png\\]\\(/n/${SLUG}/resources/[a-f0-9]{64}\\)`));
+  expect(chunks).toEqual([0, 4 * 1024 * 1024]);
+  const states = await page.evaluate(() => window.__splitStates);
+  expect(states).toContain('Uploading diagram.png… 0%');
+  expect(states).toContain('Uploading diagram.png… 80%');
+  expect(states).toContain('Uploading diagram.png… 100%');
+});

@@ -405,6 +405,31 @@ func (j *Journal) SetSize(id string, size int64) error {
 	return nil
 }
 
+// Touch refreshes a pending entry's updated_at without changing it: a
+// chunked upload (#117) spans many requests, and each chunk that lands
+// must keep the entry's quota reservation from ageing out of the
+// ReservationTTL window. A missing or non-pending entry is
+// ErrEntryNotFound/ErrBadState.
+func (j *Journal) Touch(id string) error {
+	res, err := j.db.Exec(`
+		UPDATE upload_journal
+		SET updated_at = ?
+		WHERE id = ? AND state = ?`,
+		time.Now().UnixMilli(), id, StatePending)
+	if err != nil {
+		return fmt.Errorf("journal touch: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var exists bool
+		_ = j.db.QueryRow(`SELECT 1 FROM upload_journal WHERE id = ?`, id).Scan(&exists)
+		if !exists {
+			return ErrEntryNotFound
+		}
+		return ErrBadState
+	}
+	return nil
+}
+
 // CountByState returns the number of entries in each state. Useful for
 // metrics and the /api/v1/resources/stats endpoint.
 func (j *Journal) CountByState() (map[string]int, error) {

@@ -1,5 +1,5 @@
 import { VimWasm, checkBrowserCompatibility } from '/vim/vimwasm.js';
-import { uploadURL, markdownFor, rewriteImageThumbs, presignUpload, thumbURL, resolveAttachmentFilename, MAX_UPLOAD_SIZE } from '/lib/upload.js';
+import { uploadURL, markdownFor, rewriteImageThumbs, presignUpload, thumbURL, resolveAttachmentFilename, MAX_UPLOAD_SIZE, UPLOAD_CHUNK_SIZE, uploadChunked, uploadProgressText } from '/lib/upload.js';
 import {
   getVimModeState,
   recordVimFailure,
@@ -41,7 +41,7 @@ import {
 } from '/lib/attach.js';
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
-import { isOnline, setOnline, onOfflineChange, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -3333,7 +3333,9 @@ window.addEventListener("resize", () => {
 
 // --- Resource Upload (stage 5) ---
 
-async function uploadResource(file) {
+// onProgress(sent, total) is only called for a file large enough to go
+// up in chunks; smaller ones are a single request with nothing to report.
+async function uploadResource(file, onProgress) {
   if (!slug) throw new Error("no notebook selected");
   if (file.size > MAX_UPLOAD_SIZE) {
     await infoDialog({
@@ -3348,6 +3350,11 @@ async function uploadResource(file) {
   }
   if (pre.mode === "s3") return pre.result;
   if (pre.mode === "error") throw new Error(pre.error);
+  // More than one chunk's worth goes up resumably, so a dropped
+  // connection costs a chunk rather than the whole file (#117).
+  if (file.size > UPLOAD_CHUNK_SIZE) {
+    return uploadChunked(slug, file, { sha: pre.sha, onProgress }, { isOnline, whenOnline });
+  }
   const url = uploadURL(slug, file.name);
   const headers = { "Content-Type": file.type || "application/octet-stream" };
   // Forward the sha presignUpload already computed so the server can
@@ -3514,7 +3521,9 @@ async function handleFileUpload(file) {
       setSaveState(`Uploaded ${file.name} via Slink`, "dirty");
       return;
     }
-    const res = await uploadResource(file);
+    const res = await uploadResource(file, (sent, total) => {
+      setSaveState(uploadProgressText(file.name, sent, total), "dirty");
+    });
     if (!res || !/^[a-f0-9]{64}$/.test(res.sha || "")) {
       throw new Error("upload returned no content hash");
     }
@@ -3547,7 +3556,9 @@ async function handleSplitFileUpload(file) {
       setSplitSaveState(`Uploaded ${file.name} via Slink`, "dirty");
       return;
     }
-    const res = await uploadResource(file);
+    const res = await uploadResource(file, (sent, total) => {
+      setSplitSaveState(uploadProgressText(file.name, sent, total), "dirty");
+    });
     if (!res || !/^[a-f0-9]{64}$/.test(res.sha || "")) {
       throw new Error("upload returned no content hash");
     }
