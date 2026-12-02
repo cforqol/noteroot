@@ -1,5 +1,5 @@
 import { VimWasm, checkBrowserCompatibility } from '/vim/vimwasm.js';
-import { uploadURL, markdownFor, rewriteImageThumbs, presignUpload, thumbURL, resolveAttachmentFilename, MAX_UPLOAD_SIZE, UPLOAD_CHUNK_SIZE, uploadChunked, uploadProgressText } from '/lib/upload.js';
+import { uploadURL, markdownFor, rewriteImageThumbs, rewriteResourceLinks, presignUpload, thumbURL, resolveAttachmentFilename, MAX_UPLOAD_SIZE, UPLOAD_CHUNK_SIZE, uploadChunked, uploadProgressText } from '/lib/upload.js';
 import {
   getVimModeState,
   recordVimFailure,
@@ -304,6 +304,43 @@ async function replaceAttachmentInNote(notePath, oldSha, file) {
   await notesApi.saveNote(slug, notePath, rewritten, { baseSha: src.sha });
   if (current === notePath) await openNote(notePath, null);
   if (splitPath === notePath) await openInSplit(notePath);
+}
+
+/**
+ * Upload `file` as a new resource, repoint every note across the vault
+ * that links to `oldSha` at the new one, and delete `oldSha` once
+ * nothing references it anymore (#120's attachment-manager "Replace…").
+ * A note that was edited elsewhere since (its save conflicts, 412) is
+ * skipped rather than clobbered; the old attachment is only deleted
+ * when every referencing note was rewritten, so a partial run always
+ * leaves it in place and link-reachable rather than orphaned.
+ * Returns {newSha, total, failed}, `failed` listing the paths whose
+ * save was skipped.
+ */
+async function replaceAttachmentEverywhere(oldSha, file) {
+  const res = await uploadResource(file);
+  const newSha = res?.sha;
+  if (!newSha) throw new Error("upload did not return a sha");
+  if (newSha === oldSha) throw new Error("the replacement file is identical to the original");
+  const newMime = res.mime || file.type || "";
+  const { refs: paths = [] } = await notesApi.listResourceRefs(slug, oldSha);
+  const failed = [];
+  for (const path of paths) {
+    try {
+      const src = await notesApi.getSource(slug, path);
+      const rewritten = rewriteResourceLinks(src.text, slug, oldSha, newSha, newMime);
+      if (rewritten === src.text) continue;
+      await notesApi.saveNote(slug, path, rewritten, { baseSha: src.sha });
+      if (current === path) await openNote(path, null);
+      if (splitPath === path) await openInSplit(path);
+    } catch {
+      failed.push(path);
+    }
+  }
+  if (failed.length === 0) {
+    try { await notesApi.deleteResource(slug, oldSha); } catch { /* best-effort cleanup */ }
+  }
+  return { newSha, total: paths.length, failed };
 }
 
 // Wrap each bare <table> in a .table-scroll div so wide tables scroll
@@ -6819,6 +6856,35 @@ function renderAttachmentsManager(items) {
         toast("Could not load references.", true);
       }
     };
+    const replaceBtn = document.createElement("button");
+    replaceBtn.className = "btn small ghost";
+    replaceBtn.textContent = "Replace…";
+    const replaceInput = document.createElement("input");
+    replaceInput.type = "file";
+    replaceInput.hidden = true;
+    replaceInput.addEventListener("change", async () => {
+      const file = replaceInput.files?.[0];
+      replaceInput.value = "";
+      if (!file) return;
+      replaceBtn.disabled = true;
+      replaceBtn.textContent = "Replacing…";
+      try {
+        const { total, failed } = await replaceAttachmentEverywhere(sha, file);
+        if (failed.length) {
+          toast(`Replaced in ${total - failed.length} of ${total} note${total === 1 ? "" : "s"}; `
+            + `${failed.length} could not be saved (edited elsewhere?) and were left pointing at the old attachment.`, true);
+        } else {
+          toast(total
+            ? `Replaced in ${total} note${total === 1 ? "" : "s"}.`
+            : "Uploaded the replacement (the old attachment wasn't linked from any note).");
+        }
+      } catch (e) {
+        toast(`Replace failed: ${e.message}`, true);
+      } finally {
+        loadAttachmentsManager();
+      }
+    });
+    replaceBtn.onclick = () => replaceInput.click();
     const del = document.createElement("button");
     del.className = "btn small ghost";
     del.style.color = "var(--danger)";
@@ -6835,7 +6901,7 @@ function renderAttachmentsManager(items) {
         toast(`Delete failed: ${e.message}`, true);
       }
     };
-    acts.append(ins, openBtn, copy, refs, del);
+    acts.append(ins, openBtn, copy, refs, replaceBtn, replaceInput, del);
     main.append(statusEl, thumb, meta, acts);
     row.append(main, hint);
     grid.append(row);

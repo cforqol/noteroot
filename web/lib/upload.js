@@ -112,6 +112,29 @@ export function findVideoResources(html, slug) {
   return [...shas];
 }
 
+/**
+ * Rewrite every markdown embed of `oldSha` in this notebook to point at
+ * `newSha` instead (#120's vault-wide Replace…), flipping the `![…]`
+ * image marker on or off to match `newMime` — the two attachments can
+ * be different types (e.g. an image replaced by an audio file), and
+ * only the image marker (not sha-for-sha substitution) controls how
+ * goldmark renders the embed; audio/video get their player treatment
+ * from the actual blob's sniffed MIME at render time regardless of
+ * marker, so only the image case needs to match here. The label text
+ * is left untouched, escaped brackets/parens and all. Occurrences
+ * pointing at a different sha, a different notebook slug, or that
+ * aren't inside a markdown link (a bare sha mention) are left alone.
+ */
+export function rewriteResourceLinks(text, slug, oldSha, newSha, newMime) {
+  const escapedSlug = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(
+    `!?\\[((?:\\\\.|[^\\]\\\\])*)\\]\\((/n/${escapedSlug}/resources/)${oldSha}\\)`,
+    "g",
+  );
+  const bang = newMime && newMime.toLowerCase().startsWith("image/") ? "!" : "";
+  return text.replace(re, (_m, label, prefix) => `${bang}[${label}](${prefix}${newSha})`);
+}
+
 // --- Recovering the original filename for pasted/dragged images (#111) ---
 
 /**

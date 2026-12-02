@@ -131,7 +131,8 @@ resized thumbnails; links to other file types stay download links.
 committed attachment as a scrollable, full-width row (not a fixed-width card
 grid, so long filenames no longer get clipped). Each row has, in order: a
 status icon, a thumbnail, name/mime/size/sha8, and its action buttons
-(**Insert**, **Open**, **Copy URL**, **References**, **Delete**).
+(**Insert**, **Open**, **Copy URL**, **References**, **Replace…**,
+**Delete**).
 
 - The **status icon** is gray `○` (not yet verified this session), green `●`
   (verified against its recorded hash), red `✕` (missing or corrupted), or
@@ -152,6 +153,23 @@ status icon, a thumbnail, name/mime/size/sha8, and its action buttons
   so one heavily-referenced attachment doesn't push the rest of the list
   off-screen. Clicking **References** again (now **Hide references**)
   collapses it.
+- **Replace…** (vault-wide, not scoped to one note) opens a file picker for
+  any file type — the new file need not match the old one's type. It
+  uploads the chosen file, looks up every note that links to the row's sha
+  (the same lookup **References** shows), rewrites and saves each one to
+  point at the new sha instead, and reloads the note if it's open in the
+  main view or the split pane. The markdown embed syntax is rewritten to
+  match the new file, so an image replaced by a non-image loses its `![…]`
+  image marker (and vice versa) rather than becoming a broken embed; video
+  and audio playback itself always follows the server's sniffed MIME at
+  render time, independent of that marker. A note that was edited elsewhere
+  since (its save conflicts, HTTP 412) is skipped rather than clobbered. The
+  old attachment is only deleted once every referencing note was
+  successfully rewritten — if any were skipped, the summary toast reports
+  how many, and the old file is left in place, still linked from those
+  notes. This is separate from the single-note **Replace…** below: that one
+  only appears on a broken image in a rendered note, only touches the one
+  note showing it, and assumes the replacement is the same type (an image).
 
 **Broken attachment recovery**: in a rendered note (the main reader or the
 split pane), an `<img>` pointing at this notebook's own `/resources/{sha}`

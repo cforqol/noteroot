@@ -472,6 +472,85 @@ describe('filenameFromHtmlImage', () => {
   });
 });
 
+// --- Vault-wide attachment replace (#120) ---
+
+import { rewriteResourceLinks } from '../../lib/upload.js';
+
+describe('rewriteResourceLinks', () => {
+  const oldSha = 'a'.repeat(64);
+  const newSha = 'b'.repeat(64);
+
+  test('rewrites an image embed and keeps it an image when the replacement is also an image', () => {
+    const text = `![alt](/n/work/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png');
+    expect(out).toBe(`![alt](/n/work/resources/${newSha})`);
+  });
+
+  test('drops the image bang when the replacement is not an image (image -> audio)', () => {
+    const text = `![alt](/n/work/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'work', oldSha, newSha, 'audio/mpeg');
+    expect(out).toBe(`[alt](/n/work/resources/${newSha})`);
+  });
+
+  test('adds the image bang when the replacement is an image (link -> image)', () => {
+    const text = `[doc](/n/work/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png');
+    expect(out).toBe(`![doc](/n/work/resources/${newSha})`);
+  });
+
+  test('keeps a plain link a plain link when the replacement is non-image (link -> audio)', () => {
+    const text = `[doc](/n/work/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'work', oldSha, newSha, 'audio/mpeg');
+    expect(out).toBe(`[doc](/n/work/resources/${newSha})`);
+  });
+
+  test('treats a missing/empty mime as non-image', () => {
+    const text = `![alt](/n/work/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'work', oldSha, newSha, '');
+    expect(out).toBe(`[alt](/n/work/resources/${newSha})`);
+  });
+
+  test('rewrites every occurrence in a note', () => {
+    const text = `![a](/n/work/resources/${oldSha}) and again [a](/n/work/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png');
+    expect(out).toBe(`![a](/n/work/resources/${newSha}) and again ![a](/n/work/resources/${newSha})`);
+  });
+
+  test('preserves escaped brackets/parens in the label', () => {
+    const text = `![a\\]b\\(c\\).png](/n/work/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png');
+    expect(out).toBe(`![a\\]b\\(c\\).png](/n/work/resources/${newSha})`);
+  });
+
+  test('leaves links to a different sha untouched', () => {
+    const otherSha = 'c'.repeat(64);
+    const text = `![other](/n/work/resources/${otherSha})`;
+    expect(rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png')).toBe(text);
+  });
+
+  test('leaves a bare mention of the sha (not inside a markdown link) untouched', () => {
+    const text = `See sha ${oldSha} in the docs.`;
+    expect(rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png')).toBe(text);
+  });
+
+  test('leaves links from a different notebook slug untouched', () => {
+    const text = `![x](/n/other/resources/${oldSha})`;
+    expect(rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png')).toBe(text);
+  });
+
+  test('handles a slug with regex metacharacters', () => {
+    const text = `![x](/n/a.b/resources/${oldSha})`;
+    const out = rewriteResourceLinks(text, 'a.b', oldSha, newSha, 'image/png');
+    expect(out).toBe(`![x](/n/a.b/resources/${newSha})`);
+    expect(out).not.toContain('/n/axb/');
+  });
+
+  test('is a no-op when there is no match', () => {
+    const text = 'nothing here';
+    expect(rewriteResourceLinks(text, 'work', oldSha, newSha, 'image/png')).toBe(text);
+  });
+});
+
 describe('resolveAttachmentFilename', () => {
   test('recovers the source filename for a generic clipboard name', () => {
     const html = '<img src="https://example.com/photos/sunset-vacation.jpg">';
