@@ -146,7 +146,13 @@ function loadHighlightJS() {
           .catch(() => {}),
       )).then(() => hljs);
     })
-    .catch(() => null);
+    .catch((e) => {
+      // CDN unreachable (offline, blocked): code blocks just render
+      // unhighlighted rather than failing the note — but silently, so
+      // "highlighting stopped working" otherwise has no lead at all.
+      console.warn("[highlight] could not load highlight.js from the CDN; code blocks will render unhighlighted", e);
+      return null;
+    });
   return hljsReady;
 }
 
@@ -358,12 +364,17 @@ async function replaceAttachmentEverywhere(oldSha, file) {
       await notesApi.saveNote(slug, path, rewritten, { baseSha: src.sha });
       if (current === path) await openNote(path, null);
       if (splitPath === path) await openInSplit(path);
-    } catch {
+    } catch (e) {
+      console.warn(`[attachments] replace skipped for "${path}" (edited elsewhere? offline?)`, e);
       failed.push(path);
     }
   }
   if (failed.length === 0) {
-    try { await notesApi.deleteResource(slug, oldSha); } catch { /* best-effort cleanup */ }
+    try {
+      await notesApi.deleteResource(slug, oldSha);
+    } catch (e) {
+      console.warn(`[attachments] cleanup of old attachment ${oldSha} failed`, e);
+    }
   }
   return { newSha, total: paths.length, failed, unchanged: false };
 }
@@ -495,8 +506,12 @@ async function refreshTags() {
   let tags = {};
   try {
     ({ tags = {} } = await notesApi.listTags(mine));
-  } catch {
-    /* tags are a convenience: a failed scan just leaves the section empty */
+  } catch (e) {
+    // Tags are a convenience: a failed scan just leaves the section
+    // empty rather than showing an error — still worth a console
+    // trace, since a persistently empty tags list otherwise looks
+    // like "no tags exist" rather than "the scan keeps failing".
+    console.warn(`[tags] scan failed for "${mine}"`, e);
   }
   if (seq !== tagsSeq) return;
   // Re-check: see the matching comment in refreshDailyNotes().
@@ -604,7 +619,8 @@ async function refreshDailyNotes() {
       }
     }
     collect(tree);
-  } catch {
+  } catch (e) {
+    console.warn(`[daily-notes] tree fetch failed for "${slug}"`, e);
     section.hidden = true;
     return;
   }
@@ -1413,7 +1429,8 @@ function activateTaskCheckboxes(container, n) {
             newBoxes[idx].checked = checked;
           }
         }
-      } catch {
+      } catch (e) {
+        console.error(`[checkbox] save failed for "${n.path}"`, e);
         cb.checked = !checked; // revert on error
         toast("Could not save checkbox change.", true);
       }
@@ -1598,8 +1615,11 @@ async function ensureFrontmatter(path, rendered, src, seq) {
       renderRead(fresh);
       setStatus("Read", { text: content });
     }
-  } catch {
-    /* read-only, offline or a concurrent edit: keep reading, retry next time */
+  } catch (e) {
+    // Read-only, offline or a concurrent edit: keep reading, retry
+    // next time this note opens — still worth a trace, since a note
+    // whose frontmatter never normalizes is otherwise a silent mystery.
+    console.warn(`[frontmatter] normalizing write-back failed for "${path}"`, e);
   }
 }
 
@@ -2140,7 +2160,8 @@ async function copyText(text) {
     const ok = document.execCommand("copy");
     ta.remove();
     return ok;
-  } catch {
+  } catch (e) {
+    console.warn("[copy] both the Clipboard API and the execCommand fallback failed", e);
     return false;
   }
 }
@@ -2560,7 +2581,11 @@ function readPad(path) {
   try {
     const raw = localStorage.getItem(padKey(path));
     return raw ? JSON.parse(raw) : null;
-  } catch {
+  } catch (e) {
+    // A corrupted draft is effectively lost — worth knowing why,
+    // since the symptom (no recovery prompt where one was expected)
+    // otherwise looks the same as never having had a draft at all.
+    console.warn(`[draft] could not read the saved draft for "${path}"`, e);
     return null;
   }
 }
@@ -2577,8 +2602,10 @@ async function writePad() {
       content,
       savedAt: Date.now(),
     }));
-  } catch {
-    /* quota or privacy mode: editing continues without a pad */
+  } catch (e) {
+    // Quota or privacy mode: editing continues without a pad, so a
+    // crash/close here loses unsaved work with no other trace of why.
+    console.warn(`[draft] could not save a draft for "${editing.path}"`, e);
   }
 }
 
@@ -2617,7 +2644,8 @@ async function takeLock(path) {
     $("lockstate").textContent = b.holder
       ? `Locked by another tab until ${formatTime(new Date(b.expiresAt * 1000), effectiveTimezone())} — edits may conflict`
       : "Lock unavailable — edits may conflict";
-  } catch {
+  } catch (e) {
+    console.warn(`[lock] could not check the soft edit-lock for "${path}"`, e);
     $("lockstate").textContent = "";
   }
 }
@@ -2741,7 +2769,7 @@ async function openVimEditor(content, { draft = true } = {}) {
       e.stopImmediatePropagation();
       editor.getContent().then((text) => {
         copyText(text).then((ok) => toast(ok ? "Buffer copied." : "Clipboard unavailable.", !ok));
-      }).catch(() => {});
+      }).catch((err) => console.warn("[vim] could not read the buffer to copy it", err));
     } else if (k === "v") {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -2847,7 +2875,8 @@ async function switchEditorMode() {
     let content;
     try {
       content = await readEditorContent();
-    } catch {
+    } catch (e) {
+      console.error("[vim] could not read the buffer to switch editor modes", e);
       toast("Could not read the Vim buffer; save with :w, then switch.", true);
       return;
     }
@@ -2907,7 +2936,8 @@ async function readEditorContent() {
   if (editing.mode === "vim" && editing.editor) {
     try {
       return await editing.editor.getContent();
-    } catch {
+    } catch (e) {
+      console.error(`[vim] could not read the buffer for "${editing.path}"`, e);
       setSaveState("Could not read Vim; use :w in Vim", "error");
       throw new Error("vim-read");
     }
@@ -3231,8 +3261,11 @@ async function applyFixedContent(ed, sent) {
   if (ed.mode === "vim" && ed.editor) {
     try {
       await ed.editor.replace(sent);
-    } catch {
-      /* Vim unavailable: the file is still saved correctly below */
+    } catch (e) {
+      // Vim unavailable: the file is still saved correctly below, but
+      // the live buffer and the file can now disagree until the note
+      // is reopened — worth knowing why if that's reported as a bug.
+      console.warn("[vim] could not sync the fixed header into the live buffer", e);
     }
     return;
   }
@@ -4131,7 +4164,7 @@ function closeNote() {
     .forEach((n) => n.classList.remove("active"));
   showNoSelection();
   setStatus("Read", { text: null });
-  openHomepage().catch(() => {});
+  openHomepage().catch((e) => console.warn(`[homepage] could not open the configured homepage for "${slug}"`, e));
 }
 
 function clearViewIfGone(path, isDir) {
@@ -4274,7 +4307,7 @@ async function actionNewNoteFromUrl(dir = contextDir()) {
     if (r.archive) {
       // Best-effort and fire-and-forget: archiving on Karakeep's side
       // doesn't touch the note, so a failure here never blocks creating it.
-      karakeepArchive(r.url).catch(() => {});
+      karakeepArchive(r.url).catch((e) => console.warn(`[karakeep] archive request failed for ${r.url}`, e));
     }
     await notesApi.createNote(slug, path, urlNoteContent(r.url, title));
     ensureExpanded(parentDir(path));
@@ -5010,8 +5043,8 @@ async function refreshTrashSection() {
     trashRetention = normalizeRetention(data.retentionDays);
     trashCount = trashEntries.length;
     trashExpired = countExpired(trashEntries);
-  } catch {
-    /* a failed fetch just leaves the section showing the last good data */
+  } catch (e) {
+    console.warn(`[trash] listing failed for "${mine}"; showing the last good data`, e);
   }
   syncTrashSettings();
   drawTrashList();
@@ -5220,8 +5253,8 @@ async function refreshNotebookLock() {
   try {
     const s = await notesApi.lockStatus(slug, "", "notebook");
     notebookLock = { locked: !!s.locked, unlocked: !!s.unlocked, exact: !!s.exact };
-  } catch {
-    /* a failure here just leaves the buttons as they were */
+  } catch (e) {
+    console.warn(`[lock] notebook lock status check failed for "${slug}"`, e);
   }
   syncLockSettings();
 }
@@ -5558,7 +5591,7 @@ async function importArchive(file) {
     wide: true,
   });
   if (!r) {
-    await notesApi.cancelImportJob(slug, jobId).catch(() => {});
+    await notesApi.cancelImportJob(slug, jobId).catch((e) => console.warn(`[import] could not cancel job ${jobId}`, e));
     return;
   }
   await guarded(async () => {
@@ -5971,7 +6004,10 @@ async function updateServerInfo() {
       infoRow("Unfinished uploads", String(pending)),
     );
     // Show which external integrations are active.
-    const integ = await fetchIntegrationStatus().catch(() => ({}));
+    const integ = await fetchIntegrationStatus().catch((e) => {
+      console.warn("[integrations] status check failed; showing \"none\" even if some are actually configured", e);
+      return {};
+    });
     if ($("server-info") !== dl || !slug) return;
     const integParts = [];
     if (integ.s3) integParts.push("S3");
@@ -5990,7 +6026,10 @@ async function updateIntegrationsInfo() {
   if (!dl) return;
   // Reset the cache so opening settings always shows fresh state.
   resetIntegrationStatus();
-  const integ = await fetchIntegrationStatus().catch(() => ({}));
+  const integ = await fetchIntegrationStatus().catch((e) => {
+    console.warn("[integrations] status check failed; showing \"Not configured\" for everything", e);
+    return {};
+  });
   const rows = [
     infoRow("S3 / MinIO", integ.s3 ? "Configured" : "Not configured"),
     infoRow("Slink", integ.slink ? "Configured" : "Not configured"),
@@ -6450,7 +6489,7 @@ function renderPluginsSection() {
         luaList.append(row);
       }
     })
-    .catch(() => {});
+    .catch((e) => console.warn(`[plugins] could not list Lua plugins for "${slug}"`, e));
 }
 
 function renderKeybindings() {
@@ -6952,7 +6991,8 @@ function renderAttachmentsManager(items) {
         row.append(refsBox);
         refs.disabled = false;
         refs.textContent = "Hide references";
-      } catch {
+      } catch (err) {
+        console.error(`[attachments] could not load references for ${sha}`, err);
         refs.disabled = false; refs.textContent = "References";
         toast("Could not load references.", true);
       }
@@ -7080,7 +7120,8 @@ async function runVerifyAll() {
       _verifyStatus.set(sha, r.status);
       if (r.status === "missing") missing += 1;
       else if (r.status === "corrupted") corrupted += 1;
-    } catch {
+    } catch (e) {
+      console.warn(`[attachments] verify request failed for ${sha}`, e);
       _verifyStatus.set(sha, "error");
     }
     done += 1;
