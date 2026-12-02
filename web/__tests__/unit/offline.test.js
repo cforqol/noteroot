@@ -5,7 +5,18 @@ import {
   OFFLINE_CACHE_NAME, purgeOfflineNotebook, whenOnline,
   noteCacheStatus, cachedNoteTimestamps, offlineCacheSize,
   pingServer, startHeartbeat, stopHeartbeat, HEARTBEAT_INTERVAL_MS,
+  cacheIfUncontrolled,
 } from '../../lib/offline.js';
+
+/** Temporarily stub navigator.serviceWorker for one test. */
+function withServiceWorker(controller, fn) {
+  const real = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+  Object.defineProperty(navigator, 'serviceWorker', { value: controller ? { controller } : undefined, configurable: true });
+  return Promise.resolve(fn()).finally(() => {
+    if (real) Object.defineProperty(navigator, 'serviceWorker', real);
+    else delete navigator.serviceWorker;
+  });
+}
 
 beforeEach(() => setOnline(true));
 
@@ -384,6 +395,44 @@ describe('startHeartbeat / stopHeartbeat (#127)', () => {
     } finally {
       globalThis.fetch = real;
     }
+  });
+});
+
+describe('cacheIfUncontrolled (#125)', () => {
+  function fakeCaches() {
+    const cache = { put: jest.fn(async () => {}) };
+    return { open: jest.fn(async () => cache), cache };
+  }
+
+  test('writes directly to the offline cache when the page is not service-worker controlled', async () => {
+    const c = fakeCaches();
+    const res = { clone: () => 'cloned-response' };
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', res, c));
+    expect(c.open).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
+    // The original response is cloned before being handed to cache.put —
+    // a caller still needs the original, unconsumed, for its own use.
+    expect(c.cache.put).toHaveBeenCalledWith('/n/nb/note?path=a.md', 'cloned-response');
+  });
+
+  test('a response without a working clone() is swallowed, not thrown', async () => {
+    const c = fakeCaches();
+    await withServiceWorker(null, () => expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, c)).resolves.toBeUndefined());
+    expect(c.cache.put).not.toHaveBeenCalled();
+  });
+
+  test('does nothing once the service worker is controlling the page — its own fetch interception already caches it', async () => {
+    const c = fakeCaches();
+    await withServiceWorker({}, () => cacheIfUncontrolled('/n/nb/note?path=a.md', {}, c));
+    expect(c.open).not.toHaveBeenCalled();
+  });
+
+  test('is a no-op where Cache Storage does not exist', async () => {
+    await expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, undefined)).resolves.toBeUndefined();
+  });
+
+  test('never throws: a failing cache is swallowed', async () => {
+    const broken = { open: async () => { throw new Error('quota'); } };
+    await withServiceWorker(null, () => expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, broken)).resolves.toBeUndefined());
   });
 });
 

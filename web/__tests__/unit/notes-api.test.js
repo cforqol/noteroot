@@ -12,7 +12,7 @@ import {
   createImportJob, importJobStatus, cancelImportJob, importNotebookResumable,
   uploadImportArchive, completeImportJob,
 } from '../../lib/notes-api.js';
-import { setOnline, isOnline } from '../../lib/offline.js';
+import { setOnline, isOnline, OFFLINE_CACHE_NAME } from '../../lib/offline.js';
 
 afterEach(() => setOnline(true));
 
@@ -26,7 +26,9 @@ function mockFetch(responses) {
       ok: next.status >= 200 && next.status < 300,
       status: next.status,
       statusText: next.statusText || '',
+      headers: { get: () => '' },
       json: async () => { if (next.body === undefined) throw new Error('no body'); return next.body; },
+      clone() { return this; },
     };
   });
   f.calls = calls;
@@ -219,6 +221,7 @@ describe('getSource / getRaw', () => {
     status: 200,
     headers: { get: (n) => ({ ETag: 'W/"abc123"', 'Last-Modified': 'Wed, 21 Oct 2026 07:28:00 GMT' })[n] },
     text: async () => 'body text',
+    clone() { return this; },
     ...over,
   }));
 
@@ -233,9 +236,9 @@ describe('getSource / getRaw', () => {
   });
 
   test('missing or unusable headers yield nulls, not errors', async () => {
-    const f = jest.fn(async () => ({ ok: true, status: 200, text: async () => 'x' }));
+    const f = jest.fn(async () => ({ ok: true, status: 200, text: async () => 'x', clone() { return this; } }));
     expect(await getSource('nb', 'a.md', f)).toEqual({ text: 'x', sha: null, modified: null });
-    const g = jest.fn(async () => ({ ok: true, status: 200, headers: { get: () => '' }, text: async () => 'y' }));
+    const g = jest.fn(async () => ({ ok: true, status: 200, headers: { get: () => '' }, text: async () => 'y', clone() { return this; } }));
     expect(await getSource('nb', 'a.md', g)).toEqual({ text: 'y', sha: null, modified: null });
   });
 
@@ -371,6 +374,7 @@ test('every client falls back to the global fetch and default options', async ()
       text: async () => '',
       blob: async () => new Blob([]),
       headers: { get: () => null },
+      clone() { return this; },
     };
   });
   try {
@@ -788,7 +792,7 @@ describe('offline', () => {
 
   test('a response tagged by the service worker marks the app offline', async () => {
     const headers = new Headers({ 'X-Noteroot-Served-From': 'offline-cache' });
-    const f = jest.fn(async () => ({ ok: true, status: 200, headers, json: async () => ({ children: [] }) }));
+    const f = jest.fn(async () => ({ ok: true, status: 200, headers, json: async () => ({ children: [] }), clone() { return this; } }));
     await getTree('nb', f);
     expect(isOnline()).toBe(false);
   });
@@ -796,7 +800,7 @@ describe('offline', () => {
   test('getSource is not refused offline and syncs state from its response', async () => {
     setOnline(false);
     const headers = new Headers({ ETag: '"abc"' });
-    const f = jest.fn(async () => ({ ok: true, headers, text: async () => 'hello' }));
+    const f = jest.fn(async () => ({ ok: true, headers, text: async () => 'hello', clone() { return this; } }));
     const src = await getSource('nb', 'a.md', f);
     expect(src.text).toBe('hello');
     expect(isOnline()).toBe(true);
@@ -819,5 +823,99 @@ describe('offline', () => {
     const file = { size: 4, slice: (start, end) => ({ start, end }) };
     await expect(uploadImportArchive('nb', file, { maxRetries: 0 }, f)).rejects.toMatchObject({ name: 'OfflineError' });
     expect(f).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('offline-cache mirroring on a first, uncontrolled load (#125)', () => {
+  function fakeCacheStorage() {
+    const cache = { put: jest.fn(async () => {}) };
+    return { open: jest.fn(async () => cache), cache };
+  }
+  function withServiceWorker(controller, fn) {
+    const real = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    Object.defineProperty(navigator, 'serviceWorker', { value: controller ? { controller } : undefined, configurable: true });
+    return Promise.resolve(fn()).finally(() => {
+      if (real) Object.defineProperty(navigator, 'serviceWorker', real);
+      else delete navigator.serviceWorker;
+    });
+  }
+
+  test('getNote mirrors a successful response straight into the offline cache when the page is not yet service-worker controlled', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, async () => {
+        const f = mockFetch([{ status: 200, body: { html: '<p>', sha: 's', title: 't' } }]);
+        await getNote('nb', 'a b.md', f);
+      });
+      expect(storage.open).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/note?path=a%20b.md', expect.anything());
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('getSource mirrors it too, and listTags/getFolderPrefs opt in the same way', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, async () => {
+        const f = jest.fn(async () => ({
+          ok: true, status: 200, headers: { get: () => '' }, text: async () => 'hi', clone() { return this; },
+        }));
+        await getSource('nb', 'a.md', f);
+      });
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/raw?path=a.md', expect.anything());
+
+      storage.cache.put.mockClear();
+      await withServiceWorker(null, () => listTags('nb', mockFetch([{ status: 200, body: {} }])));
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/tags', expect.anything());
+
+      storage.cache.put.mockClear();
+      await withServiceWorker(null, () => getFolderPrefs('nb', mockFetch([{ status: 200, body: {} }])));
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/folder-prefs', expect.anything());
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('getTree deliberately does not opt in — the hottest, most frequently re-fetched endpoint is left to the service worker alone', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, () => getTree('nb', mockFetch([{ status: 200, body: {} }])));
+      expect(storage.open).not.toHaveBeenCalled();
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('does nothing once the page is service-worker controlled — its own fetch interception already caches it', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker({}, async () => {
+        await getNote('nb', 'a.md', mockFetch([{ status: 200, body: {} }]));
+      });
+      expect(storage.open).not.toHaveBeenCalled();
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('a mutation (not opted into offlineCache) never mirrors into the cache', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, () => createNote('nb', 'a.md', 'x', mockFetch([{ status: 200, body: { sha: 's' } }])));
+      expect(storage.open).not.toHaveBeenCalled();
+    } finally {
+      globalThis.caches = realCaches;
+    }
   });
 });

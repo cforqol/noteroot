@@ -354,7 +354,11 @@ a write can land (ADR 0001).
   the fallback once the network fails. Code highlighting and Mermaid
   diagrams load from a CDN and are not saved by the app: offline they appear
   only if the browser itself still has them cached, otherwise the blocks
-  stay plain.
+  stay plain. This includes the very first note you ever open in a fresh
+  browser (#125, reopened): that first page load can't yet be handled by the
+  service worker it just registered, so the app saves that one itself
+  instead of relying on the worker — you don't need to reload or reopen a
+  note a second time for it to count as cached.
 - **Locked content is never kept.** A note behind a content lock — its own,
   its folder's or the notebook's — is not saved for offline reading even
   while you have it unlocked, and setting or re-engaging a lock discards the

@@ -248,6 +248,37 @@ export function stopHeartbeat() {
   heartbeatTimer = null;
 }
 
+/**
+ * Write `response` into the offline cache under `url` directly from
+ * the page, bypassing the service worker (#125). A page's very
+ * first-ever load is never controlled by the worker it just
+ * registered, no matter how fast install/activate/claim finish — so a
+ * note opened during that first visit would otherwise never be
+ * cached at all, since the worker's own fetch interception (sw.js's
+ * networkFirstOffline) never gets a chance to run for it. Only writes
+ * when the page genuinely isn't controlled: once a worker is
+ * controlling it, that interception already does this, and writing it
+ * again here would just be redundant.
+ *
+ * Callers pass the original, not-yet-consumed response — cloning
+ * happens in here, after it's already confirmed there's something to
+ * do, so a caller that never ends up caching (already controlled, no
+ * Cache Storage) never pays for a clone it would just discard. Best
+ * effort, like this module's other Cache Storage helpers: any failure
+ * — including `response.clone` not existing, e.g. a test's bare
+ * response-like object — is swallowed rather than thrown.
+ */
+export async function cacheIfUncontrolled(url, response, cacheStorage = globalThis.caches) {
+  if (!cacheStorage) return;
+  if (navigator.serviceWorker?.controller) return;
+  try {
+    const cache = await cacheStorage.open(OFFLINE_CACHE_NAME);
+    await cache.put(url, response.clone());
+  } catch {
+    /* best effort */
+  }
+}
+
 /** Header the service worker sets on a response served from its offline fallback cache. */
 export const OFFLINE_CACHE_HEADER = 'X-Noteroot-Served-From';
 export const OFFLINE_CACHE_HEADER_VALUE = 'offline-cache';

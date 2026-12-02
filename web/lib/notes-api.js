@@ -8,7 +8,7 @@
  * `currentSha`.
  */
 
-import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook } from './offline.js';
+import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
 
 const enc = encodeURIComponent;
 
@@ -40,14 +40,21 @@ async function failure(r) {
  * own online/offline events; coming back online is confirmed the
  * moment any request succeeds without the service worker's
  * offline-cache tag (syncOnlineFromResponse).
+ *
+ * `offlineCache: true` additionally mirrors a successful GET straight
+ * into the offline cache from here (#125) — only when the page isn't
+ * yet service-worker controlled (see cacheIfUncontrolled), which is
+ * exactly the case where sw.js's own fetch interception, which would
+ * otherwise do this, never gets a chance to run at all.
  */
-async function request(method, url, { body, headers = {} } = {}, fetchImpl = globalThis.fetch) {
+async function request(method, url, { body, headers = {}, offlineCache = false } = {}, fetchImpl = globalThis.fetch) {
   if (method !== 'GET' && !isOnline()) throw new OfflineError();
   const init = { method, headers: { Accept: 'application/json', ...headers } };
   if (body !== undefined) init.body = body;
   const r = await fetchImpl(url, init);
   syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
+  if (offlineCache) await cacheIfUncontrolled(url, r);
   try {
     return await r.json();
   } catch {
@@ -58,14 +65,26 @@ async function request(method, url, { body, headers = {} } = {}, fetchImpl = glo
 const JSON_TYPE = { 'Content-Type': 'application/json' };
 const MARKDOWN_TYPE = { 'Content-Type': 'text/markdown; charset=utf-8' };
 
-/** GET the folder/note tree. */
+/**
+ * GET the folder/note tree.
+ *
+ * Deliberately not `{ offlineCache: true }` (#125) unlike getNote/
+ * getSource/listTags/getFolderPrefs below: this is the single
+ * hottest, most frequently re-fetched endpoint in the app (every
+ * tree refresh), and mirroring it directly from the page on an
+ * uncontrolled first load isn't worth the risk — once the service
+ * worker does take control (almost always well before a human
+ * finishes their first click, per #118's own measurements), its own
+ * interception covers it anyway. The note itself (what #125 was
+ * actually filed about) is what matters most to get right here.
+ */
 export function getTree(slug, f) {
   return request('GET', `/n/${enc(slug)}/tree`, {}, f);
 }
 
 /** Frontmatter tags: {tags: {tag: [note paths]}}. */
 export function listTags(slug, f) {
-  return request('GET', `/n/${enc(slug)}/tags`, {}, f);
+  return request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
 }
 
 /** Create a notebook: {slug, name, profile}. Slug is lowercase alnum+dash. */
@@ -91,7 +110,7 @@ export function deleteNotebook(slug, f) {
 
 /** A note's rendered view: {path, id, title, sha, html, outgoing, backlinks, ...}. */
 export function getNote(slug, path, f) {
-  return request('GET', `/n/${enc(slug)}/note?path=${enc(path)}`, {}, f);
+  return request('GET', `/n/${enc(slug)}/note?path=${enc(path)}`, { offlineCache: true }, f);
 }
 
 /** A note's exact source text. */
@@ -106,9 +125,11 @@ export async function getRaw(slug, path, f = globalThis.fetch) {
  * `text` with this `sha`, never with one read separately.
  */
 export async function getSource(slug, path, f = globalThis.fetch) {
-  const r = await f(`/n/${enc(slug)}/raw?path=${enc(path)}`);
+  const url = `/n/${enc(slug)}/raw?path=${enc(path)}`;
+  const r = await f(url);
   syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
+  await cacheIfUncontrolled(url, r);
   const header = (name) => r.headers?.get?.(name) || '';
   const sha = header('ETag').replace(/^W\//, '').replace(/"/g, '') || null;
   const modified = Date.parse(header('Last-Modified')) || null;
@@ -164,7 +185,7 @@ export function deleteFolder(slug, path, f) {
  * the user to any browser or device.
  */
 export async function getFolderPrefs(slug, f) {
-  const data = await request('GET', `/n/${enc(slug)}/folder-prefs`, {}, f);
+  const data = await request('GET', `/n/${enc(slug)}/folder-prefs`, { offlineCache: true }, f);
   return data.prefs || {};
 }
 

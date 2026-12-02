@@ -410,6 +410,34 @@ test('opening a note deterministically caches it — no race with the service wo
   expect(await isCached('cache-race.md')).toBe(true);
 });
 
+test('a note opened on the very first page load still gets cached, whether or not the service worker has claimed control yet (#125 reopened)', async ({ page }) => {
+  await put('first-load.md', '# First load\n\nFor the #125 regression test (no pre-reload trick).\n');
+
+  // Deliberately skip openApp()'s register-then-reload dance: this is
+  // exactly what a real visitor's first-ever session looks like. Per
+  // the comment on openApp() above, the very first load is never
+  // controlled by the service worker it registers during that same
+  // load — but exactly how long "the worker hasn't claimed control
+  // yet" lasts is a timing race (install/activate/claim finishing vs.
+  // how fast the click below happens), not something to assert on
+  // directly: lib/offline.js's cacheIfUncontrolled() is the fallback
+  // for whichever side of that race actually happens, so the only
+  // thing worth asserting is the outcome both sides must guarantee —
+  // the note ends up cached regardless.
+  await page.goto(BASE);
+  await selectNotebookAndWaitForTree(page);
+
+  await page.locator('#tree [data-path="first-load.md"]').click();
+  await expect(page.locator('#note')).toContainText('no pre-reload trick');
+
+  const cached = await page.evaluate(async (s) => {
+    const cache = await caches.open('noteroot-offline-v1');
+    const req = new Request(`/n/${s}/note?path=first-load.md`);
+    return (await cache.match(req)) !== undefined;
+  }, SLUG);
+  expect(cached).toBe(true);
+});
+
 test('the heartbeat detects the server becoming unreachable (and recovering) even though the browser still thinks it is online (#127)', async ({ page }) => {
   await openApp(page);
   await expect(page.locator('#online-dot')).toHaveAttribute('aria-label', 'Online');
