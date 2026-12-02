@@ -4,6 +4,7 @@ import {
   OfflineError, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_HEADER, OFFLINE_CACHE_HEADER_VALUE,
   OFFLINE_CACHE_NAME, purgeOfflineNotebook, whenOnline,
   noteCacheStatus, cachedNoteTimestamps, offlineCacheSize,
+  pingServer, startHeartbeat, stopHeartbeat, HEARTBEAT_INTERVAL_MS,
 } from '../../lib/offline.js';
 
 beforeEach(() => setOnline(true));
@@ -287,6 +288,102 @@ describe('offlineCacheSize (#126)', () => {
   test('never throws: a failing cache counts as 0', async () => {
     const broken = { open: async () => { throw new Error('quota'); } };
     expect(await offlineCacheSize(broken)).toBe(0);
+  });
+});
+
+describe('pingServer (#127)', () => {
+  test('a successful (ok) response marks online and resolves true', async () => {
+    setOnline(false);
+    const fetchFn = jest.fn(async () => ({ ok: true }));
+    await expect(pingServer(fetchFn)).resolves.toBe(true);
+    expect(isOnline()).toBe(true);
+    expect(fetchFn).toHaveBeenCalledWith('/healthz', { cache: 'no-store' });
+  });
+
+  test('a non-ok response marks offline and resolves false', async () => {
+    setOnline(true);
+    const fetchFn = jest.fn(async () => ({ ok: false }));
+    await expect(pingServer(fetchFn)).resolves.toBe(false);
+    expect(isOnline()).toBe(false);
+  });
+
+  test('a network error (rejected fetch) marks offline and resolves false, never throwing', async () => {
+    setOnline(true);
+    const fetchFn = jest.fn(async () => { throw new Error('network down'); });
+    await expect(pingServer(fetchFn)).resolves.toBe(false);
+    expect(isOnline()).toBe(false);
+  });
+
+  test('defaults to the global fetch when no fetchFn is given', async () => {
+    setOnline(false);
+    const real = globalThis.fetch;
+    globalThis.fetch = jest.fn(async () => ({ ok: true }));
+    try {
+      await expect(pingServer()).resolves.toBe(true);
+      expect(isOnline()).toBe(true);
+      expect(globalThis.fetch).toHaveBeenCalledWith('/healthz', { cache: 'no-store' });
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+});
+
+describe('startHeartbeat / stopHeartbeat (#127)', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => { stopHeartbeat(); jest.useRealTimers(); });
+
+  test('pings once immediately, then every HEARTBEAT_INTERVAL_MS by default', () => {
+    const fetchFn = jest.fn(async () => ({ ok: true }));
+    startHeartbeat(fetchFn);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  test('accepts a custom interval', () => {
+    const fetchFn = jest.fn(async () => ({ ok: true }));
+    startHeartbeat(fetchFn, 5000);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(4999);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  test('is idempotent: starting again replaces the previous timer rather than stacking another', () => {
+    const fetchFn = jest.fn(async () => ({ ok: true }));
+    startHeartbeat(fetchFn, 5000);
+    jest.advanceTimersByTime(4000);
+    startHeartbeat(fetchFn, 5000); // restarts the countdown, +1 immediate ping
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(4000);
+    expect(fetchFn).toHaveBeenCalledTimes(2); // the old timer did NOT also fire at the 9s mark
+    jest.advanceTimersByTime(1000);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  test('stopHeartbeat clears the timer; a second call is a harmless no-op', () => {
+    const fetchFn = jest.fn(async () => ({ ok: true }));
+    startHeartbeat(fetchFn, 5000);
+    stopHeartbeat();
+    jest.advanceTimersByTime(20000);
+    expect(fetchFn).toHaveBeenCalledTimes(1); // only the immediate one
+    expect(() => stopHeartbeat()).not.toThrow();
+  });
+
+  test('defaults to the global fetch and HEARTBEAT_INTERVAL_MS when neither is given', () => {
+    const real = globalThis.fetch;
+    globalThis.fetch = jest.fn(async () => ({ ok: true }));
+    try {
+      startHeartbeat();
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.fetch = real;
+    }
   });
 });
 

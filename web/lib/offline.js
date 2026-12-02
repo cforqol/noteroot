@@ -194,6 +194,60 @@ export async function offlineCacheSize(cacheStorage = globalThis.caches) {
   }
 }
 
+/**
+ * Default interval between heartbeat pings (#127). Deliberately not
+ * short: this is a periodic liveness probe on top of navigator.onLine
+ * and the offline-cache-tag heuristic above, not a replacement for
+ * either — it only needs to catch what those miss (the network
+ * interface is up but the server itself is unreachable: a captive
+ * portal, a dead upstream, the server down) without adding meaningful
+ * request volume or battery/radio chatter of its own.
+ */
+export const HEARTBEAT_INTERVAL_MS = 30000;
+
+let heartbeatTimer = null;
+
+/**
+ * One liveness check against the server's own `GET /healthz` —
+ * unauthenticated, trivial (internal/httpapi/server.go), and never
+ * intercepted by the service worker's cache (sw.js explicitly lets it
+ * fall through uncontrolled), so this is always a genuine network
+ * round trip, never a cached answer. Updates isOnline() either way —
+ * a failure here is as informative as a success — and resolves to
+ * whether it succeeded. Never throws.
+ */
+export async function pingServer(fetchFn = (...a) => fetch(...a)) {
+  try {
+    const r = await fetchFn('/healthz', { cache: 'no-store' });
+    setOnline(r.ok);
+    return r.ok;
+  } catch {
+    setOnline(false);
+    return false;
+  }
+}
+
+/**
+ * Start periodically calling pingServer() (#127) so the app notices a
+ * dead or recovered connection on its own, rather than only
+ * self-correcting whenever some other request happens to expose it.
+ * Pings once immediately, then every intervalMs.
+ *
+ * Idempotent: calling this again (app.js only ever does so once, at
+ * boot) replaces any previous timer rather than stacking another one.
+ */
+export function startHeartbeat(fetchFn = (...a) => fetch(...a), intervalMs = HEARTBEAT_INTERVAL_MS) {
+  stopHeartbeat();
+  pingServer(fetchFn);
+  heartbeatTimer = setInterval(() => pingServer(fetchFn), intervalMs);
+}
+
+/** Stop the heartbeat started by startHeartbeat(), if any. Safe to call repeatedly. */
+export function stopHeartbeat() {
+  clearInterval(heartbeatTimer);
+  heartbeatTimer = null;
+}
+
 /** Header the service worker sets on a response served from its offline fallback cache. */
 export const OFFLINE_CACHE_HEADER = 'X-Noteroot-Served-From';
 export const OFFLINE_CACHE_HEADER_VALUE = 'offline-cache';

@@ -141,6 +141,14 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // The app's heartbeat (#127) pings this to find out whether the
+  // server itself is actually reachable — left uncontrolled (no
+  // respondWith) rather than falling into the static-shell branch
+  // below, which would cache the first answer and then serve that
+  // same stale answer to every later ping forever, defeating the
+  // entire point of a liveness probe.
+  if (url.pathname === "/healthz") return;
+
   if (isOfflineCacheable(url.pathname)) {
     event.respondWith(networkFirstOffline(request));
     return;

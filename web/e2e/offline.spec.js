@@ -409,3 +409,36 @@ test('opening a note deterministically caches it — no race with the service wo
   await expect(page.locator('#note')).toContainText('Updated.');
   expect(await isCached('cache-race.md')).toBe(true);
 });
+
+test('the heartbeat detects the server becoming unreachable (and recovering) even though the browser still thinks it is online (#127)', async ({ page }) => {
+  await openApp(page);
+  await expect(page.locator('#online-dot')).toHaveAttribute('aria-label', 'Online');
+
+  // page.route (not context.setOffline, which also flips the real
+  // navigator.onLine/online/offline events) blocks only this one
+  // endpoint — simulating a dead upstream while the interface stays
+  // "up", exactly the case #127 exists to catch.
+  await page.route('**/healthz', (route) => route.abort());
+  await page.evaluate(() => import('/lib/offline.js').then((m) => m.pingServer()));
+  await expect(page.locator('#online-dot')).toHaveAttribute('aria-label', 'Offline');
+  await expect(page.locator('#netstatus')).toContainText('Offline');
+
+  await page.unroute('**/healthz');
+  await page.evaluate(() => import('/lib/offline.js').then((m) => m.pingServer()));
+  await expect(page.locator('#online-dot')).toHaveAttribute('aria-label', 'Online');
+});
+
+test('the heartbeat is wired up at boot, and its ping is never cached (#127)', async ({ page }) => {
+  const pinged = page.waitForRequest((req) => req.url().includes('/healthz') && req.method() === 'GET');
+  await openApp(page);
+  await pinged; // startHeartbeat()'s immediate first ping, with no manual trigger
+
+  const cachedHealthz = await page.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      const keys = await (await caches.open(name)).keys();
+      if (keys.some((r) => new URL(r.url).pathname === '/healthz')) return true;
+    }
+    return false;
+  });
+  expect(cachedHealthz).toBe(false);
+});

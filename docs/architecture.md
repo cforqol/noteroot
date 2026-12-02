@@ -228,7 +228,7 @@ is held to 100 % Jest coverage:
 | `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder; `renderTree` takes an opt-in `ctx.cacheTimestamps` map (#119) that, when given, adds a fresh/stale/uncached offline-cache dot to each note row — omitted entirely otherwise, so existing callers are unaffected |
 | `lib/prefs.js` | browser-local theme, tree placement, collapsed state |
 | `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118) |
-| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure |
+| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure; also (#127) `pingServer` (one `GET /healthz` liveness check, updating `isOnline()` either way and never throwing) and `startHeartbeat`/`stopHeartbeat` (a `setInterval` wrapper around it, `HEARTBEAT_INTERVAL_MS` = 30 s, idempotent — restarting replaces rather than stacks a timer) |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
@@ -258,8 +258,12 @@ successful `GET` of `/n/{slug}/{note,raw,tree,tags,folder-prefs}`,
 (query string included in the key) and served back only when the network
 fails, tagged `X-Noteroot-Served-From: offline-cache`. Every other `/n/` or
 `/api/` GET — originals, exports, backups, search — is network-only, and
-mutations are never intercepted. The cache write (`cache.put`) is `await`ed
-before `networkFirstOffline` returns the response (#125; previously
+mutations are never intercepted. `/healthz` is also explicitly left
+uncontrolled (no `event.respondWith`) rather than falling into the
+static-shell branch below — it has nothing to do with the app shell, and
+the heartbeat below needs every ping to be a genuine round trip, not the
+first one cached and replayed forever after (#127). The cache write
+(`cache.put`) is `await`ed before `networkFirstOffline` returns the response (#125; previously
 fire-and-forget), so the write has deterministically already landed by the
 time the page's own `fetch()` resolves — the page never has to race the
 worker to read back what it just caused to be cached, which is what lets
@@ -267,12 +271,22 @@ the #119 per-note cache-status dot and the #126 cached-size readout trust a
 read right after a note opens or reloads.
 
 Connectivity lives in `lib/offline.js`. The signal is `navigator.onLine`
-plus the window `online`/`offline` events (wired in `app.js`) — not a
-reachability probe; a heartbeat ping is the noted follow-up if that proves
-too slow or too eager. It self-corrects on reads: `notes-api.js` passes
-each response to `syncOnlineFromResponse`, so a cache-tagged response flips
-the app offline and an untagged one flips it back online. A failed request
-never flips the state by itself. While offline, `notes-api.js` throws
+plus the window `online`/`offline` events (wired in `app.js`). It
+self-corrects on reads: `notes-api.js` passes each response to
+`syncOnlineFromResponse`, so a cache-tagged response flips the app offline
+and an untagged one flips it back online. A failed request never flips the
+state by itself. On top of those event-driven heuristics, `app.js` also
+calls `startHeartbeat()` once at boot (#127): `pingServer` does one `GET
+/healthz` — unauthenticated, trivial, and never served from the service
+worker's cache (see above) — every `HEARTBEAT_INTERVAL_MS` (30 s,
+deliberately conservative to avoid meaningful request volume or
+battery/radio impact), and calls the same `setOnline` either way. This is
+what catches the case the events and read self-correction can't: the
+network interface staying up while the server itself is unreachable (a
+captive portal, a dead upstream, the server down), with nothing else to
+read until the next request happens to be made.
+
+While offline, `notes-api.js` throws
 `OfflineError` for any non-GET before it reaches the network (resumable
 import chunks, which bypass `request()`, carry the same check), and
 `app.js` shows the top-bar badge, disables the entry points that start a

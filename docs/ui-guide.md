@@ -394,11 +394,14 @@ a write can land (ADR 0001).
 - **Settings → *Offline* → Clear cache** deletes every saved note and image
   copy from this browser. The app itself stays available offline.
 
-Connectivity is read from the browser's own online/offline signal, not from an
-active check of the server. Reads correct it both ways: a note served from its
-saved copy switches the app to offline, and any read the server answers
-switches it back. Offline reading needs a browser that runs service workers —
-in practice an HTTPS (or `localhost`) address.
+Connectivity is read from the browser's own online/offline signal, corrected
+both ways by reads (a note served from its saved copy switches the app to
+offline, and any read the server answers switches it back), and by a small
+heartbeat that pings the server every 30 seconds on its own — so the dot and
+badge above also catch a dead or recovered connection between note reads,
+e.g. the network interface staying up while the server itself isn't
+answering. Offline reading needs a browser that runs
+service workers — in practice an HTTPS (or `localhost`) address.
 
 ## Stored in the browser
 
@@ -486,5 +489,4 @@ Notebook CRUD also lives in the notebook selector as pseudo-options (**＋ New n
 - **Vim viewport offset**: The Vim edit window may need a slight bottom offset so the top few lines are not cut off on certain viewports. This requires CSS adjustments to `#vim-container` or the Vim drawing logic.
 - **Modified note re-edit**: When a note is modified and the user navigates to another note and back, the note cannot be edited again until the page is refreshed. This is a state management issue that needs fixing.
 - **Calendar reminders**: The calendar widget is display-only. Integration with a reminder or alarm system (e.g. a Lua hook that fires before an event) is deferred.
-- **Offline detection**: Connectivity comes from the browser's online/offline events plus what note reads report, not from a real reachability check, so a captive portal or a dead upstream can leave the app believing it is online until the next read fails over to a saved copy. A small heartbeat ping is the candidate redesign.
 - **Pomodoro session count**: Phase lengths are saved in your plugin preferences and survive a restart; the session completed count still resets on page reload. A server-side or localStorage-backed counter would preserve it across sessions.

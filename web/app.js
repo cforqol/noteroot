@@ -41,7 +41,7 @@ import {
 } from '/lib/attach.js';
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -7268,6 +7268,9 @@ window.addEventListener("online", () => setOnline(true));
 window.addEventListener("offline", () => setOnline(false));
 onOfflineChange(applyOfflineUI);
 applyOfflineUI();
+// A periodic heartbeat (#127) catches what the events above can't: the
+// network interface staying up while the server itself is unreachable.
+startHeartbeat();
 
 // Reload: re-fetch the open note over the network (refreshing its
 // offline copy on success) and re-render it — works offline too,
