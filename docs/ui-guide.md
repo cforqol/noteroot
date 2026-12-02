@@ -5,6 +5,37 @@ live in `localStorage` and are never sent to the server. The exception is
 per-folder emoji/color (see Sidebar, below), which is notebook-scoped server
 state, not a browser preference.
 
+## Interface terminology
+
+Shared vocabulary for the layout regions referenced elsewhere in this guide
+and in code comments:
+
+- **Sidebar** (`#sidebar`) — the notebook tree, Daily Notes, Tags and Trash;
+  see Sidebar, below.
+- **Note panel** (`#note` in the main view, `#split-note` in the split
+  pane) — the pane that renders one open note's content in read mode. A
+  split view has two note panels, each with its own gutter and numbering.
+- **Note content column** — the area inside a note panel where the note's
+  own text/blocks render, and where most attachments fill: the panel's full
+  width *minus* its gutter (see below) and minus the panel's own left/right
+  inset (the margin that centers prose to a comfortable reading width).
+  Images and other inline content stay inside it; the PDF viewer is a
+  deliberate exception (see PDF, under Attachments, below).
+- **Gutter** — the line/block-number column immediately left of a note
+  panel's content column in read mode, one per panel. Numbers here are
+  fixed at a large, legible size that never changes with heading level,
+  theme, or zoom. Distinct from the **editor line-number gutter**
+  (`#editgutter`/`#splitgutter`), a different feature that numbers *lines*
+  of raw markdown while editing, not rendered *blocks* while reading.
+- **Status bar** (`#statusbar`) — the footer strip showing word count,
+  selection, cursor position and save state while editing; see Status bar,
+  below.
+- **Attachment embed** — the `<iframe>`/`<video>`/`<audio>`/`<div>` an
+  uploaded file's link is rewritten into inline (see Attachments, below).
+  An embed never crosses the gutter on its left; the PDF viewer is the one
+  embed allowed to break out past the content column on its right, up to
+  the panel's own outer edge.
+
 ## Sidebar
 
 - **Folders** collapse and expand on click; the state is remembered per notebook.
@@ -126,6 +157,17 @@ plain links — the server adds them after sanitizing the note. Video is fixed
 at 640×360 and shrinks with the reading column. Seeking works: resource
 serving honours HTTP byte ranges (`Range` → `206`). Images already render as
 resized thumbnails; links to other file types stay download links.
+
+**PDF**: a link to an uploaded PDF renders as an embedded viewer frame wider
+than the note content column (see Interface terminology, above) — a PDF
+needs its own page width to stay legible, not the prose measure text wraps
+to, so the frame breaks out through the panel's own right-hand inset to its
+outer edge. It never breaks out to the left, so it never crosses the
+gutter in read mode, in either panel of a split view. An "Open in new tab"
+link always sits right below the frame, so the document stays reachable if
+the frame itself ever fails to render (e.g. a browser or proxy that blocks
+even same-origin framing). **Epub** links render as a small icon-and-name
+row instead of an embed; there is no in-browser reader for them yet.
 
 **Manager**: Settings → *Attachments* → **Open manager…** lists every
 committed attachment as a scrollable, full-width row (not a fixed-width card

@@ -611,6 +611,7 @@ async function readColumn(page, id) {
           content: cs.content,
           left,
           right: left + (parseFloat(cs.width) || 0),
+          fontSize: cs.fontSize,
         };
       }),
     };
@@ -635,6 +636,10 @@ test('read mode numbers its blocks in a gutter column, one per pane', async ({ p
   for (const n of main.nums) {
     expect(n.right).toBeLessThanOrEqual(main.textLeft + 0.5); // never in the text
     expect(n.left).toBeGreaterThanOrEqual(main.paneLeft - 0.5); // never off the pane
+    // #124: the gutter's own numbers stay large and fixed — not an em
+    // relative to the heading/block's font size, which varies wildly
+    // (h1 vs a code block), and not something later styling can shrink.
+    expect(n.fontSize).toBe('16px');
   }
 
   // A split note gets a column of its own, numbered from 1 again.

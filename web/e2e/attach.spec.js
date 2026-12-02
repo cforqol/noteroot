@@ -83,6 +83,16 @@ async function openApp(page) {
   await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
 }
 
+// The x-coordinate where a pane's content column begins — i.e. where its
+// read-mode gutter (if any) ends. #124: attachment frames must never sit
+// to the left of this.
+async function contentLeft(page, paneSelector) {
+  return page.locator(paneSelector).evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return box.left + parseFloat(getComputedStyle(el).paddingLeft);
+  });
+}
+
 async function openNote(page, path, text) {
   await openApp(page);
   await page.locator(`#tree [data-path="${path}"]`).click();
@@ -290,11 +300,18 @@ test('an uploaded PDF embeds as a full-width viewer frame', async ({ page }) => 
   const src = await frame.getAttribute('src');
   expect(src).toMatch(new RegExp(`^/n/${SLUG}/resources/[a-f0-9]{64}$`));
 
-  const [frameBox, noteBox] = await Promise.all([
+  const [frameBox, noteBox, noteContentLeft, notePadRight] = await Promise.all([
     frame.boundingBox(),
     page.locator('#note').boundingBox(),
+    contentLeft(page, '#note'),
+    page.locator('#note').evaluate((el) => parseFloat(getComputedStyle(el).paddingRight)),
   ]);
-  expect(frameBox.width).toBeGreaterThan(noteBox.width - 2);
+  // #124: the frame fills the note content column (and breaks out through
+  // the note's own right-hand margin, same as before #124) but must never
+  // start to the left of that column — i.e. never over the gutter.
+  expect(frameBox.x).toBeGreaterThanOrEqual(noteContentLeft - 0.5);
+  expect(frameBox.width).toBeGreaterThan(noteBox.width - (noteContentLeft - noteBox.x) - 2);
+  expect(frameBox.x + frameBox.width).toBeGreaterThanOrEqual(noteBox.x + noteBox.width - notePadRight - 2);
 
   // #121: a same-origin fallback link must sit beside the frame so a
   // blocked embed never dead-ends the user.
@@ -302,6 +319,26 @@ test('an uploaded PDF embeds as a full-width viewer frame', async ({ page }) => 
   await expect(fallback).toHaveText('Open in new tab');
   expect(await fallback.getAttribute('href')).toBe(src);
   expect(await fallback.getAttribute('target')).toBe('_blank');
+});
+
+// #124: #116's "full width" fix let the frame punch through the gutter
+// entirely (margin-left negated past it) — a split-view copy of the same
+// note gets its own gutter and must not cross it either.
+test('an uploaded PDF embed never crosses either pane\'s gutter in a split view', async ({ page }) => {
+  await openNote(page, 'pdf.md', 'Docs:');
+  await page.locator(`#tree [data-path="pdf.md"]`).click({ button: 'right' });
+  await page.locator('.ctx-menu .ctx-item', { hasText: 'Open in split pane' }).click();
+
+  const splitFrame = page.locator('#split-note iframe.embed-pdf');
+  await expect(splitFrame).toBeVisible();
+
+  for (const [paneSel, frame] of [
+    ['#note', page.locator('#note iframe.embed-pdf')],
+    ['#split-note', splitFrame],
+  ]) {
+    const [frameBox, left] = await Promise.all([frame.boundingBox(), contentLeft(page, paneSel)]);
+    expect(frameBox.x).toBeGreaterThanOrEqual(left - 0.5);
+  }
 });
 
 // A one-second MP3 clip, for the audio-player tests below.

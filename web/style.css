@@ -505,8 +505,11 @@ article {
 article#note, article#split-note {
   counter-reset: readln;
   /* rem, not em: the strip is sized from the article while the numbers are
-     sized from their own 0.75rem font, and the two must agree. */
-  --read-gutter: 3.6rem; /* column width */
+     sized from their own 1rem font, and the two must agree. #124: the
+     column is wide enough to hold a 1rem number (this font-size is fixed,
+     never relative to the font-size of the block it counts — see the
+     ::before rule below). */
+  --read-gutter: 4.2rem; /* column width */
   --read-content-gap: 14px; /* space between gutter line and note text */
 }
 /* The column hugs the text. On wide windows it fits inside the outer
@@ -548,7 +551,10 @@ article#split-note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::bef
   left: calc(6px - var(--read-gutter) - var(--read-content-gap));
   width: calc(var(--read-gutter) - 16px);
   text-align: center; line-height: 1.2;
-  font-size: 0.75rem; font-family: var(--mono); color: var(--muted);
+  /* #124: large and fixed for readability — rem, not em, so it never
+     tracks a heading's much larger font-size, and never shrinks as a
+     side effect of some unrelated future font-scaling setting. */
+  font-size: 1rem; font-family: var(--mono); color: var(--muted);
   user-select: none; pointer-events: none; top: 0.25rem; opacity: 0.8;
 }
 /* ::before is placed against the block's padding box, so a left border
@@ -625,9 +631,11 @@ pre.mermaid-error { border-color: var(--danger); }
 article video { display: block; max-width: 100%; margin: 1em 0; background: #000; border-radius: var(--radius); }
 article audio { display: block; max-width: 100%; margin: 1em 0; }
 /* #116: a PDF needs its own page width to be legible, not the prose
-   measure text wraps to — break the frame out to the full note
-   container by negating the article's horizontal inset, then (in
-   read mode only) the wider left gutter reserved for line numbers. */
+   measure text wraps to — break the frame out past the note content
+   column by negating the article's horizontal inset on both sides.
+   #124: that breakout must never reach past the gutter on the left, so
+   in #note/#split-note only the right-hand note-pad-x inset is negated;
+   the gutter's own padding-left is left alone. */
 article iframe.embed-pdf {
   display: block;
   width: calc(100% + 2 * var(--note-pad-x));
@@ -635,8 +643,8 @@ article iframe.embed-pdf {
   height: 600px; border: none; border-radius: var(--radius);
 }
 article#note iframe.embed-pdf, article#split-note iframe.embed-pdf {
-  width: calc(100% + var(--note-pad-x) + var(--read-gutter-x) + var(--read-content-gap));
-  margin-left: calc(-1 * (var(--read-gutter-x) + var(--read-content-gap)));
+  width: calc(100% + var(--note-pad-x));
+  margin-left: 0;
 }
 /* #121: fallback link for when the PDF frame itself can't render
    (a misconfigured proxy, a host that strips the same-origin framing
