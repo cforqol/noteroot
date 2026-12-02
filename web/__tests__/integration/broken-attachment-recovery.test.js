@@ -3,7 +3,10 @@
  * load, show an inline recovery card (not a dead image) offering a
  * link into the attachment manager, pre-filtered to the broken sha,
  * and a "Replace…" file picker that uploads a new file and repoints
- * this note's link at it.
+ * every note across the vault that links to it (#123: the single-note
+ * scoped rewrite this card originally did left other referencing notes
+ * stuck on the old sha, so it now shares replaceAttachmentEverywhere()
+ * with the attachment manager's own Replace… button).
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -29,15 +32,21 @@ updated: 2026-01-01T00:00:00Z
 ![broken](/n/nb/resources/${OLD_SHA})
 `;
 const NOTE_HTML = `<p><img src="/n/nb/resources/${OLD_SHA}" alt="broken"></p>`;
+// other.md references the same attachment as a plain link (not an
+// embed) and is never opened in this test — only the card's vault-wide
+// rewrite should reach it.
+const OTHER_SRC = `See [also broken](/n/nb/resources/${OLD_SHA}) here.\n`;
 
-let noteSrc = NOTE_SRC;
-let noteSha = 's1';
+let brokenSrc = NOTE_SRC;
+let brokenSha = 's1';
+let otherSrc = OTHER_SRC;
+let deletedOld = false;
 
 const respond = (status, body) => ({
   ok: status >= 200 && status < 300,
   status,
   statusText: String(status),
-  headers: { get: (n) => (n === 'ETag' ? `"${noteSha}"` : '') },
+  headers: { get: (n) => (n === 'ETag' ? `"${brokenSha}"` : '') },
   json: async () => body,
   text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
 });
@@ -46,34 +55,36 @@ async function fakeFetch(url, init = {}) {
   const u = new URL(url, 'http://x');
   const method = (init.method || 'GET').toUpperCase();
   const route = `${method} ${u.pathname}`;
-  switch (route) {
-    case 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }] });
-    case 'GET /n/nb/tree': return respond(200, { name: '', path: '', isDir: true, children: [
+  const path = u.searchParams.get('path');
+  switch (true) {
+    case route === 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }] });
+    case route === 'GET /n/nb/tree': return respond(200, { name: '', path: '', isDir: true, children: [
       { name: 'broken.md', path: 'broken.md', isDir: false, size: 1 },
       { name: 'external.md', path: 'external.md', isDir: false, size: 1 },
+      { name: 'other.md', path: 'other.md', isDir: false, size: 1 },
     ] });
-    case 'GET /n/nb/note':
-      if (u.searchParams.get('path') === 'external.md') {
-        return respond(200, {
-          path: 'external.md',
-          html: '<p><img src="https://example.com/pic.png" alt="ext"></p>',
-          sha: 'ext1',
-          title: 'external',
-        });
-      }
-      return respond(200, { path: 'broken.md', html: NOTE_HTML, sha: noteSha, title: 'broken' });
-    case 'GET /n/nb/raw': return respond(200, noteSrc);
-    case 'POST /n/nb/resources/presign': return respond(200, { direct: true });
-    case 'POST /n/nb/resources': {
+    case route === 'GET /n/nb/note' && path === 'external.md':
+      return respond(200, {
+        path: 'external.md',
+        html: '<p><img src="https://example.com/pic.png" alt="ext"></p>',
+        sha: 'ext1',
+        title: 'external',
+      });
+    case route === 'GET /n/nb/note':
+      return respond(200, { path: 'broken.md', html: NOTE_HTML, sha: brokenSha, title: 'broken' });
+    case route === 'GET /n/nb/raw' && path === 'other.md': return respond(200, otherSrc);
+    case route === 'GET /n/nb/raw': return respond(200, brokenSrc);
+    case route === 'POST /n/nb/resources/presign': return respond(200, { direct: true });
+    case route === 'POST /n/nb/resources':
       return respond(201, { sha: NEW_SHA, filename: 'replacement.png', mime: 'image/png', created: true });
-    }
-    case 'PUT /n/nb/note': {
-      noteSrc = init.body;
-      noteSha = 's2';
-      return respond(200, { sha: noteSha });
-    }
-    case 'GET /n/nb/resources/' + OLD_SHA + '/refs':
-      return respond(200, { refs: ['broken.md'] });
+    case route === 'PUT /n/nb/note' && path === 'other.md':
+      otherSrc = init.body; return respond(200, { sha: 'o2' });
+    case route === 'PUT /n/nb/note':
+      brokenSrc = init.body; brokenSha = 's2'; return respond(200, { sha: brokenSha });
+    case route === `GET /n/nb/resources/${OLD_SHA}/refs`:
+      return respond(200, { refs: ['broken.md', 'other.md'] });
+    case route === `DELETE /n/nb/resources/${OLD_SHA}`:
+      deletedOld = true; return respond(200, { deleted: OLD_SHA });
     default: return respond(200, {});
   }
 }
@@ -126,7 +137,7 @@ test('"Open attachment manager" opens the manager pre-filtered to the broken sha
   $('attachments-close').click();
 });
 
-test('"Replace…" uploads a new file and repoints this note\'s link at it', async () => {
+test('"Replace…" uploads a new file and repoints every note referencing the old attachment, then removes it', async () => {
   const card = $('note').querySelector('.broken-attachment');
   const replaceBtn = [...card.querySelectorAll('button')].find((b) => b.textContent === 'Replace…');
   const fileInput = card.querySelector('input[type="file"]');
@@ -138,9 +149,16 @@ test('"Replace…" uploads a new file and repoints this note\'s link at it', asy
   fileInput.dispatchEvent(new Event('change'));
 
   await until(() => !$('note').querySelector('.broken-attachment'), 'note re-rendered after replace');
-  expect(noteSrc).toContain(NEW_SHA);
-  expect(noteSrc).not.toContain(OLD_SHA);
-  await until(() => $('toast').textContent === 'Attachment replaced.', 'replaced toast');
+  expect(brokenSrc).toContain(NEW_SHA);
+  expect(brokenSrc).not.toContain(OLD_SHA);
+  // other.md was never opened, but it also referenced the old sha —
+  // the vault-wide rewrite must still have reached it (#123).
+  await until(() => otherSrc.includes(NEW_SHA), 'other.md rewritten');
+  expect(otherSrc).not.toContain(OLD_SHA);
+
+  await until(() => deletedOld, 'old attachment garbage-collected');
+  await until(() => $('toast').textContent === 'Replaced in 2 notes.', 'replaced toast');
+  expect($('toast').className).not.toBe('toast error');
 });
 
 test('an external image failing to load is left alone (not one of this notebook\'s own attachments)', async () => {

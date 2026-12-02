@@ -210,10 +210,11 @@ function attachImgLightbox(container) {
 // fails to load (blob deleted, corrupted, or a vault restored without
 // its store) gets an inline recovery card instead of a dead icon: a
 // link into the attachment manager (pre-filtered to the sha) and a
-// "Replace…" file picker that uploads a new file and repoints this
-// note's link at it — the only reasonable "replace" for content-
-// addressed storage, since the old sha can never again resolve to new
-// bytes at the same URL.
+// "Replace…" file picker that uploads a new file and repoints every
+// note across the vault that links to it — the same
+// replaceAttachmentEverywhere() the attachment manager's own Replace…
+// button uses (#123: a note-scoped rewrite here used to leave other
+// referencing notes stuck on the old, now-replaced sha).
 const RESOURCE_SHA_RE = /\/resources\/([a-f0-9]{64})/i;
 
 function attachBrokenImageRecovery(container, notePath) {
@@ -222,11 +223,11 @@ function attachBrokenImageRecovery(container, notePath) {
     const m = RESOURCE_SHA_RE.exec(img.src);
     if (!m) return; // not one of this notebook's own attachments
     const sha = m[1].toLowerCase();
-    img.addEventListener("error", () => showBrokenAttachment(img, sha, notePath), { once: true });
+    img.addEventListener("error", () => showBrokenAttachment(img, sha), { once: true });
   });
 }
 
-function showBrokenAttachment(img, sha, notePath) {
+function showBrokenAttachment(img, sha) {
   if (!img.isConnected) return; // the note was already re-rendered/closed
   // Offline, this image simply was never cached (#118) — it isn't
   // actually broken, so skip the "Replace…" card: that would suggest
@@ -270,8 +271,13 @@ function showBrokenAttachment(img, sha, notePath) {
     replaceBtn.disabled = true;
     replaceBtn.textContent = "Replacing…";
     try {
-      await replaceAttachmentInNote(notePath, sha, file);
-      toast("Attachment replaced.");
+      const { total, failed, unchanged } = await replaceAttachmentEverywhere(sha, file);
+      const { message, isError } = describeReplaceResult(total, failed, unchanged);
+      toast(message, isError);
+      if (isError) {
+        replaceBtn.disabled = false;
+        replaceBtn.textContent = "Replace…";
+      }
     } catch (e) {
       toast(`Replace failed: ${e.message}`, true);
       replaceBtn.disabled = false;
@@ -285,43 +291,62 @@ function showBrokenAttachment(img, sha, notePath) {
 }
 
 /**
- * Upload `file` as a new resource and repoint every occurrence of
- * `oldSha` in `notePath`'s source at the new one, saving the note.
- * Resources are content-addressed, so there is no in-place replace at
- * the old URL — this is scoped to the note that showed the broken
- * image, not every note that might reference the same sha.
+ * Toast text + error flag for a replaceAttachmentEverywhere() result,
+ * shared by the attachment manager's row Replace… button and the
+ * broken-attachment recovery card so both report outcomes identically.
  */
-async function replaceAttachmentInNote(notePath, oldSha, file) {
-  const res = await uploadResource(file);
-  const newSha = res?.sha;
-  if (!newSha) throw new Error("upload did not return a sha");
-  if (newSha === oldSha) throw new Error("the replacement file is identical to the original");
-  const src = await notesApi.getSource(slug, notePath);
-  const rewritten = src.text.split(oldSha).join(newSha);
-  if (rewritten === src.text) {
-    throw new Error("that attachment is no longer linked from this note");
+function describeReplaceResult(total, failed, unchanged) {
+  if (unchanged) {
+    return {
+      message: "Nothing to replace — the uploaded file is identical to the current attachment.",
+      isError: false,
+    };
   }
-  await notesApi.saveNote(slug, notePath, rewritten, { baseSha: src.sha });
-  if (current === notePath) await openNote(notePath, null);
-  if (splitPath === notePath) await openInSplit(notePath);
+  if (failed.length) {
+    return {
+      message: `Replaced in ${total - failed.length} of ${total} note${total === 1 ? "" : "s"}; `
+        + `${failed.length} could not be saved (edited elsewhere?) and were left pointing at the old attachment.`,
+      isError: true,
+    };
+  }
+  return {
+    message: total
+      ? `Replaced in ${total} note${total === 1 ? "" : "s"}.`
+      : "Uploaded the replacement (the old attachment wasn't linked from any note).",
+    isError: false,
+  };
 }
 
 /**
  * Upload `file` as a new resource, repoint every note across the vault
  * that links to `oldSha` at the new one, and delete `oldSha` once
- * nothing references it anymore (#120's attachment-manager "Replace…").
- * A note that was edited elsewhere since (its save conflicts, 412) is
- * skipped rather than clobbered; the old attachment is only deleted
- * when every referencing note was rewritten, so a partial run always
- * leaves it in place and link-reachable rather than orphaned.
- * Returns {newSha, total, failed}, `failed` listing the paths whose
- * save was skipped.
+ * nothing references it anymore (#120's attachment-manager "Replace…",
+ * also used by the broken-attachment recovery card, #123). A note that
+ * was edited elsewhere since (its save conflicts, 412) is skipped
+ * rather than clobbered; the old attachment is only deleted when every
+ * referencing note was rewritten, so a partial run always leaves it in
+ * place and link-reachable rather than orphaned.
+ *
+ * When the upload happens to hash to `oldSha` itself (the replacement
+ * is byte-identical — e.g. re-uploading the original file to repair a
+ * missing/corrupted blob), there is nothing to rewrite: every note
+ * already points at this sha. That is success, not failure (#122) — it
+ * still uploads so a genuinely missing blob gets restored, and still
+ * retries whatever's on screen so a stuck broken-attachment card gets
+ * a chance to load, but reports `unchanged: true` instead of throwing.
+ *
+ * Returns {newSha, total, failed, unchanged}, `failed` listing the
+ * paths whose save was skipped.
  */
 async function replaceAttachmentEverywhere(oldSha, file) {
   const res = await uploadResource(file);
   const newSha = res?.sha;
   if (!newSha) throw new Error("upload did not return a sha");
-  if (newSha === oldSha) throw new Error("the replacement file is identical to the original");
+  if (newSha === oldSha) {
+    if (current) await openNote(current, null);
+    if (splitPath) await openInSplit(splitPath);
+    return { newSha, total: 0, failed: [], unchanged: true };
+  }
   const newMime = res.mime || file.type || "";
   const { refs: paths = [] } = await notesApi.listResourceRefs(slug, oldSha);
   const failed = [];
@@ -340,7 +365,7 @@ async function replaceAttachmentEverywhere(oldSha, file) {
   if (failed.length === 0) {
     try { await notesApi.deleteResource(slug, oldSha); } catch { /* best-effort cleanup */ }
   }
-  return { newSha, total: paths.length, failed };
+  return { newSha, total: paths.length, failed, unchanged: false };
 }
 
 // Wrap each bare <table> in a .table-scroll div so wide tables scroll
@@ -6696,12 +6721,35 @@ async function loadAttachmentsManager() {
   try {
     const data = await notesApi.listResources(slug, "committed");
     const items = Array.isArray(data) ? data : (data?.resources || []);
-    _attachmentsCache = items;
-    renderAttachmentsManager(items);
+    _attachmentsCache = dedupeBySha(items);
+    renderAttachmentsManager(_attachmentsCache);
   } catch (e) {
     grid.innerHTML = `<p class="muted small">Error loading attachments: ${esc(e.message)}</p>`;
     if (sum) sum.textContent = "Error";
   }
+}
+
+/**
+ * Keep one row per sha: the attachment manager shows distinct
+ * attachments, but the upload journal it's listed from records one
+ * row per upload event, including dedup hits (any re-upload of the
+ * same bytes — a deliberate "repair" re-upload, a retried paste, …
+ * mints another committed row for the same sha). journal.List orders
+ * newest-first, so the first occurrence of a sha is the one to keep
+ * (#122: without this, such a re-upload shows as a duplicate entry).
+ */
+function dedupeBySha(items) {
+  const seen = new Set();
+  const out = [];
+  for (const res of items) {
+    const sha = (res.SHA || res.sha || "").toLowerCase();
+    if (sha) {
+      if (seen.has(sha)) continue;
+      seen.add(sha);
+    }
+    out.push(res);
+  }
+  return out;
 }
 
 /** {icon, cls, title} for a sha's cached verify result (or "unknown"
@@ -6869,15 +6917,9 @@ function renderAttachmentsManager(items) {
       replaceBtn.disabled = true;
       replaceBtn.textContent = "Replacing…";
       try {
-        const { total, failed } = await replaceAttachmentEverywhere(sha, file);
-        if (failed.length) {
-          toast(`Replaced in ${total - failed.length} of ${total} note${total === 1 ? "" : "s"}; `
-            + `${failed.length} could not be saved (edited elsewhere?) and were left pointing at the old attachment.`, true);
-        } else {
-          toast(total
-            ? `Replaced in ${total} note${total === 1 ? "" : "s"}.`
-            : "Uploaded the replacement (the old attachment wasn't linked from any note).");
-        }
+        const { total, failed, unchanged } = await replaceAttachmentEverywhere(sha, file);
+        const { message, isError } = describeReplaceResult(total, failed, unchanged);
+        toast(message, isError);
       } catch (e) {
         toast(`Replace failed: ${e.message}`, true);
       } finally {

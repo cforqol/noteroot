@@ -31,11 +31,20 @@ const dSrc = `![p2](/n/nb/resources/${OLD_SHA2})`;
 
 const OLD_SHA3 = 'e'.repeat(64);
 
+// The real sha256 of the literal bytes 'identical replacement bytes'
+// (computed with Node's crypto, not a filler repeat()) — the
+// "replace with identical content" test below uploads a File with
+// these exact bytes, so the client's own sha256Hex(file) must land on
+// this value for the identical-content path to engage.
+const SAME_SHA = '8f2e96efd5df56572eaa7ccf57700ac3ff5864df96715f6a4a2e249360e2a9e1';
+
 let resources = [
   { sha: OLD_SHA, filename: 'photo.png', mime: 'image/png', size: 10 },
   { sha: OLD_SHA2, filename: 'pic2.png', mime: 'image/png', size: 20 },
   { sha: OLD_SHA3, filename: 'pic3.png', mime: 'image/png', size: 30 },
+  { sha: SAME_SHA, filename: 'unchanged.png', mime: 'image/png', size: 7 },
 ];
+let unchangedUploadCount = 0;
 
 const shaOf = { 'a.md': () => aSrc, 'b.md': () => bSrc, 'c.md': () => cSrc, 'd.md': () => dSrc };
 
@@ -71,6 +80,15 @@ async function fakeFetch(url, init = {}) {
       const filename = u.searchParams.get('filename');
       if (filename === 'bad.exe') return respond(415, { error: 'unsupported media type' });
       if (filename === 'clip.mp3') return respond(201, { sha: NEW_SHA, filename, mime: 'audio/mpeg', created: true });
+      if (filename === 'unchanged.png') {
+        unchangedUploadCount += 1;
+        // The real server's upload journal records every upload as its
+        // own entry, even a dedup hit (created:false) — mirror that
+        // here so the test actually exercises the attachment manager's
+        // dedupe-by-sha display fix rather than trivially passing.
+        resources.push({ sha: SAME_SHA, filename: 'unchanged.png', mime: 'image/png', size: 7 });
+        return respond(201, { sha: SAME_SHA, filename, mime: 'image/png', created: false });
+      }
       return respond(201, { sha: NEW_SHA2, filename, mime: 'image/png', created: true });
     }
     case route === 'PUT /n/nb/note' && path === 'a.md': aSrc = init.body; return respond(200, { sha: 's-a2' });
@@ -130,10 +148,11 @@ async function openManager(expectedRows) {
 }
 
 test('each row has a Replace… button', async () => {
-  await openManager(3);
+  await openManager(4);
   expect(replaceButtonFor(OLD_SHA).textContent).toBe('Replace…');
   expect(replaceButtonFor(OLD_SHA2).textContent).toBe('Replace…');
   expect(replaceButtonFor(OLD_SHA3).textContent).toBe('Replace…');
+  expect(replaceButtonFor(SAME_SHA).textContent).toBe('Replace…');
 });
 
 test('replacing with a different-type file rewrites every referencing note and drops the image marker', async () => {
@@ -203,4 +222,29 @@ test('a failed upload reports the error and leaves the old attachment untouched'
   expect($('toast').className).toBe('toast error');
   await until(() => rowFor(OLD_SHA3), 'manager refreshed');
   expect(resources.some((r) => r.sha === OLD_SHA3)).toBe(true);
+});
+
+test('replacing an attachment with a file identical to it reports success, not failure, and does not add a duplicate row (#122)', async () => {
+  const replaceBtn = replaceButtonFor(SAME_SHA);
+  const fileInput = rowFor(SAME_SHA).querySelector('input[type="file"]');
+
+  // Same bytes as SAME_SHA's real sha256 — a legitimate "repair a
+  // missing/corrupted attachment" or "same name" re-upload, not a
+  // different version of the file.
+  const file = new File(['identical replacement bytes'], 'unchanged.png', { type: 'image/png' });
+  Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+  replaceBtn.click();
+  fileInput.dispatchEvent(new Event('change'));
+
+  // The upload still happens (it may be the fix for a genuinely missing
+  // blob) — the server journal gets a second entry for the same sha,
+  // same as production — but the toast must report success, and the
+  // manager must still show exactly one row for this sha.
+  await until(() => unchangedUploadCount === 1, 'upload sent');
+  await until(() => $('toast').textContent !== '' && $('toast').textContent !== 'Replace failed: unsupported media type', 'toast shown');
+  expect($('toast').className).not.toBe('toast error');
+  expect($('toast').textContent).not.toMatch(/failed/i);
+
+  await until(() => rowFor(SAME_SHA), 'manager refreshed');
+  expect(qa(`.attach-row[data-sha="${SAME_SHA}"]`).length).toBe(1);
 });

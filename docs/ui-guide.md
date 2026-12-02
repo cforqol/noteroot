@@ -195,23 +195,34 @@ status icon, a thumbnail, name/mime/size/sha8, and its action buttons
   so one heavily-referenced attachment doesn't push the rest of the list
   off-screen. Clicking **References** again (now **Hide references**)
   collapses it.
-- **Replace…** (vault-wide, not scoped to one note) opens a file picker for
-  any file type — the new file need not match the old one's type. It
-  uploads the chosen file, looks up every note that links to the row's sha
-  (the same lookup **References** shows), rewrites and saves each one to
-  point at the new sha instead, and reloads the note if it's open in the
-  main view or the split pane. The markdown embed syntax is rewritten to
-  match the new file, so an image replaced by a non-image loses its `![…]`
-  image marker (and vice versa) rather than becoming a broken embed; video
-  and audio playback itself always follows the server's sniffed MIME at
-  render time, independent of that marker. A note that was edited elsewhere
-  since (its save conflicts, HTTP 412) is skipped rather than clobbered. The
-  old attachment is only deleted once every referencing note was
-  successfully rewritten — if any were skipped, the summary toast reports
-  how many, and the old file is left in place, still linked from those
-  notes. This is separate from the single-note **Replace…** below: that one
-  only appears on a broken image in a rendered note, only touches the one
-  note showing it, and assumes the replacement is the same type (an image).
+- **Replace…** opens a file picker for any file type — the new file need
+  not match the old one's type. It uploads the chosen file, looks up every
+  note across the vault that links to the row's sha (the same lookup
+  **References** shows), rewrites and saves each one to point at the new
+  sha instead, and reloads the note if it's open in the main view or the
+  split pane. The markdown embed syntax is rewritten to match the new file,
+  so an image replaced by a non-image loses its `![…]` image marker (and
+  vice versa) rather than becoming a broken embed; video and audio playback
+  itself always follows the server's sniffed MIME at render time,
+  independent of that marker. A note that was edited elsewhere since (its
+  save conflicts, HTTP 412) is skipped rather than clobbered. The old
+  attachment is only deleted once every referencing note was successfully
+  rewritten — if any were skipped, the summary toast reports how many, and
+  the old file is left in place, still linked from those notes. If the
+  uploaded file hashes to the *same* sha as the attachment being replaced
+  (e.g. re-uploading the original to repair a missing/corrupted blob), there
+  is nothing to rewrite — the upload still happens, so a genuinely missing
+  blob is restored, but the toast reports it as a no-op rather than a
+  failure. This is the same vault-wide rewrite the broken-attachment
+  recovery card below uses, so replacing from either entry point keeps every
+  referencing note consistent.
+
+Because the row list above is read from the upload journal, which records
+one row per upload event (including a dedup hit — a re-upload of bytes
+already stored, including one triggered by repairing a missing blob via
+**Replace…**), a repeated upload of the same file could otherwise appear as
+two rows for one attachment; the manager keeps only the newest row per sha
+before rendering.
 
 **Broken attachment recovery**: in a rendered note (the main reader or the
 split pane), an `<img>` pointing at this notebook's own `/resources/{sha}`
@@ -220,11 +231,12 @@ image icon, instead of silently failing, with two actions:
 
 - **Open attachment manager** — opens the manager pre-filtered to that sha.
 - **Replace…** — a file picker that uploads the chosen file as a new
-  resource, then rewrites every occurrence of the old sha in *this note's*
-  source to the new one and saves it. Resources are content-addressed, so
-  there is no in-place replace at a fixed URL; the rewrite is scoped to the
-  note that showed the broken image, not every note that links to the same
-  sha.
+  resource and repoints every note across the vault that links to the old
+  sha at it, using the same vault-wide rewrite as the manager's own
+  **Replace…** above (including the same identical-content no-op handling
+  and conflict-skip behavior) — not just the one note showing the broken
+  image. Resources are content-addressed, so there is no in-place replace
+  at a fixed URL.
 
 An image whose `src` is not one of this notebook's own resources (an
 external URL, say) is left alone — no recovery card.
