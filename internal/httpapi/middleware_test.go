@@ -257,7 +257,28 @@ func TestSecurityHeadersFor_extendsConnectSrcOnly(t *testing.T) {
 	if strings.Count(csp, "https://s3.example.com") != 1 {
 		t.Errorf("CSP = %q, extra origin must appear in connect-src only", csp)
 	}
-	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
-		t.Errorf("missing nosniff / frame-deny headers: %v", rec.Header())
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Errorf("missing nosniff / frame-sameorigin headers: %v", rec.Header())
+	}
+}
+
+// #121: framing must stay same-origin-only (clickjacking protection), but
+// same-origin framing must be allowed — the note view embeds a PDF
+// attachment in its own <iframe>, which "frame-ancestors 'none'" /
+// "X-Frame-Options: DENY" blocked even though it never left this origin.
+func TestSecurityHeaders_allowsSameOriginFramingOnly(t *testing.T) {
+	h := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if got := rec.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Errorf("X-Frame-Options = %q, want SAMEORIGIN", got)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "frame-ancestors 'self';") {
+		t.Errorf("CSP = %q, want frame-ancestors 'self'", csp)
+	}
+	if strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Errorf("CSP = %q, must not forbid same-origin framing", csp)
 	}
 }

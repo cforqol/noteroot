@@ -73,8 +73,9 @@ func embedMedia(html []byte, slug string, mimeBySHA map[string]string) []byte {
 				url, url, label))
 		case mime == "application/pdf":
 			return []byte(fmt.Sprintf(
-				`<iframe class="embed-pdf" src="%s" title="%s"><a href="%s">%s</a></iframe>`,
-				url, label, url, label))
+				`<iframe class="embed-pdf" src="%s" title="%s"><a href="%s">%s</a></iframe>`+
+					`<div class="embed-pdf-fallback">Can't see the PDF? <a href="%s" target="_blank" rel="noopener">Open in new tab</a></div>`,
+				url, label, url, label, url))
 		case strings.HasPrefix(mime, "application/epub"):
 			return []byte(fmt.Sprintf(
 				`<div class="embed-epub"><span class="embed-epub-icon">📗</span><a class="embed-epub-link" href="%s">%s</a></div>`,

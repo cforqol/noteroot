@@ -54,6 +54,31 @@ func TestEmbedMedia_replacesVideoAndAudioAnchors(t *testing.T) {
 	}
 }
 
+// #121: a PDF embed carries an "Open in new tab" fallback link outside the
+// iframe. If framing is ever blocked again (misconfigured proxy, a host
+// that strips the same-origin exemption), the note still offers a working
+// way to reach the document instead of dead-ending on a blocked frame.
+func TestEmbedMedia_pdfGetsOpenInNewTabFallback(t *testing.T) {
+	pdfSHA := strings.Repeat("a", 64)
+	in := []byte(fmt.Sprintf(`<p><a href="/n/work/resources/%s" rel="nofollow">manual.pdf</a></p>`, pdfSHA))
+	mimes := map[string]string{pdfSHA: "application/pdf"}
+
+	out := string(embedMedia(in, "work", mimes))
+
+	url := fmt.Sprintf("/n/work/resources/%s", pdfSHA)
+	wantIframe := fmt.Sprintf(`<iframe class="embed-pdf" src="%s" title="manual.pdf"><a href="%s">manual.pdf</a></iframe>`, url, url)
+	if !strings.Contains(out, wantIframe) {
+		t.Errorf("iframe missing; out = %s", out)
+	}
+	wantFallback := fmt.Sprintf(`<div class="embed-pdf-fallback">Can't see the PDF? <a href="%s" target="_blank" rel="noopener">Open in new tab</a></div>`, url)
+	if !strings.Contains(out, wantFallback) {
+		t.Errorf("fallback link missing; out = %s", out)
+	}
+	if strings.Index(out, wantIframe)+len(wantIframe) != strings.Index(out, wantFallback) {
+		t.Errorf("fallback link must sit right after the iframe; out = %s", out)
+	}
+}
+
 func TestEmbedMedia_leavesUnrelatedLinksAlone(t *testing.T) {
 	vidSHA := strings.Repeat("a", 64)
 	other := fmt.Sprintf(`<a href="/n/other/resources/%s">clip.mp4</a>`, vidSHA)

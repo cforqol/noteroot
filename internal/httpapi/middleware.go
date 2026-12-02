@@ -51,13 +51,13 @@ func securityHeadersMW(connectSrc string, next http.Handler) http.Handler {
 		"worker-src 'self' blob:; " +
 		"object-src 'self' blob:; " +
 		"frame-src 'self' blob:; " +
-		"frame-ancestors 'none'; " +
+		"frame-ancestors 'self'; " +
 		"base-uri 'self'; " +
 		"form-action 'self'"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		next.ServeHTTP(w, r)
 	})

@@ -295,6 +295,13 @@ test('an uploaded PDF embeds as a full-width viewer frame', async ({ page }) => 
     page.locator('#note').boundingBox(),
   ]);
   expect(frameBox.width).toBeGreaterThan(noteBox.width - 2);
+
+  // #121: a same-origin fallback link must sit beside the frame so a
+  // blocked embed never dead-ends the user.
+  const fallback = page.locator('#note .embed-pdf-fallback a');
+  await expect(fallback).toHaveText('Open in new tab');
+  expect(await fallback.getAttribute('href')).toBe(src);
+  expect(await fallback.getAttribute('target')).toBe('_blank');
 });
 
 // A one-second MP3 clip, for the audio-player tests below.

@@ -73,12 +73,17 @@ consequences for design decisions elsewhere.
   folder colors are validated as `#rrggbb` before they reach a style.
 - Every response carries a Content-Security-Policy (`default-src 'none'`,
   `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`,
-  `style-src 'self'`, `frame-ancestors 'none'`; full header in
+  `style-src 'self'`, `frame-ancestors 'self'`; full header in
   [architecture.md](architecture.md) §13–15). `'wasm-unsafe-eval'` is a
   deliberate, narrow allowance: the browser cannot compile vim.wasm without
   it, and it permits WebAssembly compilation only — JavaScript `eval` and
   inline scripts stay blocked, so the sanitizer is still backed by a policy
-  that refuses injected script.
+  that refuses injected script. `frame-ancestors 'self'`/
+  `X-Frame-Options: SAMEORIGIN` (not `'none'`/`DENY`) are a deliberate,
+  narrow allowance too: a note's PDF embed is a same-origin `<iframe>` and
+  Firefox's built-in PDF viewer refuses to render inside a frame that
+  disallows all framing, even same-origin (#121); a third-party page can
+  still not embed noteroot.
 - Offline reading (#118) leaves plaintext copies of every note, tree and
   resized image opened in a browser in that browser's Cache Storage. They
   are served by the service worker without contacting the server, so

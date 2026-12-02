@@ -381,12 +381,20 @@ response (`SecurityHeaders`, `internal/httpapi/middleware.go`):
 https://cdn.jsdelivr.net`; `style-src 'self'`; `img-src 'self' data: https:
 blob:`; `media-src 'self' blob:`; `connect-src 'self'` plus the configured
 S3/Slink origins; `font-src 'self'`; `worker-src`, `object-src` and
-`frame-src` `'self' blob:`; `frame-ancestors 'none'`; `base-uri 'self'`;
+`frame-src` `'self' blob:`; `frame-ancestors 'self'`; `base-uri 'self'`;
 `form-action 'self'` — alongside `X-Content-Type-Options: nosniff`,
-`X-Frame-Options: DENY` and `Referrer-Policy:
+`X-Frame-Options: SAMEORIGIN` and `Referrer-Policy:
 strict-origin-when-cross-origin`. `'wasm-unsafe-eval'` exists only so the
 browser may compile vim.wasm (without it the Vim editor never starts); it
-does not permit JavaScript `eval`, and inline scripts stay blocked. Structured
+does not permit JavaScript `eval`, and inline scripts stay blocked.
+`frame-ancestors`/`X-Frame-Options` allow same-origin framing only — a
+note's own PDF embed (`<iframe class="embed-pdf">`, rewritten from a PDF
+resource link by `embedMedia` in `internal/httpapi/media.go`) relies on
+this to render in Firefox's built-in PDF viewer; a third-party site
+embedding noteroot in an iframe is still blocked (#121). The iframe is
+followed by an "Open in new tab" fallback link
+(`div.embed-pdf-fallback`) so the document is still reachable if framing
+is ever blocked again. Structured
 logs and forward-only migrations ship. Stage 9 shipped: plugin substrate,
 scoped API tokens, integrations. Diagnostics and health visibility shipped
 (#49): `POST /n/{slug}/diagnostics` returns a zip (version/runtime info,

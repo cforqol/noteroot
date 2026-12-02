@@ -638,6 +638,10 @@ article#note iframe.embed-pdf, article#split-note iframe.embed-pdf {
   width: calc(100% + var(--note-pad-x) + var(--read-gutter-x) + var(--read-content-gap));
   margin-left: calc(-1 * (var(--read-gutter-x) + var(--read-content-gap)));
 }
+/* #121: fallback link for when the PDF frame itself can't render
+   (a misconfigured proxy, a host that strips the same-origin framing
+   exemption) — stays out of the way unless actually needed. */
+article .embed-pdf-fallback { margin: 0 0 1em; font-size: 0.9em; color: var(--muted); }
 article .embed-epub { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin: 1em 0; }
 article .embed-epub-icon { font-size: 1.4em; flex-shrink: 0; }
 article .embed-epub-link { font-weight: 500; word-break: break-all; }
