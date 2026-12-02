@@ -41,7 +41,7 @@ import {
 } from '/lib/attach.js';
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -5921,6 +5921,17 @@ function syncSettingsForm() {
   syncTemplatesSettings();
   renderKeybindings();
   renderPluginsSection();
+  updateOfflineCacheSize();
+}
+
+/** Settings > Offline > the total size of the offline cache (#126). */
+async function updateOfflineCacheSize() {
+  const el = $("offline-cache-size");
+  if (!el) return;
+  el.textContent = "Calculating…";
+  const size = await offlineCacheSize();
+  if ($("offline-cache-size") !== el) return; // settings DOM was replaced meanwhile
+  el.textContent = humanBytes(size);
 }
 
 function updateVimStatus() {
@@ -7282,5 +7293,6 @@ $("clear-offline-cache")?.addEventListener("click", async () => {
   toast(had ? "Offline cache cleared." : "Offline cache was already empty.");
   noteCacheTimestamps = new Map();
   drawTree();
+  updateOfflineCacheSize();
 });
 

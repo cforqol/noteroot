@@ -3,7 +3,7 @@ import {
   isOnline, setOnline, onOfflineChange, syncOnlineFromResponse,
   OfflineError, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_HEADER, OFFLINE_CACHE_HEADER_VALUE,
   OFFLINE_CACHE_NAME, purgeOfflineNotebook, whenOnline,
-  noteCacheStatus, cachedNoteTimestamps,
+  noteCacheStatus, cachedNoteTimestamps, offlineCacheSize,
 } from '../../lib/offline.js';
 
 beforeEach(() => setOnline(true));
@@ -225,6 +225,68 @@ describe('cachedNoteTimestamps (#119)', () => {
     const broken = { open: async () => { throw new Error('quota'); } };
     const map = await cachedNoteTimestamps('work', broken);
     expect(map.size).toBe(0);
+  });
+});
+
+describe('offlineCacheSize (#126)', () => {
+  // entries: [{url, contentLength?, blobSize?}]. A missing contentLength
+  // forces the blob()-fallback path; omit both to simulate a key whose
+  // match() comes back empty (evicted between keys() and match()).
+  function fakeCaches(entries) {
+    const store = entries.map(({ url, contentLength, blobSize }) => ({
+      req: { url },
+      res: contentLength === undefined && blobSize === undefined ? null : {
+        headers: { get: (n) => (n === 'Content-Length' && contentLength !== undefined ? String(contentLength) : '') },
+        clone: () => ({ blob: async () => ({ size: blobSize }) }),
+      },
+    }));
+    const cache = {
+      keys: async () => store.map((e) => e.req),
+      match: async (req) => store.find((e) => e.req === req)?.res ?? undefined,
+    };
+    return { open: jest.fn(async () => cache) };
+  }
+
+  test('sums Content-Length across every cached entry', async () => {
+    const c = fakeCaches([
+      { url: 'http://localhost/n/work/note?path=a.md', contentLength: 100 },
+      { url: 'http://localhost/n/work/note?path=b.md', contentLength: 250 },
+    ]);
+    expect(await offlineCacheSize(c)).toBe(350);
+    expect(c.open).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
+  });
+
+  test('falls back to the blob size when Content-Length is missing', async () => {
+    const c = fakeCaches([
+      { url: 'http://localhost/n/work/note?path=a.md', blobSize: 64 },
+    ]);
+    expect(await offlineCacheSize(c)).toBe(64);
+  });
+
+  test('falls back to the blob size when Content-Length is present but not a number', async () => {
+    const c = fakeCaches([{ url: 'http://localhost/n/work/note?path=a.md', contentLength: 'bogus', blobSize: 9 }]);
+    expect(await offlineCacheSize(c)).toBe(9);
+  });
+
+  test('skips a key whose match() comes back empty', async () => {
+    const c = fakeCaches([
+      { url: 'http://localhost/n/work/note?path=a.md', contentLength: 10 },
+      { url: 'http://localhost/n/work/gone' }, // no res at all
+    ]);
+    expect(await offlineCacheSize(c)).toBe(10);
+  });
+
+  test('an empty cache is 0', async () => {
+    expect(await offlineCacheSize(fakeCaches([]))).toBe(0);
+  });
+
+  test('is 0 where Cache Storage does not exist', async () => {
+    expect(await offlineCacheSize()).toBe(0);
+  });
+
+  test('never throws: a failing cache counts as 0', async () => {
+    const broken = { open: async () => { throw new Error('quota'); } };
+    expect(await offlineCacheSize(broken)).toBe(0);
   });
 });
 

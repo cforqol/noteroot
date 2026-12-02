@@ -105,6 +105,13 @@ self.addEventListener("activate", (event) => {
  * request cached last time — tagged so the page can tell a true
  * network answer from a cached one even though both resolve the same
  * fetch() the same way.
+ *
+ * The cache write is awaited before this returns (#125): the page's
+ * own fetch() only resolves once this does, so anything the page does
+ * right after that resolution (notably app.js's per-note cache-status
+ * dot, #119) is guaranteed to see the write already landed — no
+ * fire-and-forget write racing against the page's very next read of
+ * Cache Storage.
  */
 async function networkFirstOffline(request) {
   try {
@@ -115,7 +122,7 @@ async function networkFirstOffline(request) {
       await cache.delete(request);
     } else if (response.ok) {
       const cache = await caches.open(OFFLINE_CACHE);
-      cache.put(request, response.clone());
+      await cache.put(request, response.clone());
     }
     return response;
   } catch {

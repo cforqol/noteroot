@@ -382,7 +382,15 @@ a write can land (ADR 0001).
   offline* placeholder instead of the broken-attachment recovery card (above),
   and opening an image full-size falls back to its saved thumbnail.
 - **⟳ Reload**, in the bar above an open note, fetches the note from the
-  server again and refreshes its saved copy.
+  server again and refreshes its saved copy. The service worker's write to
+  that copy is guaranteed to have already landed by the time the reload's
+  own fetch resolves on screen (#125), so the sidebar's cache-status dot
+  above never has to race it.
+- **Settings → *Offline*** shows the total size of everything saved —
+  **Cached size**, next to **Clear cache** — and updates it right after
+  Clear cache runs. Best-effort like the rest of this page: a cache entry
+  missing size information is sized by reading its body, and any Cache
+  Storage error reads as `0 B` rather than showing an error.
 - **Settings → *Offline* → Clear cache** deletes every saved note and image
   copy from this browser. The app itself stays available offline.
 

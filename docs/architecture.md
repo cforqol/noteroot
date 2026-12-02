@@ -228,7 +228,7 @@ is held to 100 % Jest coverage:
 | `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder; `renderTree` takes an opt-in `ctx.cacheTimestamps` map (#119) that, when given, adds a fresh/stale/uncached offline-cache dot to each note row — omitted entirely otherwise, so existing callers are unaffected |
 | `lib/prefs.js` | browser-local theme, tree placement, collapsed state |
 | `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118) |
-| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots |
+| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
@@ -258,7 +258,13 @@ successful `GET` of `/n/{slug}/{note,raw,tree,tags,folder-prefs}`,
 (query string included in the key) and served back only when the network
 fails, tagged `X-Noteroot-Served-From: offline-cache`. Every other `/n/` or
 `/api/` GET — originals, exports, backups, search — is network-only, and
-mutations are never intercepted.
+mutations are never intercepted. The cache write (`cache.put`) is `await`ed
+before `networkFirstOffline` returns the response (#125; previously
+fire-and-forget), so the write has deterministically already landed by the
+time the page's own `fetch()` resolves — the page never has to race the
+worker to read back what it just caused to be cached, which is what lets
+the #119 per-note cache-status dot and the #126 cached-size readout trust a
+read right after a note opens or reloads.
 
 Connectivity lives in `lib/offline.js`. The signal is `navigator.onLine`
 plus the window `online`/`offline` events (wired in `app.js`) — not a
@@ -299,6 +305,15 @@ mtime resolution is coarser than the cache's millisecond timestamp.
 `app.js` refreshes the map after the tree loads, after a notebook switch,
 after opening a note (which just cached it), and after *Clear cache*, and
 passes it to `tree-view.js`'s `renderTree` as `ctx.cacheTimestamps`.
+
+**Cached size (#126)** — Settings → Offline also reports the total size of
+`noteroot-offline-v1` next to *Clear cache*, via `lib/offline.js`'s
+`offlineCacheSize` (see the module table above). `app.js`'s
+`syncSettingsForm` — run every time the Settings modal opens — calls
+`updateOfflineCacheSize()`, which renders the total through the same
+`humanBytes` formatter the status bar uses; *Clear cache*'s handler calls
+it again afterward so the readout drops to `0 B` without reopening the
+modal.
 
 ## 9. Extensibility
 

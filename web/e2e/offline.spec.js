@@ -183,7 +183,7 @@ test('going offline disables mutating controls; coming back online restores them
   await expect(page.locator('#new-note')).toBeEnabled();
 });
 
-test('Settings > Offline > Clear cache empties the offline copy', async ({ page }) => {
+test('Settings > Offline > Clear cache empties the offline copy, and the cached-size readout tracks it (#126)', async ({ page }) => {
   await openApp(page);
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
@@ -194,8 +194,14 @@ test('Settings > Offline > Clear cache empties the offline copy', async ({ page 
 
   await page.click('#settingsbtn');
   await page.click('#settings-modal .settings-nav button[data-target="set-offline"]');
+  // Non-zero and not stuck on the "Calculating…" placeholder.
+  await expect(page.locator('#offline-cache-size')).not.toHaveText('Calculating…');
+  await expect(page.locator('#offline-cache-size')).not.toHaveText('0 B');
+  await expect(page.locator('#offline-cache-size')).not.toHaveText('—');
+
   await page.click('#clear-offline-cache');
   await expect(page.locator('#toast')).toContainText('cleared');
+  await expect(page.locator('#offline-cache-size')).toHaveText('0 B');
   await page.click('#settings-close');
 
   const keysAfter = await page.evaluate(async () => (await caches.open('noteroot-offline-v1')).keys());
@@ -371,8 +377,35 @@ test('a note\'s tree row shows an "uncached" dot before it is opened, and a "fre
 
   await page.locator('#tree [data-path="cache-dot.md"]').click();
   await expect(page.locator('#note')).toContainText('For the #119 indicator test.');
-  await expect.poll(
-    () => page.locator('#tree [data-path="cache-dot.md"] .cache-dot').getAttribute('class'),
-    { timeout: 3000 },
-  ).toMatch(/cache-fresh/);
+  await expect(page.locator('#tree [data-path="cache-dot.md"] .cache-dot')).toHaveClass(/cache-fresh/);
+});
+
+test('opening a note deterministically caches it — no race with the service worker\'s write (#125)', async ({ page }) => {
+  await put('cache-race.md', '# Cache race\n\nFor the #125 regression test.\n');
+  await openApp(page);
+
+  const isCached = (path) => page.evaluate(
+    async ([s, p]) => {
+      const cache = await caches.open('noteroot-offline-v1');
+      const req = new Request(`/n/${s}/note?path=${encodeURIComponent(p)}`);
+      return (await cache.match(req)) !== undefined;
+    },
+    [SLUG, path],
+  );
+
+  expect(await isCached('cache-race.md')).toBe(false);
+
+  await page.locator('#tree [data-path="cache-race.md"]').click();
+  await expect(page.locator('#note')).toContainText('For the #125 regression test.');
+  // No page.waitForTimeout here: by the time the note's own fetch has
+  // resolved (proven above by its content being on screen), the
+  // service worker's cache write must already be done too — that's
+  // the whole guarantee #125 is about.
+  expect(await isCached('cache-race.md')).toBe(true);
+
+  // Reloading (not just the first open) must cache it the same way.
+  await put('cache-race.md', '# Cache race\n\nUpdated.\n');
+  await page.click('#notereloadbtn');
+  await expect(page.locator('#note')).toContainText('Updated.');
+  expect(await isCached('cache-race.md')).toBe(true);
 });

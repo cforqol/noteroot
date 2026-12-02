@@ -162,6 +162,38 @@ export async function cachedNoteTimestamps(slug, cacheStorage = globalThis.cache
   return map;
 }
 
+/**
+ * Total bytes the service worker's offline cache (sw.js, OFFLINE_CACHE)
+ * currently holds — notes, tree/tags/folder-prefs and resized images
+ * alike (#126, Settings > Offline). Each entry's size comes from its
+ * own Last-Modified-style metadata header, Content-Length; the rare
+ * cached response without one (a server that didn't set it) falls back
+ * to reading its body as a blob. Best effort, like this module's other
+ * Cache Storage helpers: any failure yields 0 rather than throwing.
+ */
+export async function offlineCacheSize(cacheStorage = globalThis.caches) {
+  if (!cacheStorage) return 0;
+  try {
+    const cache = await cacheStorage.open(OFFLINE_CACHE_NAME);
+    let total = 0;
+    for (const req of await cache.keys()) {
+      const res = await cache.match(req);
+      if (!res) continue;
+      const raw = res.headers.get('Content-Length');
+      const len = raw ? Number(raw) : NaN;
+      if (Number.isFinite(len) && len >= 0) {
+        total += len;
+      } else {
+        const blob = await res.clone().blob();
+        total += blob.size;
+      }
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
 /** Header the service worker sets on a response served from its offline fallback cache. */
 export const OFFLINE_CACHE_HEADER = 'X-Noteroot-Served-From';
 export const OFFLINE_CACHE_HEADER_VALUE = 'offline-cache';
