@@ -4,6 +4,16 @@
  * and a per-row actions button (also reachable by right-click).
  */
 import { annotateCounts } from './tree.js';
+import { noteCacheStatus } from './offline.js';
+
+// {fresh|stale|uncached: tooltip} for the per-note offline-cache dot
+// (#119). Kept next to the class-name-building code below rather than
+// inlined so the three strings aren't duplicated per call.
+const CACHE_STATUS_TITLE = {
+  fresh: 'Available offline, up to date',
+  stale: "Cached for offline reading, but the server's copy has changed since",
+  uncached: 'Not available offline',
+};
 
 const INDENT_PX = 12;
 const LONG_PRESS_MS = 450;
@@ -233,6 +243,11 @@ function buildRootDropZone(doc, onDropNote, onDropFolder) {
  *   for a note; a no-op the caller can still hook for a folder); a
  *   long-press that then moves calls onDropNote/onDropFolder instead,
  *   same as a mouse drag would.
+ * @param {Map<string,number>} [ctx.cacheTimestamps] path -> cached
+ *   Last-Modified (ms), from offline.js's cachedNoteTimestamps() (#119).
+ *   When given, every note row gets a small status dot to the left of
+ *   its title (fresh/stale/uncached, from noteCacheStatus()); omitted
+ *   entirely when this is left unset.
  * @returns {{notes:number, folders:number}} totals for the status line
  */
 export function renderTree(container, root, ctx = {}, doc = document) {
@@ -241,8 +256,22 @@ export function renderTree(container, root, ctx = {}, doc = document) {
     collapsed = new Set(), decorations = {},
     onOpen = () => {}, onToggle = () => {}, onMenu = () => {},
     onDropNote = null, onDropFolder = null, onLongPress = null,
+    cacheTimestamps = null,
   } = ctx;
   const totals = annotateCounts(root);
+
+  // Opt-in: only built when the caller actually has offline-cache data
+  // to show (app.js always does; most tree-view tests don't need to
+  // care about it).
+  const cacheDot = (node) => {
+    if (!cacheTimestamps) return null;
+    const status = noteCacheStatus(node.modTime, cacheTimestamps.get(node.path) ?? null);
+    const dot = doc.createElement('span');
+    dot.className = `cache-dot cache-${status}`;
+    dot.setAttribute('aria-hidden', 'true');
+    dot.title = CACHE_STATUS_TITLE[status];
+    return dot;
+  };
 
   const menuButton = (node) => {
     const b = doc.createElement('button');
@@ -354,13 +383,14 @@ export function renderTree(container, root, ctx = {}, doc = document) {
         const label = doc.createElement('span');
         label.className = 'label';
         label.textContent = node.name.replace(/\.md$/, '');
+        const dot = cacheDot(node);
         if (node.locked) {
           const lock = doc.createElement('span');
           lock.className = 'icon lock-icon';
           lock.textContent = '🔒';
-          main.append(caret, lock, label);
+          main.append(caret, lock, ...(dot ? [dot] : []), label);
         } else {
-          main.append(caret, label);
+          main.append(caret, ...(dot ? [dot] : []), label);
         }
         if (onDropNote && !node.locked) {
           main.draggable = true;

@@ -968,6 +968,25 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 }
 .net-status[data-state="offline"] { color: var(--warn); background: var(--warn-bg); }
 
+/* --- connectivity + per-note cache indicators (#119) -------------------- */
+/* Persistent (unlike .net-status above, which only appears offline):
+   a small dot to the left of the app title, green while online, red
+   once the browser/service worker has told us otherwise. */
+.online-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--ok); flex: 0 0 auto;
+}
+body.offline .online-dot { background: var(--danger); }
+
+/* A note row's offline-cache freshness, to the left of its title. */
+.cache-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  margin-right: 6px; flex: 0 0 auto;
+}
+.cache-dot.cache-fresh { background: var(--ok); }
+.cache-dot.cache-stale { background: var(--warn); }
+.cache-dot.cache-uncached { background: var(--subtle); border: 1px solid var(--line); }
+
 /* --- settings --------------------------------------------------------- */
 .settings-content { max-width: 840px; }
 .settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); min-height: 0; flex: 1; }

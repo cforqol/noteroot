@@ -41,7 +41,7 @@ import {
 } from '/lib/attach.js';
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -443,6 +443,24 @@ let treeData = null;
 let collapsed = new Set();
 let decorations = {};
 let selectedFolder = null; // folder chosen for "+ Note" / "+ Folder"
+
+// Per-note offline-cache freshness (#119): path -> cached Last-Modified
+// (ms), read from the service worker's Cache Storage. Reading it is
+// async (Cache Storage), so drawTree() itself stays synchronous and
+// just renders whatever this last resolved to; refreshNoteCacheStatus()
+// re-reads it and redraws whenever something could have changed it
+// (tree reload, notebook switch, a note just opened and so just
+// cached, "Clear offline cache").
+let noteCacheTimestamps = new Map();
+
+async function refreshNoteCacheStatus() {
+  if (!slug) return;
+  const mySlug = slug;
+  const map = await cachedNoteTimestamps(mySlug);
+  if (slug !== mySlug) return; // switched notebooks while this was in flight
+  noteCacheTimestamps = map;
+  drawTree();
+}
 
 // --- sidebar: tags (modal list of the notes carrying a tag) ---
 
@@ -966,6 +984,7 @@ function drawTree() {
     selected: selectedFolder,
     collapsed,
     decorations,
+    cacheTimestamps: noteCacheTimestamps,
     onOpen: (path, el, ev) => {
       if (ev && (ev.metaKey || ev.ctrlKey)) {
         ev.preventDefault();
@@ -1045,6 +1064,7 @@ async function refreshTree() {
   drawTree();
   scheduleTags();
   refreshDailyNotes();
+  refreshNoteCacheStatus();
 }
 
 /** Full UI refresh: re-fetch the tree and update every sidebar section. */
@@ -1239,6 +1259,9 @@ async function openNote(path, btn) {
     if (isPhone()) setDrawer(false);
     setStatus("Read", { text: src.text });
     lastNote.ready = ensureFrontmatter(path, n, src, seq);
+    // Reading the note just (re-)cached it for offline use (sw.js);
+    // refresh the tree's cache-status dots to reflect that (#119).
+    refreshNoteCacheStatus();
   } catch (e) {
     if (seq !== openSeq) return;
     lastNote = null;
@@ -2307,8 +2330,10 @@ async function loadTree(s) {
   // Reset lock state so drawTree() shows the correct placeholder for the
   // new notebook immediately, before the async refreshNotebookLock() resolves.
   notebookLock = { locked: false, unlocked: true, exact: false };
+  noteCacheTimestamps = new Map(); // belongs to the previous notebook
   treeData = await notesApi.getTree(s);
   drawTree();
+  refreshNoteCacheStatus();
   if (isPhone()) setDrawer(true);
   await openHomepage();
   // Full sidebar refresh: tree already fetched above; these update
@@ -7205,6 +7230,18 @@ function updateNetStatus() {
   el.title = online ? "" : OFFLINE_WRITE_MESSAGE;
 }
 
+// Persistent green/red connectivity dot by the app title (#119),
+// unlike .net-status above which only ever appears while offline.
+// Colour itself comes from CSS (body.offline, toggled below); this
+// just keeps its accessible name in sync.
+function updateOnlineDot() {
+  const el = $("online-dot");
+  if (!el) return;
+  const online = isOnline();
+  el.setAttribute("aria-label", online ? "Online" : "Offline");
+  el.title = online ? "Online" : OFFLINE_WRITE_MESSAGE;
+}
+
 function applyOfflineUI() {
   const offline = !isOnline();
   document.body.classList.toggle("offline", offline);
@@ -7213,6 +7250,7 @@ function applyOfflineUI() {
     if (el) el.disabled = offline;
   }
   updateNetStatus();
+  updateOnlineDot();
 }
 
 window.addEventListener("online", () => setOnline(true));
@@ -7242,5 +7280,7 @@ $("clear-offline-cache")?.addEventListener("click", async () => {
   }
   const had = await caches.delete(OFFLINE_CACHE_NAME);
   toast(had ? "Offline cache cleared." : "Offline cache was already empty.");
+  noteCacheTimestamps = new Map();
+  drawTree();
 });
 

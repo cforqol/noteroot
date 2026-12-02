@@ -37,6 +37,59 @@ test('renders folders, notes, counts in brackets and returns totals', () => {
   expect(dirs[0].querySelector('.icon').textContent).toBe('📂');
 });
 
+describe('offline cache status dot (#119)', () => {
+  const treeWithModTimes = () => ({
+    isDir: true,
+    children: [
+      { name: 'fresh.md', path: 'fresh.md', modTime: 1000 },
+      { name: 'stale.md', path: 'stale.md', modTime: 2000 },
+      { name: 'uncached.md', path: 'uncached.md', modTime: 1000 },
+      { name: 'work', path: 'work', isDir: true, children: [
+        { name: 'plan.md', path: 'work/plan.md', modTime: 1000 },
+      ] },
+    ],
+  });
+
+  test('omitted entirely when ctx.cacheTimestamps is not provided', () => {
+    renderTree(el, treeWithModTimes());
+    expect(el.querySelector('.cache-dot')).toBeNull();
+  });
+
+  test('reflects fresh/stale/uncached per note when ctx.cacheTimestamps is provided, and is not shown on folders', () => {
+    const cacheTimestamps = new Map([
+      ['fresh.md', 1000 * 1000], // cached at (or after) the server mtime
+      ['stale.md', 1000 * 1000], // cached before the server's later mtime (2000)
+      // 'uncached.md' intentionally absent
+    ]);
+    renderTree(el, treeWithModTimes(), { cacheTimestamps });
+
+    const dotFor = (path) => el.querySelector(`[data-path="${path}"] .cache-dot`);
+    expect(dotFor('fresh.md').classList.contains('cache-fresh')).toBe(true);
+    expect(dotFor('stale.md').classList.contains('cache-stale')).toBe(true);
+    expect(dotFor('uncached.md').classList.contains('cache-uncached')).toBe(true);
+    expect(dotFor('work')).toBeNull(); // folders never get one
+  });
+
+  test('sits to the left of the note title (immediately before the label)', () => {
+    renderTree(el, treeWithModTimes(), { cacheTimestamps: new Map() });
+    const main = el.querySelector('[data-path="fresh.md"]');
+    const dot = main.querySelector('.cache-dot');
+    const label = main.querySelector('.label');
+    expect(dot.nextElementSibling).toBe(label);
+  });
+
+  test('still appears, after the lock icon, on a locked note', () => {
+    renderTree(el, { isDir: true, children: [
+      { name: 'v.md', path: 'v.md', locked: true, modTime: 1000 },
+    ] }, { cacheTimestamps: new Map() });
+    const main = el.querySelector('[data-path="v.md"]');
+    const lock = main.querySelector('.lock-icon');
+    const dot = main.querySelector('.cache-dot');
+    expect(lock.nextElementSibling).toBe(dot);
+    expect(dot.nextElementSibling).toBe(main.querySelector('.label'));
+  });
+});
+
 test('indents by depth', () => {
   renderTree(el, tree());
   expect(el.querySelector('[data-path="work"]').style.paddingLeft).toBe('0px');

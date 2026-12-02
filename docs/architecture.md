@@ -225,10 +225,10 @@ is held to 100 % Jest coverage:
 |---|---|
 | `lib/stats.js` | word/char/paragraph/reading-time counts, row:col, human sizes, `describeStatus` |
 | `lib/tree.js` | counts per folder, tree status text, path validation (`cleanRelPath`, `resolveChild`) |
-| `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder |
+| `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder; `renderTree` takes an opt-in `ctx.cacheTimestamps` map (#119) that, when given, adds a fresh/stale/uncached offline-cache dot to each note row — omitted entirely otherwise, so existing callers are unaffected |
 | `lib/prefs.js` | browser-local theme, tree placement, collapsed state |
 | `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118) |
-| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response |
+| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
@@ -283,6 +283,22 @@ Storage is shared with the worker, so no message round-trip is needed.
 Cross-origin requests (the CDN-loaded highlight.js and Mermaid) are not
 handled by the worker at all. This is a read cache, not a replica: no
 outbox, no offline writes, ADR 0001 unchanged.
+
+**Connectivity and cache-status indicators (#119)** — two read-only UI
+additions on top of the above, no server changes. A persistent dot by the
+app title (`#online-dot`) is CSS-only, off `body.offline` (unlike the
+top-bar badge, it never hides); `app.js`'s `updateOnlineDot` just keeps its
+`aria-label`/`title` in sync. Each note's sidebar row gets its own
+fresh/stale/uncached dot: `cachedNoteTimestamps` reads every cached `GET
+/n/{slug}/note` response's `Last-Modified` header out of
+`noteroot-offline-v1` (best-effort — any Cache Storage error yields an
+empty map, never a throw), and `noteCacheStatus` compares that timestamp
+against the tree node's own `modTime` (already in `GET /n/{slug}/tree`,
+so no backend change was needed) — a tie counts as fresh, since filesystem
+mtime resolution is coarser than the cache's millisecond timestamp.
+`app.js` refreshes the map after the tree loads, after a notebook switch,
+after opening a note (which just cached it), and after *Clear cache*, and
+passes it to `tree-view.js`'s `renderTree` as `ctx.cacheTimestamps`.
 
 ## 9. Extensibility
 

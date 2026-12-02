@@ -344,3 +344,35 @@ test('offline, a picture seen before opens from its saved thumbnail and an unsee
   await expect(page.locator('#note .broken-attachment-actions')).toHaveCount(0);
   await context.setOffline(false);
 });
+
+test('the topbar connectivity dot reflects online/offline (#119)', async ({ page, context }) => {
+  await openApp(page);
+  const dot = page.locator('#online-dot');
+  await expect(dot).toHaveAttribute('aria-label', 'Online');
+  const onlineColor = await dot.evaluate((el) => getComputedStyle(el).backgroundColor);
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(dot).toHaveAttribute('aria-label', 'Offline');
+  const offlineColor = await dot.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(offlineColor).not.toBe(onlineColor);
+
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(dot).toHaveAttribute('aria-label', 'Online');
+});
+
+test('a note\'s tree row shows an "uncached" dot before it is opened, and a "fresh" one after (#119)', async ({ page }) => {
+  await put('cache-dot.md', '# Cache dot\n\nFor the #119 indicator test.\n');
+  await openApp(page);
+
+  const row = page.locator('#tree [data-path="cache-dot.md"] .cache-dot');
+  await expect(row).toHaveClass(/cache-uncached/);
+
+  await page.locator('#tree [data-path="cache-dot.md"]').click();
+  await expect(page.locator('#note')).toContainText('For the #119 indicator test.');
+  await expect.poll(
+    () => page.locator('#tree [data-path="cache-dot.md"] .cache-dot').getAttribute('class'),
+    { timeout: 3000 },
+  ).toMatch(/cache-fresh/);
+});

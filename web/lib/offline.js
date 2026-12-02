@@ -108,6 +108,60 @@ export async function purgeOfflineNotebook(slug, cacheStorage = globalThis.cache
   return purged;
 }
 
+/**
+ * Classify a note's offline-cache freshness against the server's
+ * current mtime (#119): no cached copy at all is 'uncached'; a cached
+ * copy at least as new as the server's mtime is 'fresh'; a cached copy
+ * older than it — the note was edited (elsewhere, or just by time
+ * passing since it was last opened in this browser) after it was
+ * cached — is 'stale'. Equal timestamps count as fresh rather than
+ * stale: filesystem mtime resolution can be coarser than a millisecond,
+ * so treating a tie as proof of staleness would flicker false alarms
+ * from clock/filesystem jitter, not a real edit.
+ *
+ * @param {number} [modTimeSec] the note's current server mtime, unix
+ *   seconds (the tree node's `modTime`); falsy/absent means nothing to
+ *   compare against, so a cached copy is trusted as fresh.
+ * @param {number|null} cachedAtMs the cached response's Last-Modified
+ *   time in ms, or null/undefined when nothing is cached.
+ * @returns {'fresh'|'stale'|'uncached'}
+ */
+export function noteCacheStatus(modTimeSec, cachedAtMs) {
+  if (cachedAtMs == null) return 'uncached';
+  if (!modTimeSec) return 'fresh';
+  return cachedAtMs >= modTimeSec * 1000 ? 'fresh' : 'stale';
+}
+
+/**
+ * {path: cachedAtMs} for every note of `slug` the service worker's
+ * offline cache (sw.js, OFFLINE_CACHE) currently holds a `GET /note`
+ * response for, read from that response's Last-Modified header (#119).
+ * Best effort, like purgeOfflineNotebook above: any Cache Storage
+ * failure (unsupported, denied, a quota error) yields an empty map
+ * rather than throwing — no indicator is safer than a crash.
+ */
+export async function cachedNoteTimestamps(slug, cacheStorage = globalThis.caches) {
+  const map = new Map();
+  if (!cacheStorage) return map;
+  const wantPathname = `/n/${encodeURIComponent(slug)}/note`;
+  try {
+    const cache = await cacheStorage.open(OFFLINE_CACHE_NAME);
+    for (const req of await cache.keys()) {
+      const u = new URL(req.url);
+      if (u.pathname !== wantPathname) continue;
+      const notePath = u.searchParams.get('path');
+      if (!notePath) continue;
+      const res = await cache.match(req);
+      const lastModified = res?.headers?.get?.('Last-Modified');
+      const ms = lastModified ? Date.parse(lastModified) : NaN;
+      if (!Number.isNaN(ms)) map.set(notePath, ms);
+    }
+  } catch {
+    /* best effort */
+  }
+  return map;
+}
+
 /** Header the service worker sets on a response served from its offline fallback cache. */
 export const OFFLINE_CACHE_HEADER = 'X-Noteroot-Served-From';
 export const OFFLINE_CACHE_HEADER_VALUE = 'offline-cache';

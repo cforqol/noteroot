@@ -57,6 +57,8 @@ and in code comments:
 - The folder you last clicked is underlined and is where **+ Note** and
   **+ Folder** create things; otherwise they use the open note's folder, then
   the notebook root.
+- Each **note** row (not folders) carries a small offline-cache status dot to
+  the left of its title — see [Offline mode](#offline-mode), below.
 
 ## Trash
 
@@ -357,6 +359,24 @@ a write can land (ADR 0001).
   open — is refused with *"You're offline — notebooks are read-only until
   you're back online."* Everything comes back by itself when the connection
   does.
+- Unlike that badge, which only appears once you're offline, a small
+  **connectivity dot** just left of the *noteroot* title in the top bar is
+  always visible: green while online, red once the browser/service worker
+  says otherwise.
+- Each note's row in the sidebar tree (not folders) carries its own small
+  **cache-status dot** to the left of its title, showing whether *this
+  note* has a usable offline copy and whether it's current: green
+  **fresh** (cached, and at least as new as the server's copy), yellow
+  **stale** (cached, but the note has changed on the server since — e.g.
+  edited in another browser or by someone else — since it was last opened
+  here), or grey **uncached** (never opened in this browser, or the offline
+  cache was cleared). It updates after the tree loads, after a notebook
+  switch, after you open a note (which just cached it), and after *Clear
+  cache* below. This is the same fresh/stale/missing-style convention as
+  the attachment manager's own status icons (see Attachments → Manager,
+  above), though the two track unrelated things: this dot is about whether
+  *this browser* has a current offline copy of the note, not about the
+  attachment's integrity on the server.
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),

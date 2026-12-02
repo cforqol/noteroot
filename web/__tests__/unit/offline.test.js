@@ -3,6 +3,7 @@ import {
   isOnline, setOnline, onOfflineChange, syncOnlineFromResponse,
   OfflineError, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_HEADER, OFFLINE_CACHE_HEADER_VALUE,
   OFFLINE_CACHE_NAME, purgeOfflineNotebook, whenOnline,
+  noteCacheStatus, cachedNoteTimestamps,
 } from '../../lib/offline.js';
 
 beforeEach(() => setOnline(true));
@@ -138,6 +139,92 @@ describe('purgeOfflineNotebook', () => {
   test('never throws: a failing cache counts as nothing purged', async () => {
     const broken = { open: async () => { throw new Error('quota'); } };
     expect(await purgeOfflineNotebook('work', broken)).toBe(0);
+  });
+});
+
+describe('noteCacheStatus (#119)', () => {
+  test('no cached copy at all is "uncached", regardless of server mtime', () => {
+    expect(noteCacheStatus(1000, null)).toBe('uncached');
+    expect(noteCacheStatus(undefined, null)).toBe('uncached');
+  });
+
+  test('a cached copy at least as new as the server mtime is "fresh"', () => {
+    expect(noteCacheStatus(1000, 1000 * 1000)).toBe('fresh'); // exactly equal
+    expect(noteCacheStatus(1000, 2000 * 1000)).toBe('fresh'); // cached after the server's mtime
+  });
+
+  test('a cached copy older than the server mtime is "stale"', () => {
+    expect(noteCacheStatus(2000, 1000 * 1000)).toBe('stale');
+  });
+
+  test('with a cached copy but no comparable server mtime, trust the cache ("fresh")', () => {
+    expect(noteCacheStatus(0, 500)).toBe('fresh');
+    expect(noteCacheStatus(undefined, 500)).toBe('fresh');
+  });
+});
+
+describe('cachedNoteTimestamps (#119)', () => {
+  function fakeCaches(entries) {
+    // entries: [{url, lastModified}]
+    const store = entries.map(({ url, lastModified }) => ({
+      req: { url },
+      res: { headers: { get: (n) => (n === 'Last-Modified' && lastModified ? lastModified : '') } },
+    }));
+    const cache = {
+      keys: async () => store.map((e) => e.req),
+      match: async (req) => store.find((e) => e.req === req)?.res,
+    };
+    return { open: jest.fn(async () => cache) };
+  }
+
+  test('maps each cached note GET to its Last-Modified time, in ms', async () => {
+    const c = fakeCaches([
+      { url: 'http://localhost/n/work/note?path=a.md', lastModified: 'Thu, 01 Jan 2026 00:00:00 GMT' },
+      { url: 'http://localhost/n/work/note?path=sub%2Fb.md', lastModified: 'Fri, 02 Jan 2026 00:00:00 GMT' },
+    ]);
+    const map = await cachedNoteTimestamps('work', c);
+    expect(c.open).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
+    expect(map.get('a.md')).toBe(Date.parse('Thu, 01 Jan 2026 00:00:00 GMT'));
+    expect(map.get('sub/b.md')).toBe(Date.parse('Fri, 02 Jan 2026 00:00:00 GMT'));
+  });
+
+  test('ignores entries for a different notebook, a different route, or missing the path query', async () => {
+    const c = fakeCaches([
+      { url: 'http://localhost/n/other/note?path=a.md', lastModified: 'Thu, 01 Jan 2026 00:00:00 GMT' },
+      { url: 'http://localhost/n/work/raw?path=a.md', lastModified: 'Thu, 01 Jan 2026 00:00:00 GMT' },
+      { url: 'http://localhost/n/work/tree', lastModified: 'Thu, 01 Jan 2026 00:00:00 GMT' },
+      { url: 'http://localhost/n/work/note', lastModified: 'Thu, 01 Jan 2026 00:00:00 GMT' },
+    ]);
+    const map = await cachedNoteTimestamps('work', c);
+    expect(map.size).toBe(0);
+  });
+
+  test('ignores an entry with no (or an unparsable) Last-Modified header', async () => {
+    const c = fakeCaches([
+      { url: 'http://localhost/n/work/note?path=a.md', lastModified: '' },
+      { url: 'http://localhost/n/work/note?path=b.md', lastModified: 'not a date' },
+    ]);
+    const map = await cachedNoteTimestamps('work', c);
+    expect(map.size).toBe(0);
+  });
+
+  test('matches the slug the way request URLs encode it', async () => {
+    const c = fakeCaches([
+      { url: 'http://localhost/n/my%20nb/note?path=a.md', lastModified: 'Thu, 01 Jan 2026 00:00:00 GMT' },
+    ]);
+    const map = await cachedNoteTimestamps('my nb', c);
+    expect(map.size).toBe(1);
+  });
+
+  test('is a no-op where Cache Storage does not exist', async () => {
+    const map = await cachedNoteTimestamps('work');
+    expect(map.size).toBe(0);
+  });
+
+  test('never throws: a failing cache counts as nothing cached', async () => {
+    const broken = { open: async () => { throw new Error('quota'); } };
+    const map = await cachedNoteTimestamps('work', broken);
+    expect(map.size).toBe(0);
   });
 });
 
