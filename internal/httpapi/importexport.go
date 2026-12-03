@@ -966,6 +966,13 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 // The repo is (re)initialised first so unbundle works on a notebook whose
 // git repo was never created.
 func (s *Server) applyHistoryBundle(ctx context.Context, nb *notebooks.Notebook, bundle []byte) error {
+	if nb.Manifest.Encrypted() {
+		// Imported commits would carry plaintext objects into the
+		// encrypted notebook's repository; the notes themselves were
+		// written (and encrypted) normally.
+		s.log.Info("import: git history skipped for encrypted notebook", "notebook", nb.Manifest.Slug)
+		return nil
+	}
 	vaultDir := nb.Layout.Vault()
 	if err := git.Init(ctx, vaultDir); err != nil {
 		return err

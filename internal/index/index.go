@@ -26,6 +26,10 @@ import (
 type Index struct {
 	db *state.DB
 	st *state.DB
+	// shared marks db as the process-wide in-memory index of an encrypted
+	// notebook (see volatile.go): closing one request's Index must not
+	// close it.
+	shared bool
 }
 
 // Open creates or opens the index database, quarantining corrupt files.
@@ -43,6 +47,13 @@ func Open(ctx context.Context, dbPath, stateDBPath string) (*Index, bool, error)
 	if err != nil {
 		return nil, false, err
 	}
+	if mem, ok, err := volatileDB(dbPath, func(d *sql.DB) error { return Migrate(ctx, d) }); ok {
+		if err != nil {
+			_ = st.Close()
+			return nil, false, err
+		}
+		return &Index{db: mem, st: st, shared: true}, stRebuilt, nil
+	}
 	db, rebuilt, err := state.OpenDB(ctx, dbPath, Migrate)
 	if err != nil {
 		_ = st.Close()
@@ -52,7 +63,10 @@ func Open(ctx context.Context, dbPath, stateDBPath string) (*Index, bool, error)
 }
 
 func (x *Index) Close() error {
-	err := x.db.Close()
+	var err error
+	if !x.shared {
+		err = x.db.Close()
+	}
 	if stErr := x.st.Close(); err == nil {
 		err = stErr
 	}

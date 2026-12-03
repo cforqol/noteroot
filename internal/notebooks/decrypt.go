@@ -37,6 +37,7 @@ func DecryptTo(ctx context.Context, l Layout, k crypt.Key, outDir string) (int, 
 	n := 0
 	for _, part := range []struct{ src, dst string }{
 		{l.Vault(), "vault"}, {l.Trash(), "trash"}, {l.Resources(), "resources"},
+		{l.Backups(), "backups"}, {l.History(), "history"},
 	} {
 		err := filepath.WalkDir(part.src, func(p string, d os.DirEntry, werr error) error {
 			if werr != nil {

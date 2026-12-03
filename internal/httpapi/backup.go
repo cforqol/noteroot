@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"noteroot/internal/backup"
+	"noteroot/internal/notebooks"
 )
 
 // createBackup handles POST /n/{slug}/backup — creates a git bundle of the
@@ -26,6 +27,7 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.sealBackup(nb, &m)
 	if len(m.Errors) > 0 {
 		s.log.Warn("backup completed with errors",
 			"notebook", nb.Manifest.Slug,
@@ -34,4 +36,25 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, m)
+}
+
+// sealBackup encrypts a fresh backup of an encrypted notebook so it never
+// sits (or uploads) as plaintext. A locked notebook has no key: its
+// bundle then only holds ciphertext commits and is left as is. Failure
+// is recorded on the manifest, like the other partial failures.
+func (s *Server) sealBackup(nb *notebooks.Notebook, m *backup.Manifest) {
+	key, err := encryptionKeyFor(nb)
+	if key == nil {
+		if err != nil {
+			s.log.Debug("backup left unsealed: notebook is locked", "notebook", nb.Manifest.Slug)
+		}
+		return
+	}
+	defer key.Zero()
+	if err := backup.Seal(m, nb.Layout.Backups(), *key); err != nil {
+		m.Errors = append(m.Errors, "encrypt backup: "+err.Error())
+		s.log.Error("backup encryption failed", "notebook", nb.Manifest.Slug, "err", err)
+		return
+	}
+	s.log.Debug("backup sealed", "notebook", nb.Manifest.Slug)
 }

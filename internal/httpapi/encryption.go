@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -370,6 +371,7 @@ func (s *Server) lockEncryption(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.reg.Lock(slug)
+	s.wipeTransient(nb)
 	s.log.Info("notebook locked", "notebook", slug, "request_id", requestIDFrom(r.Context()))
 	writeJSON(w, http.StatusOK, s.encStatusOf(nb))
 }
@@ -489,6 +491,15 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 		}
 	}
 
+	if encrypt {
+		s.wipeTransient(nb)
+	}
+	if err := s.finishHistory(ctx, nb, encrypt); err != nil {
+		s.log.Error("encryption history step failed", "notebook", slug, "direction", dir, "err", err)
+		s.enc.finish(slug, "could not move the git history; resume to retry")
+		return
+	}
+
 	var err error
 	if encrypt {
 		cur := *nb.Manifest.Encryption
@@ -512,6 +523,67 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 	// the run has fully finished writing.
 	s.emitAs(context.Background(), actor, "http", 0, nb, typ, "", map[string]any{"filesChanged": changed})
 	s.enc.finish(slug, "")
+}
+
+// finishHistory handles git, the one place plaintext can hide that file
+// conversion does not reach. Encrypting archives the old history
+// (encrypted) and starts a fresh repository; decrypting restores the
+// archive as an ordinary bundle.
+func (s *Server) finishHistory(ctx context.Context, nb *notebooks.Notebook, encrypt bool) error {
+	slug := nb.Manifest.Slug
+	key, err := crypt.Keys.Lookup(nb.Layout.Vault()).Require()
+	if err != nil {
+		return err
+	}
+	defer key.Zero()
+	// Stop autocommit first: it must not touch a repository being replaced.
+	s.pauseGit(slug)
+	if !encrypt {
+		restored, err := notebooks.RestoreHistory(nb.Layout, key)
+		if err == nil && restored {
+			s.log.Info("git history archive restored", "notebook", slug)
+		}
+		return err
+	}
+	archived, err := notebooks.ArchiveHistory(ctx, nb.Layout, key)
+	if err == nil && archived {
+		s.log.Info("git history archived and repository reset", "notebook", slug)
+	}
+	return err
+}
+
+// wipeTransient deletes derived and staged data that may hold plaintext
+// of an encrypted notebook: cached thumbnails (written before encryption
+// was on) and half-finished upload/import/export staging. All of it is
+// regenerable or restartable. Best effort; failures are logged.
+func (s *Server) wipeTransient(nb *notebooks.Notebook) {
+	slug := nb.Manifest.Slug
+	if err := os.RemoveAll(transformCacheDir(nb)); err != nil {
+		s.log.Warn("could not remove cached transforms", "notebook", slug, "err", err)
+	}
+	ents, err := os.ReadDir(nb.Layout.Transfers())
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if err := os.RemoveAll(filepath.Join(nb.Layout.Transfers(), e.Name())); err != nil {
+			s.log.Warn("could not remove staged transfers", "notebook", slug, "err", err)
+		}
+	}
+	s.log.Debug("transient plaintext removed", "notebook", slug)
+}
+
+// pauseGit flushes and drops a notebook's autocommit flusher; the next
+// write creates a fresh one.
+func (s *Server) pauseGit(slug string) {
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
+	if f := s.git[slug]; f != nil {
+		if err := f.Close(); err != nil {
+			s.log.Warn("git flush failed", "notebook", slug, "err", err)
+		}
+		delete(s.git, slug)
+	}
 }
 
 // publicConvertError describes a failure without absolute paths or

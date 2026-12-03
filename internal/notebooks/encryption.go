@@ -9,6 +9,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"noteroot/internal/crypt"
+	"noteroot/internal/index"
 )
 
 // ErrNotEncrypted means an encryption operation was asked of a notebook
@@ -73,6 +74,8 @@ func registerKeys(l Layout, m Manifest) {
 	for _, r := range l.CryptRoots() {
 		crypt.Keys.Enable(r)
 	}
+	// The search index holds note text: keep it in memory only.
+	index.SetVolatile(l.IndexDB(), true)
 }
 
 // SetEncryption persists (or, with nil, removes) the notebook's
@@ -107,6 +110,7 @@ func (r *Registry) SetEncryption(slug string, e *Encryption) (*Notebook, error) 
 		for _, root := range nb.Layout.CryptRoots() {
 			crypt.Keys.Disable(root)
 		}
+		index.SetVolatile(nb.Layout.IndexDB(), false)
 	}
 	return nb, nil
 }
@@ -145,6 +149,7 @@ func (r *Registry) Lock(slug string) error {
 	for _, root := range nb.Layout.CryptRoots() {
 		crypt.Keys.Lock(root)
 	}
+	index.DropVolatile(nb.Layout.IndexDB())
 	return nil
 }
 
@@ -160,11 +165,13 @@ func (r *Registry) Unlocked(slug string) bool {
 // moveKeys carries keyring state across a directory rename.
 func moveKeys(from, to Layout) {
 	f, t := from.CryptRoots(), to.CryptRoots()
+	encrypted := false
 	for i := range f {
 		st := crypt.Keys.Lookup(f[i])
 		if !st.Enabled {
 			continue
 		}
+		encrypted = true
 		crypt.Keys.Disable(f[i])
 		crypt.Keys.Enable(t[i])
 		if st.Key != nil {
@@ -172,12 +179,17 @@ func moveKeys(from, to Layout) {
 			st.Key.Zero()
 		}
 	}
+	if encrypted {
+		index.SetVolatile(from.IndexDB(), false)
+		index.SetVolatile(to.IndexDB(), true)
+	}
 }
 
 func dropKeys(l Layout) {
 	for _, root := range l.CryptRoots() {
 		crypt.Keys.Disable(root)
 	}
+	index.SetVolatile(l.IndexDB(), false)
 }
 
 // removeManifestKey deletes one top-level key from notebook.toml,

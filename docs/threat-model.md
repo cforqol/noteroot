@@ -27,9 +27,9 @@ consequences for design decisions elsewhere.
    rest is the operator's job. A notebook with encryption at rest enabled
    (#93, [ADR 0004](adr/0004-encryption-at-rest.md)) stores its notes and
    local attachments as ciphertext, so a stolen disk, volume snapshot or
-   backup taken after enable does not yield them without the notebook
-   password. Everything not encrypted (see "Encryption at rest" below) and
-   every notebook that has not opted in remains plaintext, and backups are
+   backup does not yield them without the notebook password. Everything
+   not encrypted (see "Encryption at rest" below) and every notebook that has
+   not opted in remains plaintext; backups of a non-encrypted notebook are
    plaintext local files (encrypted offsite backup is deferred).
 4. **Malicious or buggy plugin** — sandboxed Lua, declared permissions,
    read-only by default, no filesystem, no `os.execute`, no network
@@ -67,11 +67,12 @@ consequences for design decisions elsewhere.
 - `zk` is deferred. Per-notebook encryption at rest (below) plus encrypted
   storage for everything it does not cover is the answer for the stated
   adversary set. Revisit if the server moves to a shared host.
-- Backups are plaintext and local-only today unless the notebook has
-  encryption at rest enabled, and then only commits made after enable are
-  ciphertext; keep them on encrypted storage because a stolen disk yields
-  them with the notes. Encrypted offsite backup is deferred work, not a
-  shipped mitigation.
+- Backups are plaintext and local-only unless the notebook has encryption at
+  rest enabled; then new backups of an unlocked notebook are sealed
+  (ciphertext, so an S3 upload ships ciphertext, #46) and the scheduler's
+  backup of a locked notebook holds ciphertext commits only. Keep backups of
+  other notebooks on encrypted storage. Restic-style encrypted offsite backup
+  remains deferred work.
 - Encryption at rest (#93, [ADR 0004](adr/0004-encryption-at-rest.md)) is an
   opt-in, per-notebook control and **not** the content lock (a UI gate; the
   bytes stay plaintext).
@@ -85,15 +86,21 @@ consequences for design decisions elsewhere.
   - *Does not protect against:* a compromised or hostile running server
     while the notebook is unlocked (plaintext and key are in memory; the key
     is dropped on lock or restart); anyone who obtains the password.
-  - *Not covered yet (phase 2, #93 stays partly open):* git history written
-    before enable stays plaintext in `.git` (only new commits are
-    ciphertext); `index.db` (the search index), `state.db`, drafts, the image
-    transform cache and thumbnails, plugin and integration data and
-    `platform.db` are plaintext; file names, tree structure and sizes are
-    visible; S3-backed blobs are not converted; an unlocked browser session
-    caches notes (the offline cache is purged on enable and lock); an
-    export of an unlocked notebook contains plaintext, and `.git` if
-    included.
+  - *Also covered (phase 2):* pre-enable git history (kept as an encrypted
+    archive; later commits hold ciphertext), the search index (memory only,
+    never on disk), the thumbnail/poster cache (ciphertext; ffmpeg sources
+    only in `/dev/shm`), backups (converted on enable, sealed afterwards) and
+    staged transfers (wiped on enable and lock). A sweep test asserts no file
+    or git object in the notebook contains a planted marker after enable.
+  - *Still visible by design:* file and folder names, tree structure, sizes
+    and mtimes; `state.db` (metadata only, no note text); plugin and
+    integration config and `platform.db` (audit log with paths, webhook
+    secrets); S3-backend blobs (not converted; use S3 SSE); an unlocked
+    browser session caches notes (the offline cache is purged on enable and
+    lock); an export of an unlocked notebook is plaintext by user choice.
+    Freed disk blocks of deleted plaintext files are not securely wiped
+    (filesystem/SSD dependent), and the in-memory index is freed, not zeroed,
+    on lock.
   - *Operational:* a forgotten password is unrecoverable; there is no key
     rotation or password change yet. `noteroot decrypt` makes a plaintext
     copy offline and so must be run on trusted storage. Passwords and keys

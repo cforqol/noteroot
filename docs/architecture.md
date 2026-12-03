@@ -456,8 +456,9 @@ writes timestamped `<stamp>-vault.bundle` and `<stamp>-state.db` (with a
 There is no manifest file on disk — the run manifest (paths, SHAs, partial
 failures in `Errors`) is the HTTP response body. Partial failures (non-git
 vault, state.db absent) still return 200 with the partial manifest. Restic /
-remote targets deferred to v2. In an encrypted notebook (§12a) the bundle
-holds ciphertext only for commits made after encryption was enabled.
+remote targets deferred to v2. In an encrypted notebook (§12a) a backup of an
+unlocked notebook is sealed (bundle and state snapshot encrypted); the
+scheduler's backup of a locked one holds ciphertext commits only.
 
 ## 12. Import/export
 
@@ -468,6 +469,7 @@ isolation: one bad entry (bad path, non-.md, escaping vault) is recorded as
 `"error"` without aborting others. Idempotent by SHA-256: identical content
 returns `"skipped"`. `?dry_run=true` classifies without writing. Exporting an
 unlocked encrypted notebook (§12a) yields plaintext; a locked one aborts.
+Importing an archive's git bundle into an encrypted notebook skips the history.
 
 ## 12a. Encryption at rest
 
@@ -520,8 +522,8 @@ Unlock is throttled to 5 failures per minute (429, `Retry-After: 60`).
 
 *Offline recovery.* `noteroot decrypt <notebook-dir> --out <dir>
 [--password-file f]` (password also from `$NOTEROOT_ENCRYPTION_PASSWORD` or
-one line on stdin) writes a decrypted copy of `vault/`, `trash/` and
-`resources/` without the server and without touching the source; it refuses
+one line on stdin) writes a decrypted copy of `vault/`, `trash/`,
+`resources/`, `backups/` and `history/` without the server and without touching the source; it refuses
 a non-empty output directory or one inside the notebook.
 
 *Logging.* Info: `encryption enable started`, `encryption disable started`,
@@ -533,19 +535,60 @@ failed`, … Debug: each pass and each refused write. Fields: `notebook`,
 are never logged (asserted by tests). Audit events: `encryption.enabled`,
 `encryption.disabled`.
 
-*Not covered (phase 2).* Git history written before enable stays plaintext in
-`.git` (new commits hold ciphertext, so note diff is unavailable); the search
-index (`index.db`), `state.db`, drafts, the image transform cache and
-thumbnails, plugin/integration data, `platform.db`, file names, tree
-structure and sizes are plaintext. While unlocked, plaintext and the key are in
-server memory. The browser's offline cache is purged on enable and on lock, but
-an unlocked session caches notes. Exporting an unlocked notebook yields
-plaintext (and `.git` when included); backups hold ciphertext only for commits
-made after enable. A forgotten password is unrecoverable; there is no key
-rotation or password change yet.
+*Git history.* `internal/notebooks/history.go` and `internal/git/history.go`.
+After conversion the old history is bundled (`git bundle --all`), written
+encrypted to `.notebook/history/pre-encryption.bundle` (0600, temp file read
+back through the decryptor and hash-checked before rename); then `vault/.git`
+is removed and a fresh repository gets one commit (`noteroot: history before
+encryption archived`) of the encrypted files. Resumable and idempotent; a
+failed archive leaves the old repository intact (job error `could not move
+the git history; resume to retry`). The autocommit flusher is closed around
+the swap and git runs with `GIT_CEILING_DIRECTORIES`. Decrypt writes the
+archive back as a plain bundle at the same path. Later commits hold
+ciphertext, so note diff stays 409.
+
+*Search index.* `internal/index/volatile.go`, wired from
+`notebooks/encryption.go`: an encrypted notebook's `index.db` is never written;
+a shared in-memory SQLite is rebuilt lazily by the next search or update after
+unlock, dropped on lock, deleted from disk on enable and at startup, and
+switched back to disk on decrypt. `state.db` is not encrypted; it holds only
+metadata (paths, upload filenames, content-lock hashes and salts, identity
+map), no note text.
+
+*Transform cache and downloads.* `internal/httpapi/transform.go`: thumbnails
+and posters of an encrypted notebook are stored as ciphertext, plaintext
+leftovers are never served, and the cache directory is wiped on enable and on
+lock. ffmpeg sources are materialised only under `/dev/shm`; with none, images
+serve the original and posters answer 503. Attachment downloads are served
+from memory (no temp file) with Range support; while locked, attachment and
+thumbnail GETs answer 423 `encryption_locked`.
+
+*Backups and staged transfers.* Enable converts existing files under
+`.notebook/backups`; `backup.Seal` encrypts new bundles and state snapshots of
+an unlocked encrypted notebook and refreshes the manifest sha256 values to the
+ciphertext hashes (so an S3 upload ships ciphertext). Manual backup of a locked
+notebook answers 423; the scheduler still runs, producing a bundle of
+ciphertext commits and a plain metadata snapshot. Decrypt converts backups
+back. `.notebook/transfers` (chunked uploads, import data, built exports) is
+wiped on enable and on lock.
+
+*Still visible / limits.* File and folder names, tree structure, sizes and
+mtimes; `state.db`; plugin and integration config and `platform.db` (audit log
+with paths, webhook secrets). While unlocked, plaintext and the key are in
+server memory (the in-memory index is freed, not zeroed, on lock). The
+browser's offline cache is purged on enable and on lock, but an unlocked
+session caches notes. Exporting an unlocked notebook yields plaintext by the
+user's choice. S3-backend blobs are not converted (use S3 SSE). Freed blocks of
+deleted plaintext files are not securely wiped. A forgotten password is
+unrecoverable; there is no key rotation or password change.
 
 *Tests.* Go unit, component and integration tests in `crypt`, `vault`,
-`resources`, `notebooks`, `httpapi` and `cmd/noteroot`; jest unit tests in
+`resources`, `notebooks`, `httpapi`, `git`, `index`, `backup` and `cmd/noteroot`
+(history fault injection uses a fake git on PATH;
+`TestEncryption_noPlaintextAnywhereInTheNotebookAfterEnable` plants a marker in
+a note, attachment, git history, search index, backup, cached thumbnail and
+staged data, enables encryption and asserts no file or git object contains
+it); jest unit tests in
 `web/__tests__/unit/encryption.test.js`.
 
 ## 13–15. Security, operations, future

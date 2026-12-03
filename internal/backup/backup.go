@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"time"
 
+	"noteroot/internal/crypt"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -142,4 +144,28 @@ func sha256File(p string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Seal encrypts the files a backup run produced, in place, and refreshes
+// the manifest's hashes so they describe what is on disk (and what an
+// uploader will send). It is used for encrypted notebooks, so backups
+// leave the machine as ciphertext. Sealing twice is harmless.
+func Seal(m *Manifest, dir string, k crypt.Key) error {
+	for _, f := range []struct{ name, sha *string }{
+		{&m.BundlePath, &m.BundleSHA}, {&m.StatePath, &m.StateSHA},
+	} {
+		if *f.name == "" {
+			continue
+		}
+		p := filepath.Join(dir, *f.name)
+		if _, err := crypt.ConvertFile(p, k, true); err != nil {
+			return fmt.Errorf("seal %s: %w", *f.name, err)
+		}
+		sum, err := sha256File(p)
+		if err != nil {
+			return fmt.Errorf("hash %s: %w", *f.name, err)
+		}
+		*f.sha = sum
+	}
+	return nil
 }

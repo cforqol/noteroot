@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"noteroot/internal/crypt"
@@ -63,6 +64,23 @@ func conversionUnits(l Layout) ([]convUnit, error) {
 	for _, n := range names {
 		n := n
 		units = append(units, convUnit{"trash/" + n, func(enc bool) (bool, error) { return tr.Convert(n, enc) }})
+	}
+	// Backups hold the vault's whole git history and a state.db copy.
+	if ents, err := os.ReadDir(l.Backups()); err == nil {
+		for _, e := range ents {
+			if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			p := filepath.Join(l.Backups(), e.Name())
+			units = append(units, convUnit{"backups/" + e.Name(), func(enc bool) (bool, error) {
+				k, err := crypt.Keys.Lookup(l.Vault()).Require()
+				if err != nil {
+					return false, err
+				}
+				defer k.Zero()
+				return crypt.ConvertFile(p, k, enc)
+			}})
+		}
 	}
 	if _, err := os.Stat(l.Resources()); err == nil {
 		st, err := resources.NewLocalStore(l.Resources())

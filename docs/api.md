@@ -91,7 +91,13 @@ While an encrypted notebook is **locked**, and while a conversion
 without that `code`, so clients should branch on it. Search answers 423 while
 locked, `GET .../note/diff` answers 409 for an encrypted notebook, and
 reference scans and export abort when locked instead of returning empty
-results. After a server restart every encrypted notebook is locked until a
+results. Attachment and thumbnail GETs answer `423` with code
+`encryption_locked`; a manual `POST .../backup` of a locked notebook answers
+`423` (scheduled backups still run). Thumbnails/posters of an encrypted
+notebook need a RAM-backed temp directory (`/dev/shm`): without one, images
+serve the original and video posters answer `503`. Attachment downloads
+support `Range`. Importing an archive that carries a git history bundle into
+an encrypted notebook imports the notes and skips the history. After a server restart every encrypted notebook is locked until a
 person unlocks it, so a service using a token sees 423 until then.
 
 Session routes (forward-auth + CSRF, like other mutations; not behind the
@@ -110,10 +116,11 @@ notebook circuit breaker):
 A failed job reports `stopped at <notebook-relative path>: <reason>`; absolute
 paths are never in the response. Passwords and keys are never logged. Enable
 and disable are recorded in the audit trail as `encryption.enabled` and
-`encryption.disabled`.
+`encryption.disabled`. Enabling archives the old git history as an encrypted
+bundle; a failure reads `could not move the git history; resume to retry`.
 
 Without the server, `noteroot decrypt <notebook-dir> --out <dir>` writes a
-decrypted copy (see [architecture.md](architecture.md) §12a).
+decrypted copy, including `backups/` and `history/` (see [architecture.md](architecture.md) §12a).
 
 ## Credentials at rest
 

@@ -361,7 +361,11 @@ a write can land (ADR 0001).
   note a second time for it to count as cached.
 - **Encrypted notebooks.** Enabling or locking encryption at rest (Settings
   → Encryption, #93) purges the notebook's offline copies; while the notebook
-  is unlocked, notes you open are cached like any others.
+  is unlocked, notes you open are cached like any others. File names, sizes
+  and metadata stay visible on the server; git history from before
+  encryption is kept as an encrypted archive and restored when you decrypt.
+  While locked, attachments and thumbnails answer "locked" and search is
+  unavailable until you unlock (the search index is rebuilt in memory then).
 - **Locked content is never kept.** A note behind a content lock — its own,
   its folder's or the notebook's — is not saved for offline reading even
   while you have it unlocked, and setting or re-engaging a lock discards the

@@ -396,6 +396,10 @@ func (s *Server) getResource(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 			return
 		}
+		if errors.Is(err, crypt.ErrLocked) {
+			writeEncryptionLocked(w)
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read failed"})
 		return
 	}
@@ -421,7 +425,13 @@ func (s *Server) getResource(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+sha+`.svg"`)
 	}
 
-	if size >= 0 && size <= resourceMaterializeLimit {
+	if size >= 0 && size <= resourceMaterializeLimit && nb.Manifest.Encrypted() {
+		// Plaintext of an encrypted notebook stays in memory: no temp file.
+		if data, rerr := io.ReadAll(rc); rerr == nil {
+			http.ServeContent(w, r, sha, time.Time{}, bytes.NewReader(data))
+			return
+		}
+	} else if size >= 0 && size <= resourceMaterializeLimit {
 		if tmp, terr := os.CreateTemp("", "nr-resource-*"); terr == nil {
 			defer func() { _ = tmp.Close(); _ = os.Remove(tmp.Name()) }()
 			if _, cerr := io.Copy(tmp, rc); cerr == nil {

@@ -1,6 +1,6 @@
 # ADR 0004 — Per-notebook encryption at rest
 
-**Status:** accepted (phase 1 shipped; phase 2 open — see Limitations)
+**Status:** accepted (phases 1 and 2 shipped; residual limits below)
 **Date:** 2026-12
 **Issue:** #93
 
@@ -54,8 +54,39 @@ and independent of it.
   While it runs, and while an encrypted notebook is locked, non-GET
   requests to the notebook are refused with 423 + `Retry-After`.
 - **Recovery without the server**: `noteroot decrypt <notebook-dir> --out
-  <dir>` writes a decrypted copy of `vault/`, `trash/` and `resources/`,
-  never modifying the source.
+  <dir>` writes a decrypted copy of `vault/`, `trash/`, `resources/`,
+  `backups/` and `history/`, never modifying the source.
+- **Git history (phase 2)**: on enable, once files are converted, the whole
+  old history is bundled (`git bundle --all`) and written encrypted to
+  `.notebook/history/pre-encryption.bundle` (0600; a temp file read back
+  through the decryptor and hash-checked before rename). Only then is
+  `vault/.git` removed and a fresh repository created with a single commit
+  ("noteroot: history before encryption archived") of the already-encrypted
+  files. The step is resumable and idempotent: a crash after the archive
+  finishes the swap without touching it, and a failed archive leaves the old
+  repository intact and the job failed ("could not move the git history;
+  resume to retry"). Autocommit is paused around the swap and git runs with
+  `GIT_CEILING_DIRECTORIES` so a missing `.git` never resolves to a parent
+  repository. Decrypt turns the archive back into an ordinary bundle at the
+  same path.
+- **Search index (phase 2)**: an encrypted notebook's `index.db` is never
+  written to disk. A shared in-memory SQLite is rebuilt lazily by the next
+  search or update after unlock, dropped on lock, removed from disk on enable
+  and at startup, and switched back to disk on decrypt.
+- **Transform cache and downloads (phase 2)**: thumbnails and posters are
+  stored as ciphertext, plaintext leftovers are never served, and the cache
+  is wiped on enable and on lock. ffmpeg sources exist only in a RAM-backed
+  directory (`/dev/shm`); without one, images serve the original and posters
+  answer 503. Attachment downloads are served from memory with Range
+  support. Locked: attachment and thumbnail GETs answer 423.
+- **Backups (phase 2)**: enable converts existing backups. New backups of an
+  unlocked encrypted notebook are sealed (`backup.Seal`: bundle and state
+  snapshot encrypted, manifest sha256 refreshed to the ciphertext, so S3
+  upload ships ciphertext; relevant to #46). A manual backup of a locked
+  notebook is refused (423); the scheduler still backs it up, with a bundle
+  of ciphertext commits only. Decrypt converts backups back.
+- **Staged transfers (phase 2)**: `.notebook/transfers` (chunked uploads,
+  import data, built exports) is wiped on enable and on lock.
 
 ## Consequences
 
@@ -68,19 +99,25 @@ and independent of it.
 - Search, diff and other plaintext-needing features depend on the unlock:
   search answers 423 while locked, and note diff answers 409 for encrypted
   notebooks (the git objects are ciphertext for new commits).
-- `.git` is the sharp edge. History written **before** enable stays
-  plaintext in `.git`; only new commits contain ciphertext. Enabling does
-  not rewrite history.
+- Git history from before enable is no longer plaintext in `.git`, but it is
+  no longer browsable either: it lives in an encrypted archive and is
+  restored (as a bundle) only on decrypt. Commits made while encrypted hold
+  ciphertext.
 
-## Limitations (phase 2, #93 stays partly open)
+## Limitations
 
-Not encrypted today: pre-enable git history; the search index (`index.db`),
-`state.db`, drafts, the image transform cache and thumbnails, plugin and
-integration data, `platform.db`; file names, tree structure and sizes; S3
-backend blobs (not converted). An unlocked session caches notes in the
-browser (the offline cache is purged on enable and on lock). Exporting an
-unlocked notebook yields plaintext (and `.git` if included). Backups carry
-ciphertext only for commits made after enable.
+Still visible by design: file and folder names, tree structure, sizes and
+mtimes; `state.db` (metadata only: paths, upload filenames, content-lock
+hashes and salts, identity map; no note text); plugin and integration
+config and `platform.db` (audit log with paths, webhook secrets). The
+unlocked server holds plaintext and the key in memory (the in-memory index
+is freed, not zeroed, on lock) and an unlocked browser session caches notes
+(the offline cache is purged on enable and on lock). Exporting an unlocked
+notebook is plaintext by the user's choice. S3-backend attachment blobs are
+not converted (use S3 SSE). Freed disk blocks of deleted plaintext files are
+not securely wiped (filesystem/SSD dependent). Importing an archive with a
+git history bundle into an encrypted notebook skips the history. No password
+change or key rotation.
 
 ## Rejected
 
