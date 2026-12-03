@@ -95,7 +95,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 	}
 	if f, err := zw.Create("recent-errors.log"); err == nil {
 		for _, e := range s.recentLogs.Snapshot() {
-			if _, err := fmt.Fprintf(f, "%s %s %s\n", e.Time.Format(time.RFC3339), e.Level, e.Message); err != nil {
+			if _, err := fmt.Fprintf(f, "%s %s %s%s\n", e.Time.Format(time.RFC3339), e.Level, e.Message, formatAttrs(e.Attrs)); err != nil {
 				s.log.Warn("diagnostics: recent-errors.log write failed", "notebook", slug, "err", err)
 				break
 			}
@@ -268,4 +268,23 @@ func (s *Server) adminHealthRows(ctx context.Context) []adminHealthRow {
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Slug < rows[j].Slug })
 	return rows
+}
+
+// formatAttrs renders a recent-log entry's attributes as sorted
+// " key=value" pairs (values quoted), so the bundle's recent-errors.log
+// says why and where something failed, not just that it did.
+func formatAttrs(attrs map[string]string) string {
+	if len(attrs) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&b, " %s=%q", k, attrs[k])
+	}
+	return b.String()
 }

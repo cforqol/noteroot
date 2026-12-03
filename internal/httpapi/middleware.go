@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -93,12 +95,19 @@ func RequestID(next http.Handler) http.Handler {
 	})
 }
 
+// requestIDFrom returns the ID RequestID stored on ctx ("" if none).
+func requestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(keyRequestID).(string)
+	return id
+}
+
 func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					log.Error("panic", "err", rec, "path", r.URL.Path)
+					log.Error("panic", "err", fmt.Sprint(rec), "method", r.Method, "path", r.URL.Path,
+						"request_id", requestIDFrom(r.Context()), "stack", string(debug.Stack()))
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 				}
 			}()
@@ -109,12 +118,59 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 
 type statusWriter struct {
 	http.ResponseWriter
-	code int
+	code  int
+	bytes int64
 }
 
 func (sw *statusWriter) WriteHeader(code int) {
 	sw.code = code
 	sw.ResponseWriter.WriteHeader(code)
+}
+
+func (sw *statusWriter) Write(p []byte) (int, error) {
+	n, err := sw.ResponseWriter.Write(p)
+	sw.bytes += int64(n)
+	return n, err
+}
+
+// Flush keeps streaming handlers (SSE, exports) working through the logger.
+func (sw *statusWriter) Flush() {
+	if f, ok := sw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (sw *statusWriter) Unwrap() http.ResponseWriter { return sw.ResponseWriter }
+
+// maxLoggedHeader bounds client-controlled values (X-Auth-User,
+// X-Forwarded-For) that end up in the request log.
+const maxLoggedHeader = 128
+
+func clip(s string) string {
+	if len(s) > maxLoggedHeader {
+		return s[:maxLoggedHeader] + "..."
+	}
+	return s
+}
+
+// requestLogLevel grades a finished request: failures are loud (5xx
+// Error, 4xx Warn) so they survive a raised NOTEROOT_LOG_LEVEL, while
+// health probes and static-asset hits are Debug noise.
+func requestLogLevel(path string, status int) slog.Level {
+	switch {
+	case status >= 500:
+		return slog.LevelError
+	case status >= 400:
+		return slog.LevelWarn
+	case path == "/healthz" || path == "/readyz":
+		return slog.LevelDebug
+	}
+	for _, p := range []string{"/n/", "/api/", "/hooks/", "/admin/"} {
+		if strings.HasPrefix(path, p) {
+			return slog.LevelInfo
+		}
+	}
+	return slog.LevelDebug
 }
 
 func clientIP(r *http.Request) string {
@@ -152,18 +208,29 @@ func Log(log *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+			finished := false
+			// Deferred so a panic (answered with a 500 by Recover, which sits
+			// outside this middleware) still leaves a request line.
+			defer func() {
+				status := sw.code
+				if !finished {
+					status = http.StatusInternalServerError
+				}
+				user, _ := r.Context().Value(keyUser).(string)
+				if user == "" {
+					user = r.Header.Get("X-Auth-User")
+				}
+				attrs := []any{"method", r.Method, "path", r.URL.Path,
+					"status", status, "dur_ms", time.Since(start).Milliseconds(),
+					"bytes", sw.bytes, "ip", clip(clientIP(r)),
+					"request_id", requestIDFrom(r.Context())}
+				if user != "" {
+					attrs = append(attrs, "user", clip(user))
+				}
+				log.Log(r.Context(), requestLogLevel(r.URL.Path, status), "req", attrs...)
+			}()
 			next.ServeHTTP(sw, r)
-			user, _ := r.Context().Value(keyUser).(string)
-			ip := clientIP(r)
-			attrs := []any{"method", r.Method, "path", r.URL.Path,
-				"status", sw.code, "dur_ms", time.Since(start).Milliseconds(),
-				"ip", ip}
-			if user != "" {
-				attrs = append(attrs, "user", user)
-			} else if r.Header.Get("X-Auth-User") != "" {
-				attrs = append(attrs, "user", r.Header.Get("X-Auth-User"))
-			}
-			log.Info("req", attrs...)
+			finished = true
 		})
 	}
 }

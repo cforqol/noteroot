@@ -49,7 +49,7 @@ func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, vault.ErrConflict):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "path already exists"})
 		default:
-			writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+			s.vaultError(w, r, err)
 		}
 		return
 	}
@@ -104,7 +104,7 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, vault.ErrEscapes):
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path escapes vault"})
 		default:
-			writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+			s.vaultError(w, r, err)
 		}
 		return
 	}
@@ -150,7 +150,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, vault.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such folder"})
 		} else {
-			writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+			s.vaultError(w, r, err)
 		}
 		return
 	}
@@ -163,7 +163,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	tr := vault.OpenTrash(v, nb.Layout.Trash())
 	entries, err := tr.Put(rel, vault.WriteOpts{Actor: actor})
 	if err != nil && !errors.Is(err, vault.ErrNotFound) {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 

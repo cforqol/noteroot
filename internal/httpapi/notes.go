@@ -164,7 +164,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 
 	src, err := v.Read(rel)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	_, modTime, _ := v.Stat(rel)
@@ -259,7 +259,7 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 	}
 	src, err := v.Read(rel)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	_, modTime, _ := v.Stat(rel)
@@ -267,6 +267,33 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Cache-Control", mutableCacheControl)
 	_, _ = w.Write(src)
+}
+
+// vaultError answers a failed vault operation. Sentinel errors are
+// ordinary client mistakes and stay quiet; anything else (disk full,
+// permissions, a rejected path) is logged once with the notebook, path
+// and request id, because the client only ever sees a generic message
+// (publicError) and statusFor maps the unknown to a 4xx.
+func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
+	if !isSentinel(err) {
+		s.log.Warn("vault operation failed", "err", err, "method", r.Method,
+			"notebook", r.PathValue("slug"), "path", r.URL.Query().Get("path"),
+			"request_id", requestIDFrom(r.Context()))
+	}
+	writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+}
+
+func isSentinel(err error) bool {
+	for _, sentinel := range []error{
+		vault.ErrNotFound, vault.ErrNotFile, vault.ErrEscapes,
+		vault.ErrTooLarge, vault.ErrConflict, vault.ErrOccupied,
+		state.ErrLocked, state.ErrNoLock,
+	} {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
 }
 
 func statusFor(err error) int {

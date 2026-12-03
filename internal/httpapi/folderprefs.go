@@ -28,7 +28,7 @@ func (s *Server) listFolderPrefs(w http.ResponseWriter, r *http.Request) {
 	}
 	prefs, err := folderprefs.Load(nb.Layout.FolderPrefs())
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"prefs": prefs})
@@ -66,7 +66,7 @@ func (s *Server) setFolderPref(w http.ResponseWriter, r *http.Request) {
 
 	pref := cleanFolderPref(req.Emoji, req.Color)
 	if _, err := folderprefs.Set(nb.Layout.FolderPrefs(), req.Path, pref); err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": req.Path, "emoji": pref.Emoji, "color": pref.Color})

@@ -166,3 +166,56 @@ func TestRingHandler_handleReturnsUnderlyingError(t *testing.T) {
 		t.Errorf("Handle() error = %v, want nil for a plain text handler", err)
 	}
 }
+
+func TestRecent_keepsRecordAndHandlerAttrs(t *testing.T) {
+	rec := NewRecent(5)
+	var buf bytes.Buffer
+	base := slog.NewJSONHandler(&buf, nil)
+	l := slog.New(Tee(base, rec)).With("notebook", "work").WithGroup("g")
+	l.Warn("boom", "err", "disk full", "n", 3)
+
+	got := rec.Snapshot()
+	if len(got) != 1 {
+		t.Fatalf("len = %d", len(got))
+	}
+	a := got[0].Attrs
+	if a["notebook"] != "work" || a["g.err"] != "disk full" || a["g.n"] != "3" {
+		t.Errorf("attrs = %v", a)
+	}
+}
+
+func TestRecent_flattensNestedGroupsAndSkipsEmpty(t *testing.T) {
+	rec := NewRecent(5)
+	l := slog.New(Tee(slog.NewJSONHandler(&bytes.Buffer{}, nil), rec))
+	l.Error("x", slog.Group("req", slog.String("id", "abc"), slog.Group("inner", slog.Int("k", 1))))
+	l.Error("y")
+	got := rec.Snapshot()
+	if got[0].Attrs["req.id"] != "abc" || got[0].Attrs["req.inner.k"] != "1" {
+		t.Errorf("attrs = %v", got[0].Attrs)
+	}
+	if got[1].Attrs != nil {
+		t.Errorf("no-attr record should have nil attrs, got %v", got[1].Attrs)
+	}
+}
+
+func TestRecent_capsLongAttrValues(t *testing.T) {
+	rec := NewRecent(5)
+	l := slog.New(Tee(slog.NewJSONHandler(&bytes.Buffer{}, nil), rec))
+	l.Error("x", "stack", string(make([]byte, 5000)))
+	if n := len(rec.Snapshot()[0].Attrs["stack"]); n > MaxAttrValueLen+3 {
+		t.Errorf("value len = %d, want capped near %d", n, MaxAttrValueLen)
+	}
+}
+
+func TestInvalidLevelWarns(t *testing.T) {
+	var buf bytes.Buffer
+	l := newWithWriter("bogus", &buf)
+	l.Info("hello")
+	out := buf.String()
+	if !bytes.Contains([]byte(out), []byte("invalid log level")) || !bytes.Contains([]byte(out), []byte("bogus")) {
+		t.Errorf("expected a warning naming the bad level, got %q", out)
+	}
+	if !bytes.Contains([]byte(out), []byte("hello")) {
+		t.Errorf("falls back to info, got %q", out)
+	}
+}

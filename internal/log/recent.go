@@ -13,7 +13,16 @@ type Entry struct {
 	Time    time.Time `json:"time"`
 	Level   string    `json:"level"`
 	Message string    `json:"message"`
+	// Attrs are the record's own and its logger's With(...) attributes
+	// (err, notebook, path, request_id, ...), flattened to strings with
+	// group names as dotted prefixes. Without them an entry such as
+	// "backup sweep: create failed" never said why or for which notebook.
+	Attrs map[string]string `json:"attrs,omitempty"`
 }
+
+// MaxAttrValueLen caps each captured attribute value so one huge value
+// (a panic stack, say) cannot dominate the bounded ring.
+const MaxAttrValueLen = 1024
 
 // Recent is a fixed-size, thread-safe ring buffer of the most recent
 // Warn-or-above log records, independent of wherever the logger
@@ -76,11 +85,43 @@ func Tee(h slog.Handler, recent *Recent) slog.Handler {
 type ringHandler struct {
 	slog.Handler
 	recent *Recent
+	prefix string            // open group names, "a.b."
+	attrs  map[string]string // accumulated With(...) attrs
+}
+
+func flatten(dst map[string]string, prefix string, a slog.Attr) {
+	a.Value = a.Value.Resolve()
+	if a.Value.Kind() == slog.KindGroup {
+		p := prefix
+		if a.Key != "" {
+			p += a.Key + "."
+		}
+		for _, g := range a.Value.Group() {
+			flatten(dst, p, g)
+		}
+		return
+	}
+	if a.Key == "" {
+		return
+	}
+	v := a.Value.String()
+	if len(v) > MaxAttrValueLen {
+		v = v[:MaxAttrValueLen] + "..."
+	}
+	dst[prefix+a.Key] = v
 }
 
 func (h *ringHandler) Handle(ctx context.Context, r slog.Record) error {
 	if h.recent != nil && r.Level >= slog.LevelWarn {
-		h.recent.add(Entry{Time: r.Time, Level: r.Level.String(), Message: r.Message})
+		e := Entry{Time: r.Time, Level: r.Level.String(), Message: r.Message}
+		if len(h.attrs) > 0 || r.NumAttrs() > 0 {
+			e.Attrs = make(map[string]string, len(h.attrs)+r.NumAttrs())
+			for k, v := range h.attrs {
+				e.Attrs[k] = v
+			}
+			r.Attrs(func(a slog.Attr) bool { flatten(e.Attrs, h.prefix, a); return true })
+		}
+		h.recent.add(e)
 	}
 	return h.Handler.Handle(ctx, r)
 }
@@ -90,9 +131,16 @@ func (h *ringHandler) Handle(ctx context.Context, r slog.Record) error {
 // actually logs through, and losing the tee there would silently stop
 // capturing most real call sites (anything using a derived logger).
 func (h *ringHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &ringHandler{Handler: h.Handler.WithAttrs(attrs), recent: h.recent}
+	merged := make(map[string]string, len(h.attrs)+len(attrs))
+	for k, v := range h.attrs {
+		merged[k] = v
+	}
+	for _, a := range attrs {
+		flatten(merged, h.prefix, a)
+	}
+	return &ringHandler{Handler: h.Handler.WithAttrs(attrs), recent: h.recent, prefix: h.prefix, attrs: merged}
 }
 
 func (h *ringHandler) WithGroup(name string) slog.Handler {
-	return &ringHandler{Handler: h.Handler.WithGroup(name), recent: h.recent}
+	return &ringHandler{Handler: h.Handler.WithGroup(name), recent: h.recent, prefix: h.prefix + name + ".", attrs: h.attrs}
 }

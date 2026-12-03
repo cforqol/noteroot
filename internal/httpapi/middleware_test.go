@@ -1,12 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"noteroot/internal/config"
+	"noteroot/internal/vault"
 )
 
 func TestRequestID_setsHeader(t *testing.T) {
@@ -280,5 +285,141 @@ func TestSecurityHeaders_allowsSameOriginFramingOnly(t *testing.T) {
 	}
 	if strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Errorf("CSP = %q, must not forbid same-origin framing", csp)
+	}
+}
+
+// capture returns a logger writing JSON lines into the returned buffer.
+func captureLogger() (*slog.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})), &buf
+}
+
+func lastLine(buf *bytes.Buffer) map[string]any {
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	m := map[string]any{}
+	_ = json.Unmarshal(lines[len(lines)-1], &m)
+	return m
+}
+
+func runLogged(h http.HandlerFunc, path string) (*bytes.Buffer, *httptest.ResponseRecorder) {
+	l, buf := captureLogger()
+	rec := httptest.NewRecorder()
+	Chain(h, RequestID, Log(l)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	return buf, rec
+}
+
+func TestLog_levelFollowsStatusAndCarriesRequestID(t *testing.T) {
+	cases := []struct {
+		status int
+		level  string
+	}{{200, "INFO"}, {404, "WARN"}, {500, "ERROR"}}
+	for _, c := range cases {
+		buf, rec := runLogged(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(c.status) }, "/n/x/note")
+		line := lastLine(buf)
+		if line["level"] != c.level {
+			t.Errorf("status %d logged at %v, want %s", c.status, line["level"], c.level)
+		}
+		if line["request_id"] != rec.Header().Get("X-Request-Id") || line["request_id"] == "" {
+			t.Errorf("request_id = %v, header = %q", line["request_id"], rec.Header().Get("X-Request-Id"))
+		}
+	}
+}
+
+func TestLog_recordsBytesWritten(t *testing.T) {
+	buf, _ := runLogged(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("hello")) }, "/n/x/note")
+	if lastLine(buf)["bytes"] != float64(5) {
+		t.Errorf("bytes = %v", lastLine(buf)["bytes"])
+	}
+}
+
+func TestLog_noiseIsDebug(t *testing.T) {
+	for _, p := range []string{"/healthz", "/readyz", "/app.js", "/"} {
+		buf, _ := runLogged(func(w http.ResponseWriter, r *http.Request) {}, p)
+		if lastLine(buf)["level"] != "DEBUG" {
+			t.Errorf("%s logged at %v, want DEBUG", p, lastLine(buf)["level"])
+		}
+	}
+	// ...but a failing static/health request is still surfaced.
+	buf, _ := runLogged(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }, "/healthz")
+	if lastLine(buf)["level"] != "ERROR" {
+		t.Errorf("failing /healthz logged at %v", lastLine(buf)["level"])
+	}
+}
+
+func TestLog_panicStillProducesRequestLineAs500(t *testing.T) {
+	l, buf := captureLogger()
+	h := Chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { panic("kaboom") }),
+		RequestID, Recover(l), Log(l))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/n/x/note", nil))
+
+	var req, pan map[string]any
+	for _, ln := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		m := map[string]any{}
+		_ = json.Unmarshal(ln, &m)
+		switch m["msg"] {
+		case "req":
+			req = m
+		case "panic":
+			pan = m
+		}
+	}
+	if req == nil || req["status"] != float64(500) || req["level"] != "ERROR" {
+		t.Errorf("req line = %v", req)
+	}
+	if pan == nil {
+		t.Fatal("no panic line")
+	}
+	if pan["request_id"] != rec.Header().Get("X-Request-Id") || pan["method"] != "GET" {
+		t.Errorf("panic missing context: %v", pan)
+	}
+	if s, _ := pan["stack"].(string); !strings.Contains(s, "goroutine") {
+		t.Errorf("panic has no stack: %v", pan["stack"])
+	}
+}
+
+func TestStatusWriter_flushAndUnwrap(t *testing.T) {
+	rec := httptest.NewRecorder()
+	sw := &statusWriter{ResponseWriter: rec, code: 200}
+	sw.Flush()
+	if !rec.Flushed {
+		t.Error("Flush not forwarded")
+	}
+	if sw.Unwrap() != http.ResponseWriter(rec) {
+		t.Error("Unwrap wrong")
+	}
+}
+
+func TestLog_truncatesSpoofableHeaders(t *testing.T) {
+	l, buf := captureLogger()
+	req := httptest.NewRequest(http.MethodGet, "/n/x/note", nil)
+	req.Header.Set("X-Auth-User", strings.Repeat("u", 500))
+	req.Header.Set("X-Forwarded-For", strings.Repeat("1", 500))
+	Log(l)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
+	line := lastLine(buf)
+	if len(line["user"].(string)) > 131 || len(line["ip"].(string)) > 131 {
+		t.Errorf("not truncated: user=%d ip=%d", len(line["user"].(string)), len(line["ip"].(string)))
+	}
+}
+
+func TestVaultError_logsOnlyUnexpectedFailures(t *testing.T) {
+	l, buf := captureLogger()
+	s := &Server{log: l}
+	req := httptest.NewRequest(http.MethodPut, "/n/work/note?path=a.md", nil)
+	req.SetPathValue("slug", "work")
+	rec := httptest.NewRecorder()
+	s.vaultError(rec, req, vault.ErrNotFound)
+	if rec.Code != 404 || buf.Len() != 0 {
+		t.Errorf("sentinel: code=%d logged=%q", rec.Code, buf.String())
+	}
+	rec = httptest.NewRecorder()
+	s.vaultError(rec, req, errors.New("write /secret/abs/path: no space left on device"))
+	line := lastLine(buf)
+	if line["level"] != "WARN" || line["notebook"] != "work" || line["method"] != "PUT" ||
+		!strings.Contains(line["err"].(string), "no space left") {
+		t.Errorf("log line = %v", line)
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Errorf("response leaked the path: %s", rec.Body.String())
 	}
 }

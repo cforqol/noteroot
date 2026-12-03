@@ -57,7 +57,7 @@ func (s *Server) moveNote(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, vault.ErrEscapes):
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path escapes vault"})
 		default:
-			writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+			s.vaultError(w, r, err)
 		}
 		return
 	}

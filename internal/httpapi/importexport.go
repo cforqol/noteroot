@@ -186,7 +186,7 @@ func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 	v := vault.Open(nb.Layout.Vault())
 	content, err := v.Read(path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -1104,7 +1104,7 @@ func (s *Server) exportNoteHTML(w http.ResponseWriter, r *http.Request) {
 	v := vault.Open(nb.Layout.Vault())
 	content, err := v.Read(path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 

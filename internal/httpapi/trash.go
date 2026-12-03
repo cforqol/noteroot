@@ -50,7 +50,7 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -297,7 +297,7 @@ func (s *Server) restoreTrashFolder(w http.ResponseWriter, r *http.Request) {
 	v := vault.Open(nb.Layout.Vault())
 	restored, skipped, err := vault.OpenTrash(v, nb.Layout.Trash()).RestoreUnder(folder)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if len(restored) > 0 {
@@ -342,7 +342,7 @@ func (s *Server) deleteTrashFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).DeleteUnder(folder)
 	if err != nil && n == 0 {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if err != nil {

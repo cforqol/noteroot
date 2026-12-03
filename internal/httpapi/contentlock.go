@@ -196,7 +196,7 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 	}
 	rel, err := lockPath(kind, req.Path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if len(req.Password) < lock.MinPasswordLen {
@@ -266,7 +266,7 @@ func (s *Server) deleteContentLock(w http.ResponseWriter, r *http.Request) {
 	k, _ := normalizeKind(kind, rel)
 	norm, err := lockPath(k, rel)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if !s.lockGuard(w, r, slug, norm) {
@@ -313,7 +313,7 @@ func (s *Server) unlockContentLock(w http.ResponseWriter, r *http.Request) {
 	kind, _ := normalizeKind(req.Kind, req.Path)
 	norm, err := lockPath(kind, req.Path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -388,7 +388,7 @@ func (s *Server) relockContentLock(w http.ResponseWriter, r *http.Request) {
 	kind, _ := normalizeKind(req.Kind, req.Path)
 	norm, err := lockPath(kind, req.Path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	ls, ok := s.openLockState(r, slug)
@@ -436,7 +436,7 @@ func (s *Server) contentLockStatus(w http.ResponseWriter, r *http.Request) {
 	kind, _ := normalizeKind(r.URL.Query().Get("kind"), r.URL.Query().Get("path"))
 	rel, err := lockPath(kind, r.URL.Query().Get("path"))
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	ls, ok := s.openLockState(r, slug)
