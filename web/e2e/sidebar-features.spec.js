@@ -205,3 +205,29 @@ test('#144 the root row also opens its menu with a right-click', async ({ page }
   await page.locator('#tree .root-zone').click({ button: 'right' });
   await expect(page.locator('.ctx-menu .ctx-item').first()).toContainText('Cache all notes for offline');
 });
+
+test('#145 Settings groups its sections under headings and the nav still jumps to each', async ({ page }) => {
+  await openApp(page);
+  await page.click('#settingsbtn');
+
+  const groups = await page.locator('.settings-nav .settings-nav-group').allTextContents();
+  expect(groups).toEqual(['Interface', 'Writing', 'Notebook', 'Security', 'Extensions', 'System']);
+  await expect(page.locator('.settings-nav .settings-nav-group').first()).toBeVisible();
+
+  const nav = await page.locator('.settings-nav button').evaluateAll((bs) => bs.map((b) => b.dataset.target));
+  const body = await page.locator('#settings-body > .settings-section').evaluateAll((ss) => ss.map((s) => s.id));
+  expect(body).toEqual(nav);
+
+  await page.click('.settings-nav button[data-target="set-encryption"]');
+  await expect(page.locator('.settings-nav button[data-target="set-encryption"]')).toHaveClass(/active/);
+  await expect(page.locator('#set-encryption')).toBeInViewport();
+
+  // The last entry stays reachable: the taller nav scrolls inside the dialog.
+  await page.click('.settings-nav button[data-target="set-about"]');
+  await expect(page.locator('#set-about')).toBeInViewport();
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(page.locator('.settings-nav .settings-nav-group').first()).toBeVisible();
+  await page.click('.settings-nav button[data-target="set-about"]');
+  await expect(page.locator('#set-about')).toBeInViewport();
+});

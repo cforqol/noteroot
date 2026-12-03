@@ -354,6 +354,24 @@ note** (adopts whatever you are reading), a free-text path field
 A path whose file no longer exists falls back to the empty state. Stored
 per notebook in the browser (`nr.homepage`).
 
+## Settings
+
+The ⚙ button opens the Settings dialog. Its left-hand nav (a scrolling row on
+phones) groups the sections under six non-clickable headings, and the dialog
+body lists the sections in the same order (#145):
+
+| Group | Sections |
+|---|---|
+| Interface | Appearance, Localization, Sidebar, Status bar, Startpage |
+| Writing | Editor, Shortcuts, Templates, Daily notes, Attachments |
+| Notebook | Data, Trash, Offline |
+| Security | Lock, Encryption |
+| Extensions | Integrations, Plugins |
+| System | Server, About |
+
+The headings are labels only; each section keeps its name, `set-*` id and
+contents.
+
 ## Appearance and layout
 
 - **Theme**: the header button cycles *auto → light → dark → Solarized Light →
