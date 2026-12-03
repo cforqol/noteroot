@@ -592,3 +592,12 @@ export function disableEncryption(slug, password, f) {
 export function resumeEncryption(slug, password, f) {
   return postPassword(slug, 'resume', { password }, f);
 }
+
+/**
+ * A trashed note's read-only preview: `{name, origPath, title, html, deletedAt,
+ * expiresAt?}`. `name` is the trash entry name from listTrash(). There is no
+ * way to write to a trashed note through this API.
+ */
+export function getTrashedNote(slug, name, f) {
+  return request('GET', `/n/${enc(slug)}/trash/note?name=${enc(name)}`, {}, f);
+}

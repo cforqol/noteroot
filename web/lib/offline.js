@@ -298,3 +298,49 @@ export const OFFLINE_CACHE_HEADER_VALUE = 'offline-cache';
 export function syncOnlineFromResponse(r) {
   setOnline(r?.headers?.get?.(OFFLINE_CACHE_HEADER) !== OFFLINE_CACHE_HEADER_VALUE);
 }
+
+/**
+ * Fetch every path through `fetchOne` so the service worker (or
+ * cacheIfUncontrolled) keeps a copy, a few at a time. A failing note is
+ * counted and skipped; it never stops the run. The run ends early when
+ * `signal` aborts or the connection drops, and the result says which.
+ * Already-cached notes are simply fetched again: a re-run is how a stale
+ * copy is refreshed, and it is safe to repeat.
+ *
+ * @param {string[]} paths
+ * @param {(path:string) => Promise<unknown>} fetchOne
+ * @param {{concurrency?:number, signal?:AbortSignal, onProgress?:(p:{done:number,failed:number,total:number}) => void}} [o]
+ * @returns {Promise<{total:number, done:number, failed:number, cancelled:boolean, offline:boolean}>}
+ */
+export async function precacheNotes(paths, fetchOne, { concurrency = 3, signal, onProgress } = {}) {
+  const total = paths.length;
+  const res = { total, done: 0, failed: 0, cancelled: false, offline: false };
+  const workers = Math.max(1, Math.min(Math.floor(concurrency) || 1, 8));
+  let next = 0;
+
+  const shouldStop = () => {
+    if (signal && signal.aborted) { res.cancelled = true; return true; }
+    if (!isOnline()) { res.offline = true; return true; }
+    return false;
+  };
+
+  const worker = async () => {
+    while (next < total) {
+      if (shouldStop()) return;
+      const path = paths[next];
+      next += 1;
+      try {
+        await fetchOne(path);
+      } catch {
+        res.failed += 1;
+      }
+      res.done += 1;
+      try {
+        if (onProgress) onProgress({ done: res.done, failed: res.failed, total });
+      } catch { /* a broken progress display must not stop caching */ }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(workers, total) }, worker));
+  return res;
+}

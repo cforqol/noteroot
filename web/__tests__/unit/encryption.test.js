@@ -127,3 +127,19 @@ describe('encryption display helpers', () => {
     expect(MIN_PASSWORD_LEN).toBe(8);
   });
 });
+
+describe('getTrashedNote', () => {
+  test('GETs the preview by trash entry name', async () => {
+    const { getTrashedNote } = await import('../../lib/notes-api.js');
+    const f = mockFetch([{ status: 200, body: { html: '<p>x</p>', origPath: 'a.md' } }]);
+    expect((await getTrashedNote('my nb', 'a b_c.md', f)).origPath).toBe('a.md');
+    expect(f.calls[0].url).toBe('/n/my%20nb/trash/note?name=a%20b_c.md');
+    expect(f.calls[0].init.method).toBe('GET');
+  });
+});
+
+describe('describeJob with an unknown state', () => {
+  test('says nothing rather than guessing', () => {
+    expect(describeJob({ state: 'queued', direction: 'encrypt' })).toBe('');
+  });
+});

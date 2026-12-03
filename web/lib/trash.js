@@ -130,3 +130,15 @@ export function sortTrashEntries(entries, { by = 'title', dir = 'asc' } = {}, no
   }
   return list;
 }
+
+/**
+ * The banner over a trashed note that is open for viewing. It is
+ * read-only by construction; the wording says so and when it goes.
+ *
+ * @param {{origPath?:string, name:string, expiresAt?:number}} entry
+ * @param {number} [now] unix milliseconds
+ */
+export function trashedNoticeText(entry, now = Date.now()) {
+  const expiry = describeExpiry(entry.expiresAt, now);
+  return `In the trash — read-only. ${entry.origPath || entry.name}${expiry ? ` · ${expiry}` : ''}`;
+}

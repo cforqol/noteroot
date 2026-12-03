@@ -4,7 +4,7 @@
 import {
   RETENTION_NEVER, DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS,
   RETENTION_CHOICES, normalizeRetention, describeRetention, describeExpiry, retentionChoices,
-  daysLeft, compareTrashTitles, sortTrashEntries,
+  daysLeft, compareTrashTitles, sortTrashEntries, trashedNoticeText,
 } from '../../lib/trash.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -195,5 +195,19 @@ describe('sortTrashEntries', () => {
   test('falls back to name when origPath is absent', () => {
     const list = [{ name: '13.md' }, { name: '2.md' }];
     expect(sortTrashEntries(list, { by: 'title' }).map((e) => e.name)).toEqual(['2.md', '13.md']);
+  });
+});
+
+describe('trashedNoticeText', () => {
+  const NOW = Date.UTC(2026, 11, 3);
+  test('says it is read-only, names the note and the deadline', () => {
+    const t = trashedNoticeText({ origPath: 'a/b.md', name: 'a_b.md', expiresAt: (NOW + 5 * DAY) / 1000 }, NOW);
+    expect(t).toBe('In the trash — read-only. a/b.md · deletes in 5 days');
+  });
+  test('omits the deadline when the notebook never purges', () => {
+    expect(trashedNoticeText({ origPath: 'a.md', name: 'a.md' }, NOW)).toBe('In the trash — read-only. a.md');
+  });
+  test('falls back to the entry name', () => {
+    expect(trashedNoticeText({ name: 'x.md' }, NOW)).toBe('In the trash — read-only. x.md');
   });
 });

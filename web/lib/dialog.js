@@ -234,6 +234,7 @@ export function showMenu(x, y, items, doc = document) {
     b.className = item.danger ? 'ctx-item danger' : 'ctx-item';
     b.setAttribute('role', 'menuitem');
     b.textContent = item.label;
+    if (item.disabled) b.disabled = true;
     b.addEventListener('click', () => {
       close();
       item.onSelect();

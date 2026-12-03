@@ -1401,3 +1401,22 @@ body.offline .online-dot { background: var(--danger); }
   .pomo-widget.pomo-flash { animation: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
   #pomo-toggle.running::after { animation: none; }
 }
+
+/* #142: a trashed note opened for viewing */
+.trash-item .trash-path { cursor: pointer; }
+.trash-item.active { background: var(--accent-soft); }
+.trash-item.active .trash-path { font-weight: 600; color: var(--accent); }
+.trash-banner {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 10px;
+  border: 1px solid var(--warn); border-radius: var(--radius); background: var(--accent-soft); font-size: 13px;
+}
+.trash-banner-text { flex: 1; min-width: 12em; }
+
+/* #143: daily-note rows carry the same dot and ⋯ button as tree rows */
+.daily-note-item .row-menu { flex: none; }
+.daily-note-item:hover .row-menu, .daily-note-item:focus-within .row-menu { opacity: 1; }
+
+/* #144: the root row's ⋯ button */
+.root-zone { display: flex; align-items: center; gap: 4px; }
+.root-zone .root-node { flex: 1; min-width: 0; }
+.root-zone:hover .row-menu, .root-zone:focus-within .row-menu { opacity: 1; }

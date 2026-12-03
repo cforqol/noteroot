@@ -49,6 +49,7 @@ const STATIC_ASSETS = [
   "/lib/trash.js",
   "/lib/tree.js",
   "/lib/tree-view.js",
+  "/lib/daily-notes.js",
   "/lib/ui-plugins.js",
   "/lib/upload.js",
   "/lib/vim-editor.js",

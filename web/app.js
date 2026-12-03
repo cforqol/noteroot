@@ -45,7 +45,7 @@ import {
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -53,8 +53,9 @@ import {
 } from '/lib/transfer.js';
 import { renderHelp, isTypingTarget, shortcutFor } from '/lib/help.js';
 import {
-  RETENTION_NEVER, normalizeRetention, describeRetention, retentionChoices, daysLeft, sortTrashEntries,
+  RETENTION_NEVER, normalizeRetention, describeRetention, retentionChoices, daysLeft, sortTrashEntries, trashedNoticeText,
 } from '/lib/trash.js';
+import { renderDailyNotes } from '/lib/daily-notes.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
   getPlacement, setPlacement, togglePlacement, applyPlacement,
@@ -478,6 +479,7 @@ async function refreshNoteCacheStatus() {
   if (slug !== mySlug) return; // switched notebooks while this was in flight
   noteCacheTimestamps = map;
   drawTree();
+  drawDailyNotes();
 }
 
 // --- sidebar: tags (modal list of the notes carrying a tag) ---
@@ -604,7 +606,207 @@ function drawBookmarks() {
   }
 }
 
+// --- sidebar root menu: cache the whole notebook for offline (#144) ---
+
+/** The running "cache all notes" job, if any: one at a time. */
+let cacheJob = null;
+
+function cancelCacheJob() {
+  if (cacheJob) cacheJob.ctl.abort();
+}
+
+/** Why caching cannot start right now, or "" when it can. */
+function cacheAllBlocker() {
+  if (!isOnline()) return "you are offline";
+  if (notebookLock.locked && !notebookLock.unlocked) return "locked";
+  if (encryptionState && encryptionState.enabled && encryptionState.locked) return "locked";
+  return "";
+}
+
+function showRootMenu(x, y) {
+  if (!slug) return;
+  const items = [];
+  if (cacheJob) {
+    items.push({
+      label: `Stop caching (${cacheJob.done} of ${cacheJob.total})`,
+      onSelect: cancelCacheJob,
+    });
+  } else {
+    const why = cacheAllBlocker();
+    items.push({
+      label: why ? `Cache all notes for offline (${why})` : "Cache all notes for offline",
+      disabled: !!why,
+      onSelect: cacheAllNotes,
+    });
+  }
+  showMenu(x, y, items);
+}
+
+/**
+ * Fetch every note the way opening it would (rendered view and source),
+ * so the service worker keeps a copy of each and the tree dots turn
+ * green. Safe to repeat: a second run just refreshes the copies.
+ */
+async function cacheAllNotes() {
+  if (!slug || cacheJob) return;
+  const why = cacheAllBlocker();
+  if (why) { toast(`Cannot cache notes: ${why}.`, true); return; }
+  const mySlug = slug;
+  const paths = notePathsInOrder();
+  if (!paths.length) { toast("This notebook has no notes to cache."); return; }
+
+  const ctl = new AbortController();
+  const job = { ctl, done: 0, total: paths.length };
+  cacheJob = job;
+  let refreshedAt = 0;
+  toast(`Caching ${paths.length} note${paths.length === 1 ? "" : "s"} for offline…`);
+  const res = await precacheNotes(paths, async (p) => {
+    if (slug !== mySlug) { ctl.abort(); return; }
+    await Promise.all([notesApi.getNote(mySlug, p), notesApi.getSource(mySlug, p)]);
+  }, {
+    signal: ctl.signal,
+    onProgress: ({ done, total }) => {
+      job.done = done;
+      toast(`Caching for offline… ${done} of ${total}`);
+      if (done - refreshedAt >= 10 && slug === mySlug) {
+        refreshedAt = done;
+        refreshNoteCacheStatus();
+      }
+    },
+  });
+  cacheJob = null;
+  if (slug === mySlug) {
+    await refreshNoteCacheStatus();
+    updateOfflineCacheSize();
+  }
+  const cached = res.done - res.failed;
+  if (res.cancelled || ctl.signal.aborted) toast(`Stopped: ${cached} of ${res.total} notes cached.`);
+  else if (res.offline) toast(`Went offline: ${cached} of ${res.total} notes cached.`, true);
+  else if (res.failed) toast(`Cached ${cached} of ${res.total} notes; ${res.failed} could not be read (locked or removed).`, true);
+  else toast(`Cached all ${res.total} notes for offline.`);
+}
+
+// --- a trashed note, open for viewing only (#142) ---
+//
+// The note is not "current": current/lastNote stay null, so every path
+// that edits (the Edit button and shortcut, saving, task checkboxes,
+// rename, delete-from-tree, refresh-note) has nothing to act on. The
+// server has no write route for a trashed note either.
+
+/** Trash entry name of the note on screen, or null. */
+let trashedOpen = null;
+
+function syncTrashActive() {
+  document.querySelectorAll("#trash-sidebar-list .trash-item").forEach((el) => {
+    el.classList.toggle("active", el.dataset.name === trashedOpen);
+  });
+}
+
+function trashBanner(en) {
+  const bar = document.createElement("div");
+  bar.className = "trash-banner";
+  bar.setAttribute("role", "status");
+  const text = document.createElement("span");
+  text.className = "trash-banner-text";
+  text.textContent = trashedNoticeText(en);
+  const restore = document.createElement("button");
+  restore.type = "button";
+  restore.className = "btn small";
+  restore.id = "trash-banner-restore";
+  restore.textContent = "Restore";
+  restore.onclick = () => guarded(async () => {
+    const res = await notesApi.restoreTrash(slug, en.name);
+    toast(`Restored ${res.path}`);
+    await refreshTree();
+    await refreshTrashSection();
+    await openNote(res.path, null);
+  });
+  const forget = document.createElement("button");
+  forget.type = "button";
+  forget.className = "btn small danger";
+  forget.id = "trash-banner-delete";
+  forget.textContent = "Delete permanently";
+  forget.onclick = () => guarded(async () => {
+    const ok = await confirmDialog({
+      title: "Delete permanently",
+      message: `Delete “${en.origPath || en.name}” for good? This cannot be undone.`,
+      okLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    await notesApi.deleteTrashEntry(slug, en.name);
+    toast(`Deleted ${en.origPath || en.name}`);
+    closeNote();
+    await refreshTrashSection();
+  });
+  bar.append(text, restore, forget);
+  return bar;
+}
+
+async function openTrashedNote(en) {
+  if (!slug) return;
+  if (editing) {
+    const left = editing.path;
+    if (!(await flushEditor())) toast(`Could not save “${left}”; your changes are kept as a draft in this browser.`, true);
+    closeEditorNow();
+  }
+  const seq = ++openSeq;
+  let n;
+  try {
+    n = await notesApi.getTrashedNote(slug, en.name);
+  } catch (e) {
+    if (seq === openSeq) toast(e.message, true);
+    return;
+  }
+  if (seq !== openSeq) return;
+
+  current = null;
+  lastNote = null;
+  document.querySelectorAll(".node.active").forEach((el) => el.classList.remove("active"));
+  const body = document.createElement("div");
+  body.className = "trash-note-body";
+  body.innerHTML = rewriteImageThumbs(n.html || "", slug, { maxWidth: 800, maxHeight: 600 });
+  // Task-list boxes render disabled; they stay that way (no activateTaskCheckboxes).
+  body.querySelectorAll("input[type=checkbox]").forEach((c) => { c.disabled = true; });
+  $("note").replaceChildren(trashBanner(en), body);
+  applyExternalLinkTargets(body);
+  renderMermaid(body);
+  renderCodeHighlighting(body);
+  wrapTables(body);
+  attachImgLightbox(body);
+  setupHeadingFolds(body);
+  trashedOpen = en.name;
+  setView("trash");
+  syncTrashActive();
+  $("note").scrollTop = 0;
+  document.title = `${n.title || en.origPath || en.name} (trash) — noteroot`;
+  setStatus("Read", { text: null });
+  if (isPhone()) setDrawer(false);
+}
+
 // --- sidebar: daily notes ---
+
+// What the last refresh fetched, so a cache-status change (or opening
+// another note) can redraw the list without another tree request.
+let dailyNotesData = { folder: "daily", notes: [] };
+
+/**
+ * Daily notes are regular notes, so their rows carry what tree rows
+ * carry: the offline-cache dot (#143) and the same actions menu, which
+ * is where Delete lives.
+ */
+function drawDailyNotes() {
+  const list = $("daily-notes-list");
+  if (!list) return;
+  renderDailyNotes(list, dailyNotesData.notes, {
+    folder: dailyNotesData.folder,
+    current,
+    cacheTimestamps: noteCacheTimestamps,
+    onOpen: (note) => openNote(note.path, null),
+    onMenu: showNodeMenu,
+  });
+}
+
 async function refreshDailyNotes() {
   const section = $("daily-notes-section");
   const list = $("daily-notes-list");
@@ -641,25 +843,8 @@ async function refreshDailyNotes() {
   $("daily-notes-label").textContent = `Daily Notes - ${folder}`;
   $("daily-notes-count").textContent = `(${notes.length})`;
 
-  list.replaceChildren();
-  if (!notes.length) {
-    const p = document.createElement("p");
-    p.className = "muted small";
-    p.textContent = "No daily notes yet. Click 📅 to create today's note.";
-    list.append(p);
-  }
-  for (const note of notes) {
-    const item = document.createElement("div");
-    item.className = "daily-note-item" + (note.path === current ? " active" : "");
-    const link = document.createElement("a");
-    link.href = "#";
-    link.className = "daily-note-link";
-    link.textContent = note.path.replace(folder + '/', '').replace(/\.md$/, '');
-    link.title = note.path;
-    link.onclick = (e) => { e.preventDefault(); openNote(note.path, null); };
-    item.append(link);
-    list.append(item);
-  }
+  dailyNotesData = { folder, notes };
+  drawDailyNotes();
   section.hidden = false;
   drawDailyNotesCollapsed();
 }
@@ -1039,6 +1224,7 @@ function drawTree() {
       drawTree();
     },
     onMenu: showNodeMenu,
+    onRootMenu: showRootMenu,
     onDropNote: async (notePath, folderPath) => {
       await guarded(async () => {
         const r = cleanRelPath(joinPath(folderPath, baseName(notePath)));
@@ -1247,6 +1433,8 @@ function setView(next) {
   $("notemenu").hidden = next !== "read" && next !== "edit";
   // The panel describes the open note; anything else leaves it empty.
   if (next !== "read") clearReadPane();
+  // A trashed note is on screen only in the "trash" view.
+  if (next !== "trash" && trashedOpen) { trashedOpen = null; syncTrashActive(); }
 }
 
 async function openNote(path, btn) {
@@ -2350,6 +2538,7 @@ async function loadTree(s) {
   $("content").classList.remove("split");
   $("split-pane").hidden = true;
   $("splitbtn").setAttribute("aria-pressed", "false");
+  cancelCacheJob(); // a running cache-all belongs to the notebook being left
   slug = s;
   setLastNotebook(s); // #115: reopen this notebook on the next visit
   current = null;
@@ -5117,6 +5306,8 @@ function drawTrashList() {
 function trashRow(en) {
   const item = document.createElement("div");
   item.className = "trash-item";
+  item.dataset.name = en.name;
+  if (en.name === trashedOpen) item.classList.add("active");
   const daysLeftEl = document.createElement("span");
   daysLeftEl.className = "trash-days-left";
   if (trashRetention !== RETENTION_NEVER) {
@@ -5127,6 +5318,13 @@ function trashRow(en) {
   path.className = "trash-path";
   path.textContent = en.origPath || en.name;
   path.title = `${en.origPath || en.name} — deleted ${formatDateTime(new Date(en.deletedAt * 1000), effectiveTimezone())}`;
+  // Click to view (read-only, #142).
+  path.setAttribute("role", "button");
+  path.tabIndex = 0;
+  path.onclick = () => openTrashedNote(en);
+  path.onkeydown = (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTrashedNote(en); }
+  };
 
   const restore = document.createElement("button");
   restore.className = "btn small icon-btn ghost";
@@ -6946,7 +7144,7 @@ window.addEventListener("keydown", (e) => {
   // Esc on the homepage itself does nothing: closing it would just
   // reopen it.
   else if (!editing && !isTypingTarget(e.target) && view !== "empty"
-    && current !== resolveHomepage(getHomepage(slug))) closeNote();
+    && (view === "trash" || current !== resolveHomepage(getHomepage(slug)))) closeNote();
 });
 
 // --- reader vim navigation (j/k) ---

@@ -59,6 +59,15 @@ and in code comments:
   the notebook root.
 - Each **note** row (not folders) carries a small offline-cache status dot to
   the left of its title — see [Offline mode](#offline-mode), below.
+- The **`/ root`** row at the top of the tree has its own ⋯ button and
+  right-click menu with **Cache all notes for offline** — see
+  [Offline mode](#offline-mode), below.
+- **Daily Notes** entries behave like tree notes: the same cache-status dot,
+  plus a ⋯ button and right-click menu that is the regular note menu (Open,
+  Open in split pane, Pin, Rename, Move, Set source URL, Download, the lock
+  items, *Delete note…*). Deleting moves the note to the trash with the
+  usual confirmation, and the Daily Notes list, its count and the Trash
+  section update.
 
 ## Trash
 
@@ -81,6 +90,24 @@ trash** button.
 - `Ctrl`/`Cmd+Shift+T` ("Reveal trash section" in Settings → Shortcuts)
   unfolds the section and focuses it.
 
+### Viewing a trashed note
+
+Click a trashed note's title (or focus it and press `Enter`/`Space`) to open
+it **for viewing only**, without restoring it. It is rendered from the
+server's `GET /n/{slug}/trash/note` preview, so wikilinks appear as plain
+text. A banner above it reads *In the trash — read-only. `<path>` · deletes
+in N days* and carries **Restore** and **Delete permanently** buttons.
+
+- The note is not the current note: the **Edit** button and edit shortcut,
+  the note menu, history, copy and reload, and saving are all unavailable;
+  task-list checkboxes stay disabled; no write request can be made from
+  this view.
+- **Restore** puts the note back and reopens it as a normal, editable note.
+  **Delete permanently** asks for confirmation first.
+- The row stays highlighted while its note is open. Opening any other note,
+  or pressing `Esc`, leaves the trash view. If you were editing, that
+  session is saved first, exactly as when opening another note.
+
 ## Create, rename, move, delete
 
 | Action | How | Notes |
@@ -89,7 +116,7 @@ trash** button.
 | New folder | **+ Folder**, or ⋯ → *New folder here* | Empty folders are real and show in the sidebar. |
 | Rename / move | ⋯ → *Rename / move…* | Type the new full path; slashes move between folders. Folders move with all contents; note ids (and so wikilinks) are preserved. |
 | Delete | ⋯ → *Delete…* | Notes go to the trash. A folder's notes are trashed individually and the folder is removed. |
-| Restore | Trash section (sidebar) → restore icon | Puts the note back at its original path, recreating folders as needed. |
+| Restore | Trash section (sidebar) → restore icon, or the banner's *Restore* while viewing a trashed note | Puts the note back at its original path, recreating folders as needed. |
 | Retention | ⚙ Settings → *Trash* | Choose how long trashed notes are kept: **Never** (retain forever), a fixed number of **days** (default 30), or **After 3650 days** (~10 years). Trashed notes matching their expiry are automatically removed. The Trash section shows each entry's days left and offers restore and permanent-delete buttons per row. |
 
 **Drag-and-drop a note to a folder**: grab any note row in the sidebar and drop it onto any folder row to move it there. The note keeps its filename; if a file with the same name already exists in the target folder the server returns an error and the tree is unchanged.
@@ -397,7 +424,20 @@ a write can land (ADR 0001).
   the attachment manager's own status icons (see Attachments → Manager,
   above), though the two track unrelated things: this dot is about whether
   *this browser* has a current offline copy of the note, not about the
-  attachment's integrity on the server.
+  attachment's integrity on the server. Daily Notes entries carry the same
+  dot with the same tooltips, and it updates when notes get cached.
+- **Cache all notes for offline** — the `/ root` row's ⋯ button or
+  right-click menu. It fetches every note's rendered view and source, three
+  at a time, so the service worker keeps a copy of each and the dots turn
+  green. Progress and result toasts report how it went. While it runs the
+  menu item reads *Stop caching (n of N)*; only one job runs at a time, and
+  stopping keeps what was already cached. The item is disabled, with the
+  reason shown, while offline or when the notebook is locked (content lock,
+  or encrypted and locked). Notes that cannot be read (locked or removed)
+  are counted in the result toast but do not stop the job. It stops by
+  itself if the connection drops or you switch notebook. It is safe to
+  re-run — that refreshes the copies. The resulting size shows under
+  Settings → Offline.
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),
