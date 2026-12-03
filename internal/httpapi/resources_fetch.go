@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	rlog "noteroot/internal/log"
 	"noteroot/internal/resources"
 )
 
@@ -91,6 +92,11 @@ func (s *Server) fetchResource(w http.ResponseWriter, r *http.Request) {
 	upstream.Header.Set("User-Agent", "noteroot-import/1.0")
 	resp, err := client.Do(upstream)
 	if err != nil {
+		// The target URL can carry a token in its path or query; only its
+		// origin is echoed back or logged.
+		err = rlog.RedactURLs(err)
+		s.log.Warn("fetch resource: upstream error", "notebook", nb.Manifest.Slug,
+			"err", err, "request_id", requestIDFrom(r.Context()))
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "fetch failed: " + err.Error()})
 		return
 	}
@@ -145,7 +151,7 @@ func (s *Server) fetchResource(w http.ResponseWriter, r *http.Request) {
 	sha, storedSize, created, err := store.Put(io.LimitReader(resp.Body, maxSize+1))
 	if err != nil {
 		_ = journal.Abort(entryID)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "store failed: " + err.Error()})
+		s.serverError(w, r, http.StatusBadGateway, "store failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
 	if storedSize > maxSize {

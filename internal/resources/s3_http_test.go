@@ -9,6 +9,7 @@ package resources
 // signature mismatch instead of being self-consistently wrong.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -853,5 +854,50 @@ func TestS3_brokenEndpointPropagatesToAllMethods(t *testing.T) {
 	}
 	if err := s.Delete(sha); err == nil {
 		t.Error("Delete: want presign error")
+	}
+}
+
+// A transport failure's text is the request URL, and a presigned URL
+// carries the signature and the access key id in its query. Neither may
+// survive into an error that ends up in a log line or a response.
+func TestS3_transportErrorsDoNotCarryThePresignedURL(t *testing.T) {
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	origin := dead.URL
+	dead.Close()
+
+	s, err := NewS3Store(S3Config{
+		Endpoint:  origin,
+		Bucket:    "testbucket",
+		Region:    "us-east-1",
+		AccessKey: "AKIDEXAMPLE",
+		SecretKey: "SECRETKEY",
+		PathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.hc.Timeout = 2 * time.Second
+	sha := mustSHA(t, "network")
+
+	errs := map[string]error{}
+	_, _, _, errs["Put"] = s.Put(strings.NewReader("x"))
+	_, errs["Get"] = s.Get(sha)
+	_, errs["Size"] = s.Size(sha)
+	errs["Delete"] = s.Delete(sha)
+	errs["Ping"] = s.Ping(context.Background())
+
+	for op, err := range errs {
+		if err == nil {
+			t.Errorf("%s: expected an error from an unreachable store", op)
+			continue
+		}
+		for _, leak := range []string{"X-Amz-Signature", "X-Amz-Credential", "AKIDEXAMPLE", "testbucket"} {
+			if strings.Contains(err.Error(), leak) {
+				t.Errorf("%s error leaks %q: %v", op, leak, err)
+			}
+		}
+		if !strings.Contains(err.Error(), origin) {
+			t.Errorf("%s error should still name the endpoint: %v", op, err)
+		}
 	}
 }

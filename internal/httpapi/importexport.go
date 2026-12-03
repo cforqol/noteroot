@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"noteroot/internal/git"
+	rlog "noteroot/internal/log"
 	"noteroot/internal/markdown"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/resources"
@@ -545,7 +546,7 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 					results[i].Status = "created"
 				default:
 					results[i].Status = "error"
-					results[i].Message = readErr.Error()
+					results[i].Message = s.importVaultFailure(r, nb.Manifest.Slug, "read", validNote.path, readErr)
 				}
 			}
 		}
@@ -564,7 +565,7 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case writeErr != nil:
 				results[noteIdx].Status = "error"
-				results[noteIdx].Message = "write failed: " + writeErr.Error()
+				results[noteIdx].Message = s.importVaultFailure(r, nb.Manifest.Slug, "write", validNote.path, writeErr)
 			case errors.Is(readErr, vault.ErrNotFound):
 				results[noteIdx].Status = "created"
 			default:
@@ -904,7 +905,7 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 				results[i].Status = "created"
 			default:
 				results[i].Status = "error"
-				results[i].Message = readErr.Error()
+				results[i].Message = s.importVaultFailure(r, nb.Manifest.Slug, "read", results[i].Path, readErr)
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "entries": results})
@@ -930,7 +931,7 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 		switch {
 		case writeErr != nil:
 			results[i].Status = "error"
-			results[i].Message = "write failed: " + writeErr.Error()
+			results[i].Message = s.importVaultFailure(r, nb.Manifest.Slug, "write", e.path, writeErr)
 		case errors.Is(readErr, vault.ErrNotFound):
 			results[i].Status = "created"
 		default:
@@ -1058,7 +1059,9 @@ func (s *Server) importResource(
 	// hashes to its declared name before deciding anything else.
 	got, _, created, err := (*store).Put(io.LimitReader(tr, maxSize+1))
 	if err != nil {
-		return fail("store failed: " + err.Error())
+		s.log.Error("import: store failed", "notebook", r.PathValue("slug"), "sha", sha,
+			"err", rlog.RedactURLs(err), "request_id", requestIDFrom(r.Context()))
+		return fail(withCause("store failed", err))
 	}
 	if got != sha {
 		if created {

@@ -185,7 +185,8 @@ func (s *Server) thumbResource(w http.ResponseWriter, r *http.Request) {
 			serveOriginal()
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "transform failed: " + err.Error()})
+		s.serverError(w, r, http.StatusInternalServerError, "transform failed", err,
+			"notebook", r.PathValue("slug"), "sha", sha)
 		return
 	}
 

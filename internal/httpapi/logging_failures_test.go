@@ -46,7 +46,8 @@ func TestFailExportJobHappyPathWritesMarker(t *testing.T) {
 	dir := t.TempDir()
 	srv.failExportJob(dir, errors.New("build broke"))
 	b, err := os.ReadFile(filepath.Join(dir, exportErrorName))
-	if err != nil || string(b) != "build broke" {
+	// The marker is served to the client: it names the failure, not its cause.
+	if err != nil || string(b) != "export failed" {
 		t.Errorf("marker = %q, %v", b, err)
 	}
 }

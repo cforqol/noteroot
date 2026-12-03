@@ -399,7 +399,8 @@ func (s *Server) appendUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr = closeErr
 	}
 	if writeErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write failed: " + writeErr.Error()})
+		s.serverError(w, r, http.StatusInternalServerError, "write failed", writeErr,
+			"notebook", r.PathValue("slug"), "upload", r.PathValue("id"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"offset": u.offset + int64(len(chunk))})
@@ -513,7 +514,8 @@ func (s *Server) completeUpload(w http.ResponseWriter, r *http.Request) {
 	// once the backend is back — Put is idempotent for the same bytes.
 	sha, storedSize, created, err := u.store.Put(f)
 	if err != nil {
-		writeJSON(w, storeErrorStatus(err), map[string]string{"error": "store failed: " + err.Error()})
+		s.serverError(w, r, storeErrorStatus(err), "store failed", err,
+			"notebook", r.PathValue("slug"), "upload", r.PathValue("id"))
 		return
 	}
 	if err := u.journal.Commit(id, sha); err != nil {

@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	rlog "noteroot/internal/log"
 	"noteroot/internal/resources"
 )
 
@@ -85,11 +86,11 @@ func (s *Server) testS3(w http.ResponseWriter, r *http.Request) {
 		Transport: s.transport,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": rlog.RedactURLs(err).Error()})
 		return
 	}
 	if err := store.Ping(r.Context()); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": rlog.RedactURLs(err).Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -138,7 +139,7 @@ func (s *Server) archiveWithKarakeep(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.proxyClient().Do(upstream)
 	if err != nil {
-		s.log.Warn("karakeep proxy: upstream error", "err", err)
+		s.log.Warn("karakeep proxy: upstream error", "err", rlog.RedactURLs(err), "request_id", requestIDFrom(r.Context()))
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "karakeep unreachable"})
 		return
 	}
@@ -214,7 +215,7 @@ func (s *Server) uploadToSlink(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.proxyClient().Do(upstream)
 	if err != nil {
-		s.log.Warn("slink proxy: upstream error", "err", err)
+		s.log.Warn("slink proxy: upstream error", "err", rlog.RedactURLs(err), "request_id", requestIDFrom(r.Context()))
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "slink unreachable"})
 		return
 	}
@@ -257,7 +258,7 @@ func (s *Server) testSlink(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+s.cfg.SlinkKey)
 	resp, err := s.proxyClient().Do(req)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "slink unreachable: " + err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "slink unreachable: " + rlog.RedactURLs(err).Error()})
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -287,7 +288,7 @@ func (s *Server) testKarakeep(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+s.cfg.KarakeepKey)
 	resp, err := s.proxyClient().Do(req)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "karakeep unreachable: " + err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "karakeep unreachable: " + rlog.RedactURLs(err).Error()})
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()

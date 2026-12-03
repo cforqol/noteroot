@@ -1,0 +1,59 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"syscall"
+
+	rlog "noteroot/internal/log"
+)
+
+// publicCause names the few failure causes a client can act on. Anything
+// else stays out of a response: an arbitrary error's text carries
+// filesystem paths and upstream URLs.
+func publicCause(err error) string {
+	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		return "no space left on device"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	}
+	return ""
+}
+
+// withCause appends err's public cause, when it has one, to msg.
+func withCause(msg string, err error) string {
+	if cause := publicCause(err); cause != "" {
+		return msg + ": " + cause
+	}
+	return msg
+}
+
+// serverError answers a server-side failure with msg (plus a public
+// cause) and logs err in full under the same msg. The detail belongs in
+// the log, not in a response body; the X-Request-Id header ties the two
+// together. attrs are extra key/value pairs for the log line.
+func (s *Server) serverError(w http.ResponseWriter, r *http.Request, status int, msg string, err error, attrs ...any) {
+	args := append([]any{
+		"err", rlog.RedactURLs(err),
+		"method", r.Method,
+		"path", r.URL.Path,
+		"request_id", requestIDFrom(r.Context()),
+	}, attrs...)
+	s.log.Error(msg, args...)
+	writeJSON(w, status, map[string]string{"error": withCause(msg, err)})
+}
+
+// importVaultFailure returns the per-entry message for a vault read or
+// write (op) that failed while importing path. A sentinel is the
+// archive's own doing and is named; anything else is the server's, so
+// it is logged in full and reported without its detail.
+func (s *Server) importVaultFailure(r *http.Request, slug, op, path string, err error) string {
+	if isSentinel(err) {
+		return op + " failed: " + publicError(err)
+	}
+	s.log.Error("import: note failed", "op", op, "notebook", slug, "path", path,
+		"err", err, "request_id", requestIDFrom(r.Context()))
+	return withCause(op+" failed", err)
+}

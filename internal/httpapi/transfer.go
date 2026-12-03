@@ -142,7 +142,9 @@ func (s *Server) failExportJob(dir string, err error) {
 	_ = os.Remove(filepath.Join(dir, exportPartName))
 	s.log.Error("export job failed", "dir", dir, "err", err)
 	// Without this marker the job looks perpetually "building".
-	if werr := os.WriteFile(filepath.Join(dir, exportErrorName), []byte(err.Error()), 0o644); werr != nil {
+	// The marker's text is what the status endpoint answers with, so it
+	// carries a public cause at most; the detail is in the log line above.
+	if werr := os.WriteFile(filepath.Join(dir, exportErrorName), []byte(withCause("export failed", err)), 0o644); werr != nil {
 		s.log.Error("could not record export error", "dir", dir, "err", werr)
 	}
 }
@@ -363,7 +365,8 @@ func (s *Server) appendImportJob(w http.ResponseWriter, r *http.Request) {
 		writeErr = closeErr
 	}
 	if writeErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write failed: " + writeErr.Error()})
+		s.serverError(w, r, http.StatusInternalServerError, "write failed", writeErr,
+			"notebook", r.PathValue("slug"), "job", r.PathValue("id"))
 		return
 	}
 

@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	rlog "noteroot/internal/log"
 )
 
 // S3Config configures an S3-compatible object store (AWS S3, MinIO,
@@ -146,7 +148,7 @@ func (s *S3Store) putBytes(key string, body []byte) error {
 		req.Header.Set(k, v)
 	}
 
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return fmt.Errorf("s3: put: %w", err)
 	}
@@ -250,7 +252,7 @@ func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size i
 	}
 	req.Header.Set("Authorization", authHdr)
 
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return fmt.Errorf("s3: put: %w", err)
 	}
@@ -275,7 +277,7 @@ func (s *S3Store) Get(sha string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("s3: get: %w", err)
 	}
@@ -304,7 +306,7 @@ func (s *S3Store) Has(sha string) bool {
 	if err != nil {
 		return false
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return false
 	}
@@ -325,7 +327,7 @@ func (s *S3Store) Size(sha string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -352,7 +354,7 @@ func (s *S3Store) Delete(sha string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return fmt.Errorf("s3: delete: %w", err)
 	}
@@ -391,7 +393,7 @@ func (s *S3Store) Ping(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("s3: ping request: %w", err)
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return fmt.Errorf("s3: unreachable: %w", err)
 	}
@@ -400,6 +402,14 @@ func (s *S3Store) Ping(ctx context.Context) error {
 		return fmt.Errorf("s3: server error %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// do sends req. A transport failure's text is the request URL in full —
+// for a presigned request that is the signature and the access key id —
+// so the returned error names the endpoint's origin and nothing more.
+func (s *S3Store) do(req *http.Request) (*http.Response, error) {
+	resp, err := s.hc.Do(req)
+	return resp, rlog.RedactURLs(err)
 }
 
 // Presign generates a presigned URL for the given method and object key.

@@ -302,7 +302,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	sha, storedSize, created, err := store.Put(src)
 	if err != nil {
 		_ = journal.Abort(entryID)
-		writeJSON(w, storeErrorStatus(err), map[string]string{"error": "store failed: " + err.Error()})
+		s.serverError(w, r, storeErrorStatus(err), "store failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
 
@@ -650,7 +650,7 @@ func (s *Server) presignUpload(w http.ResponseWriter, r *http.Request) {
 	uploadURL, err := s3Store.Presign(http.MethodPut, req.SHA, ttl)
 	if err != nil {
 		_ = journal.Abort(entryID)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "presign failed: " + err.Error()})
+		s.serverError(w, r, http.StatusInternalServerError, "presign failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
 
