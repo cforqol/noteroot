@@ -120,7 +120,13 @@ type statusWriter struct {
 	http.ResponseWriter
 	code  int
 	bytes int64
+	// excerpt holds the start of a 5xx body (the client-facing error
+	// message) so the request line says why, even for the many handlers
+	// that return a 500 without logging the cause themselves.
+	excerpt []byte
 }
+
+const maxExcerpt = 256
 
 func (sw *statusWriter) WriteHeader(code int) {
 	sw.code = code
@@ -130,6 +136,13 @@ func (sw *statusWriter) WriteHeader(code int) {
 func (sw *statusWriter) Write(p []byte) (int, error) {
 	n, err := sw.ResponseWriter.Write(p)
 	sw.bytes += int64(n)
+	if sw.code >= 500 && len(sw.excerpt) < maxExcerpt {
+		room := maxExcerpt - len(sw.excerpt)
+		if room > n {
+			room = n
+		}
+		sw.excerpt = append(sw.excerpt, p[:room]...)
+	}
 	return n, err
 }
 
@@ -226,6 +239,9 @@ func Log(log *slog.Logger) func(http.Handler) http.Handler {
 					"request_id", requestIDFrom(r.Context())}
 				if user != "" {
 					attrs = append(attrs, "user", clip(user))
+				}
+				if len(sw.excerpt) > 0 {
+					attrs = append(attrs, "response", string(sw.excerpt))
 				}
 				log.Log(r.Context(), requestLogLevel(r.URL.Path, status), "req", attrs...)
 			}()

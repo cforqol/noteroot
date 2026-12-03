@@ -16,6 +16,7 @@ import (
 	"noteroot/internal/integrations"
 	rlog "noteroot/internal/log"
 	"noteroot/internal/notebooks"
+	"noteroot/internal/state"
 	"noteroot/internal/platform"
 	"noteroot/internal/plugins"
 	"noteroot/internal/vault"
@@ -85,6 +86,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	recentLogs := rlog.NewRecent(rlog.DefaultRecentCapacity)
 	log = slog.New(rlog.Tee(log.Handler(), recentLogs))
 
+	state.SetLogger(log)
 	s := &Server{cfg: cfg, log: log, reg: reg, recentLogs: recentLogs, plat: platform.NewManager(log)}
 	if tr, err := cfg.BuildTransport(); err != nil {
 		log.Error("custom TLS transport failed, falling back to default", "err", err)

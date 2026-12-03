@@ -179,7 +179,7 @@ func (s *Server) fetchResource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := journal.Commit(entryID, sha); err != nil {
-		s.log.Warn("fetch resource: journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
+		s.log.Error("fetch resource: journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
 	}
 
 	s.emit(r, nb, "resource.upload", sanitizedName, map[string]any{

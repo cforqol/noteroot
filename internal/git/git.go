@@ -72,7 +72,7 @@ func (f *Flusher) MarkDirty(op Op) {
 	if f.timer == nil {
 		f.timer = time.AfterFunc(f.window, func() {
 			if err := f.Flush(); err != nil {
-				f.log.Warn("git autocommit failed", "dir", f.dir, "err", err)
+				f.log.Error("git autocommit failed", "dir", f.dir, "err", err)
 			}
 		})
 	}
@@ -109,7 +109,7 @@ func (f *Flusher) Flush() error {
 		f.restore(ops)
 		return err
 	}
-	f.log.Info("git autocommit", "dir", f.dir, "ops", len(ops))
+	f.log.Debug("git autocommit", "dir", f.dir, "ops", len(ops))
 	return nil
 }
 
@@ -123,7 +123,7 @@ func (f *Flusher) restore(ops []Op) {
 	if f.timer == nil && !f.closed {
 		f.timer = time.AfterFunc(f.window, func() {
 			if err := f.Flush(); err != nil {
-				f.log.Warn("git autocommit failed", "dir", f.dir, "err", err)
+				f.log.Error("git autocommit failed", "dir", f.dir, "err", err)
 			}
 		})
 	}

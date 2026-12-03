@@ -423,3 +423,26 @@ func TestVaultError_logsOnlyUnexpectedFailures(t *testing.T) {
 		t.Errorf("response leaked the path: %s", rec.Body.String())
 	}
 }
+
+func TestLog_5xxIncludesResponseExcerpt(t *testing.T) {
+	buf, _ := runLogged(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+		_, _ = w.Write([]byte(`{"error":"resources unavailable"}`))
+		_, _ = w.Write([]byte(strings.Repeat("x", 1000)))
+	}, "/n/x/resources")
+	line := lastLine(buf)
+	resp, _ := line["response"].(string)
+	if !strings.HasPrefix(resp, `{"error":"resources unavailable"}`) || len(resp) > 300 {
+		t.Errorf("response excerpt = %q (len %d)", resp, len(resp))
+	}
+}
+
+func TestLog_non5xxHasNoResponseExcerpt(t *testing.T) {
+	buf, _ := runLogged(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"error":"not found"}`))
+	}, "/n/x/note")
+	if _, ok := lastLine(buf)["response"]; ok {
+		t.Error("4xx should not carry a response excerpt")
+	}
+}

@@ -27,6 +27,8 @@ import {
 } from '/lib/frontmatter.js';
 import { formatPipeTables } from '/lib/tables.js';
 import { coalesceFrame } from '/lib/frame.js';
+import { installGlobalErrorLogging } from '/lib/error-log.js';
+installGlobalErrorLogging();
 import { indentEdit } from '/lib/textedit.js';
 import { trimTrailingSpaces, splitLineForWhitespace, softTabBackspaceRange } from '/lib/whitespace.js';
 import {
@@ -87,7 +89,10 @@ async function loadMermaid() {
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
       return m;
     })
-    .catch(() => null);
+    .catch((e) => {
+      console.warn("[mermaid] could not load mermaid from the CDN; diagrams will render as plain code", e);
+      return null;
+    });
   return mermaidReady;
 }
 
@@ -1859,7 +1864,7 @@ function refreshSplitRead(path) {
     try {
       const n = await notesApi.getNote(slug, path);
       if (splitOpen && splitPath === path && !splitSession) renderSplitRead(n);
-    } catch { /* the read side can wait for the next save */ }
+    } catch (e) { console.warn("[split] could not refresh the read pane for", path, e); }
   }, 400);
 }
 
@@ -1870,7 +1875,7 @@ function refreshMainRead(path) {
     try {
       const n = await notesApi.getNote(slug, path);
       if (current === path && !editing) renderRead(n);
-    } catch { /* ditto */ }
+    } catch (e) { console.warn("[split] could not refresh the main pane for", path, e); }
   }, 400);
 }
 
@@ -7319,12 +7324,12 @@ function initBookmarksEvents() {
 initBookmarksEvents();
 
 // Warm the integration status cache so paste handlers don't add latency.
-fetchIntegrationStatus().catch(() => {});
+fetchIntegrationStatus().catch((e) => console.warn("[integrations] status check failed", e));
 
 // --- PWA service worker registration ---
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => { /* offline support unavailable */ });
+    navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("[sw] service worker registration failed; offline support unavailable", e));
   });
 }
 

@@ -140,8 +140,11 @@ func (s *Server) runExportJob(nb *notebooks.Notebook, dir string, includeHistory
 
 func (s *Server) failExportJob(dir string, err error) {
 	_ = os.Remove(filepath.Join(dir, exportPartName))
-	_ = os.WriteFile(filepath.Join(dir, exportErrorName), []byte(err.Error()), 0o644)
-	s.log.Warn("export job failed", "dir", dir, "err", err)
+	s.log.Error("export job failed", "dir", dir, "err", err)
+	// Without this marker the job looks perpetually "building".
+	if werr := os.WriteFile(filepath.Join(dir, exportErrorName), []byte(err.Error()), 0o644); werr != nil {
+		s.log.Error("could not record export error", "dir", dir, "err", werr)
+	}
 }
 
 // exportJobState reports what readExportJobStatus found on disk.

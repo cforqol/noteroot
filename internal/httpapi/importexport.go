@@ -91,7 +91,7 @@ func (s *Server) exportResourcesTo(nb *notebooks.Notebook, tw *tar.Writer) {
 		if gerr != nil {
 			// Listed in the manifest but unreadable: stop rather than
 			// write a short entry that would corrupt the stream.
-			s.log.Warn("export: blob unreadable", "sha", m.SHA, "err", gerr)
+			s.log.Error("export: blob unreadable", "sha", m.SHA, "err", gerr)
 			return
 		}
 		herr := tw.WriteHeader(&tar.Header{Name: resourceDirPrefix + m.SHA, Mode: 0o644, Size: m.Size})
@@ -100,7 +100,7 @@ func (s *Server) exportResourcesTo(nb *notebooks.Notebook, tw *tar.Writer) {
 		}
 		_ = rc.Close()
 		if herr != nil {
-			s.log.Warn("export: blob copy failed", "sha", m.SHA, "err", herr)
+			s.log.Error("export: blob copy failed", "sha", m.SHA, "err", herr)
 			return
 		}
 	}
@@ -215,7 +215,7 @@ func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 			for _, m := range metas {
 				rc, gerr := store.Get(m.SHA)
 				if gerr != nil {
-					s.log.Warn("note export: blob unreadable", "sha", m.SHA, "err", gerr)
+					s.log.Error("note export: blob unreadable", "sha", m.SHA, "err", gerr)
 					continue
 				}
 				herr := tw.WriteHeader(&tar.Header{Name: resourceDirPrefix + m.SHA, Mode: 0o644, Size: m.Size})
@@ -224,7 +224,7 @@ func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 				}
 				_ = rc.Close()
 				if herr != nil {
-					s.log.Warn("note export: blob copy failed", "sha", m.SHA, "err", herr)
+					s.log.Error("note export: blob copy failed", "sha", m.SHA, "err", herr)
 				}
 			}
 		}
@@ -363,7 +363,7 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	for _, m := range metas {
 		rc, gerr := store.Get(m.SHA)
 		if gerr != nil {
-			s.log.Warn("selection export: blob unreadable", "sha", m.SHA, "err", gerr)
+			s.log.Error("selection export: blob unreadable", "sha", m.SHA, "err", gerr)
 			continue
 		}
 		f, cerr := zw.Create(resourceDirPrefix + m.SHA)
@@ -600,7 +600,15 @@ func (s *Server) exportNotebook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	includeHistory := r.URL.Query().Get("include_history") != "false"
-	_ = s.buildExportArchive(nb, w, includeHistory)
+	// Headers are already sent, so the client just sees a truncated
+	// archive; the log is the only place the failure surfaces.
+	s.logExportResult(nb.Manifest.Slug, s.buildExportArchive(nb, w, includeHistory))
+}
+
+func (s *Server) logExportResult(slug string, err error) {
+	if err != nil {
+		s.log.Error("streamed export failed (archive truncated)", "notebook", slug, "err", err)
+	}
 }
 
 // buildExportArchive writes the notebook's export .tar.gz (notes,
@@ -1076,7 +1084,7 @@ func (s *Server) importResource(
 		return fail("journal begin failed")
 	}
 	if err := (*journal).Commit(id, sha); err != nil {
-		s.log.Warn("import: journal commit failed", "sha", sha, "err", err)
+		s.log.Error("import: journal commit failed", "sha", sha, "err", err)
 	}
 	entry.Status = "created"
 	return entry

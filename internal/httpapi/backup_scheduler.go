@@ -73,7 +73,7 @@ func (s *Server) runBackupSweep() {
 		}
 		if len(m.Errors) > 0 {
 			for _, e := range m.Errors {
-				s.log.Warn("backup sweep: partial error", "notebook", slug, "warn", e)
+				s.log.Error("backup sweep: partial error", "notebook", slug, "warn", e)
 			}
 		}
 		s.log.Info("backup sweep: created", "notebook", slug, "bundle", m.BundlePath)

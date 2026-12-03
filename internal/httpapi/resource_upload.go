@@ -517,7 +517,7 @@ func (s *Server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := u.journal.Commit(id, sha); err != nil {
-		s.log.Warn("journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
+		s.log.Error("journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "journal commit failed"})
 		return
 	}

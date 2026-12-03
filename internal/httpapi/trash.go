@@ -132,7 +132,7 @@ func (s *Server) putTrashSettings(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, notebooks.ErrNoNotebook):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		default:
-			s.log.Warn("trash retention save failed", "notebook", slug, "err", err)
+			s.log.Error("trash retention save failed", "notebook", slug, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not save the setting"})
 		}
 		return
@@ -159,7 +159,7 @@ func (s *Server) purgeTrashNow(w http.ResponseWriter, r *http.Request) {
 	if all {
 		n, err = vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).Empty()
 		if err != nil {
-			s.log.Warn("trash empty failed", "notebook", nb.Manifest.Slug, "err", err)
+			s.log.Error("trash empty failed", "notebook", nb.Manifest.Slug, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not empty the trash"})
 			return
 		}
@@ -388,6 +388,6 @@ func (s *Server) reindex(ctx context.Context, nb *notebooks.Notebook, v *vault.V
 		}
 	}()
 	if _, err := idx.Update(ctx, v); err != nil {
-		s.log.Warn("index update failed", "notebook", nb.Manifest.Slug, "err", err)
+		s.log.Error("index update failed", "notebook", nb.Manifest.Slug, "err", err)
 	}
 }

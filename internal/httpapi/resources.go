@@ -37,6 +37,19 @@ func (s *Server) resourcePolicy() resources.Policy {
 func (s *Server) openResources(ctx context.Context, nb *notebooks.Notebook) (
 	resources.Store, *resources.Journal, func(), error,
 ) {
+	store, journal, cleanup, err := s.openResourcesRaw(ctx, nb)
+	if err != nil {
+		// Handlers turn this into a bare "resources unavailable" 500;
+		// this is where an unreachable S3 or an unopenable state DB
+		// leaves its only server-side trace.
+		s.log.Error("open resources failed", "notebook", nb.Manifest.Slug, "err", err)
+	}
+	return store, journal, cleanup, err
+}
+
+func (s *Server) openResourcesRaw(ctx context.Context, nb *notebooks.Notebook) (
+	resources.Store, *resources.Journal, func(), error,
+) {
 	s3Cfg := resources.S3Config{
 		Endpoint:  s.cfg.S3Endpoint,
 		Bucket:    s.cfg.S3Bucket,
@@ -336,7 +349,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := journal.Commit(entryID, sha); err != nil {
 		// The blob is stored; commit failure is a DB issue, not a user error.
-		s.log.Warn("journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
+		s.log.Error("journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
 	}
 
 	s.emit(r, nb, "resource.upload", sanitizedName, map[string]any{"sha": sha, "size": storedSize, "created": created})
