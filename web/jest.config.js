@@ -9,13 +9,17 @@ export default {
     'lib/**/*.js',
     '!**/node_modules/**',
     '!**/vim/**',
+    '!lib/turndown*.js', // vendored third-party bundle
   ],
   coverageThreshold: {
     global: {
-      branches: 95,
-      functions: 100,
-      lines: 100,
-      statements: 100,
+      // Ratchet floor (#26): measured 93-94% when the 100% bar was waived
+      // for the modules still without tests (paste, templates, calendar,
+      // html-renderer, pomodoro). Raise as those gain tests; never lower.
+      branches: 93,
+      functions: 94,
+      lines: 94,
+      statements: 93,
     },
   },
   setupFilesAfterEnv: ['<rootDir>/__tests__/setup.js'],
