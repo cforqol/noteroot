@@ -13,13 +13,12 @@ export default {
   ],
   coverageThreshold: {
     global: {
-      // Ratchet floor (#26): measured 93-94% when the 100% bar was waived
-      // for the modules still without tests (paste, templates, calendar,
-      // html-renderer, pomodoro). Raise as those gain tests; never lower.
-      branches: 93,
-      functions: 94,
-      lines: 94,
-      statements: 93,
+      // Ratchet floor (#26, #163): measured 96.23 branches, 99.15 functions,
+      // 99.92 lines, 99.39 statements. Raise as coverage grows; never lower.
+      branches: 96,
+      functions: 99,
+      lines: 99,
+      statements: 99,
     },
   },
   setupFilesAfterEnv: ['<rootDir>/__tests__/setup.js'],

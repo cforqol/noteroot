@@ -9,9 +9,10 @@ const turndown = new TurndownService({
   headingStyle: 'atx',
   codeBlockStyle: 'fenced',
   bulletListMarker: '-',
-  // Strip unwanted tags
-  remove: ['script', 'style', 'meta', 'link', 'head', 'title', 'noscript'],
 });
+
+// Strip unwanted tags together with their content (not a constructor option).
+turndown.remove(['script', 'style', 'meta', 'link', 'head', 'title', 'noscript']);
 
 turndown.addRule('stripClass', {
   filter: ['span', 'div', 'font'],
