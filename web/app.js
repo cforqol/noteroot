@@ -27,8 +27,8 @@ import {
 } from '/lib/frontmatter.js';
 import { formatPipeTables } from '/lib/tables.js';
 import { coalesceFrame } from '/lib/frame.js';
-import { installGlobalErrorLogging } from '/lib/error-log.js';
-installGlobalErrorLogging();
+import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
+installGlobalErrorLogging(window, { send: serverReporter() });
 import { indentEdit } from '/lib/textedit.js';
 import { trimTrailingSpaces, splitLineForWhitespace, softTabBackspaceRange } from '/lib/whitespace.js';
 import {

@@ -28,6 +28,9 @@ func reqLine(t *testing.T, buf *bytes.Buffer, path string) map[string]any {
 
 func loggedServer(t *testing.T, mode config.AuthMode, reg *notebooks.Registry) (*Server, *bytes.Buffer) {
 	t.Helper()
+	if reg == nil {
+		reg, _ = notebooks.Open(t.TempDir())
+	}
 	l, buf := captureLogger()
 	cfg := config.Config{DataDir: filepath.Join(t.TempDir(), "data"), ListenAddr: ":0", LogLevel: "debug", AuthMode: mode}
 	return New(cfg, l, reg), buf

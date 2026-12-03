@@ -34,6 +34,7 @@ type Server struct {
 	integ      *integrations.Manager
 	breakers   *notebooks.Breakers
 	recentLogs *rlog.Recent
+	clientErrs *windowLimiter
 	http       *http.Server
 
 	// transport is shared by every outbound request this server makes to
@@ -94,6 +95,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	git.SetLogger(log)
 	resources.SetLogger(log)
 	s := &Server{cfg: cfg, log: log, reg: reg, recentLogs: recentLogs, plat: platform.NewManager(log)}
+	s.clientErrs = &windowLimiter{now: time.Now}
 	if tr, err := cfg.BuildTransport(); err != nil {
 		log.Error("custom TLS transport failed, falling back to default", "err", err)
 	} else {
@@ -143,6 +145,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// needs it to detect an empty install, and /readyz already leaks the
 	// count unauthed. Actual note content still requires auth.
 	mux.HandleFunc("GET /api/v1/notebooks", s.listNotebooks)
+	mux.Handle("POST /api/v1/client-errors", mutating(s.clientError))
 	mux.Handle("POST /api/v1/notebooks", mutating(s.createNotebook))
 	mux.Handle("PATCH /api/v1/notebooks/{slug}", mutating(s.renameNotebook))
 	mux.Handle("DELETE /api/v1/notebooks/{slug}", mutating(s.deleteNotebook))

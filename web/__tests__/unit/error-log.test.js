@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { installGlobalErrorLogging, describeError } from '../../lib/error-log.js';
+import { installGlobalErrorLogging, describeError, serverReporter } from '../../lib/error-log.js';
 
 describe('describeError', () => {
   test('uses stack for Errors, message otherwise', () => {
@@ -82,5 +82,84 @@ describe('installGlobalErrorLogging', () => {
     u1(); u2();
     target.dispatchEvent(ev);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('reporting to the server', () => {
+  let spy; let target;
+  beforeEach(() => {
+    spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    target = new EventTarget();
+  });
+  afterEach(() => spy.mockRestore());
+
+  const reject = (reason) => { const ev = new Event('unhandledrejection'); ev.reason = reason; target.dispatchEvent(ev); };
+
+  test('send receives the kind and text of each reported error', () => {
+    const send = jest.fn();
+    installGlobalErrorLogging(target, { send });
+    const ev = new Event('error'); ev.message = 'Script error.'; target.dispatchEvent(ev);
+    reject('nope');
+    expect(send.mock.calls).toEqual([['error', 'Script error.'], ['unhandledrejection', 'nope']]);
+  });
+
+  test('send is not called for suppressed repeats', () => {
+    const send = jest.fn();
+    installGlobalErrorLogging(target, { maxRepeats: 2, send });
+    for (let i = 0; i < 5; i++) reject('same');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  test('a throwing send never breaks console logging', () => {
+    installGlobalErrorLogging(target, { send: () => { throw new Error('reporter down'); } });
+    expect(() => reject('still logged')).not.toThrow();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][1]).toBe('still logged');
+  });
+
+  test('serverReporter posts a bounded JSON report', () => {
+    const fetchImpl = jest.fn(() => Promise.resolve({ ok: true }));
+    const send = serverReporter(fetchImpl, { page: () => '/n/work/' });
+    send('error', 'x'.repeat(5000));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('/api/v1/client-errors');
+    expect(init.method).toBe('POST');
+    expect(init.headers['Content-Type']).toBe('application/json');
+    expect(init.keepalive).toBe(true);
+    const body = JSON.parse(init.body);
+    expect(body).toEqual({ kind: 'error', message: 'x'.repeat(2000), page: '/n/work/' });
+  });
+
+  test('serverReporter defaults to the current page path', () => {
+    const fetchImpl = jest.fn(() => Promise.resolve({ ok: true }));
+    serverReporter(fetchImpl)('error', 'm');
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body).page).toBe(window.location.pathname);
+  });
+
+  test('serverReporter stops after its cap for the page load', () => {
+    const fetchImpl = jest.fn(() => Promise.resolve({ ok: true }));
+    const send = serverReporter(fetchImpl, { max: 3 });
+    for (let i = 0; i < 10; i++) send('error', `e${i}`);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  test('a failed report is dropped silently: it must not report itself', async () => {
+    const rejecting = jest.fn(() => Promise.reject(new Error('offline')));
+    const send = serverReporter(rejecting);
+    expect(() => send('error', 'm')).not.toThrow();
+    const throwing = serverReporter(() => { throw new Error('no fetch'); });
+    expect(() => throwing('error', 'm')).not.toThrow();
+    await Promise.resolve(); await Promise.resolve();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  test('serverReporter uses the global fetch by default', () => {
+    const orig = globalThis.fetch;
+    globalThis.fetch = jest.fn(() => Promise.resolve({ ok: true }));
+    try {
+      serverReporter()('error', 'm');
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    } finally { globalThis.fetch = orig; }
   });
 });
