@@ -301,7 +301,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	// Store the blob.
 	sha, storedSize, created, err := store.Put(src)
 	if err != nil {
-		_ = journal.Abort(entryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		s.serverError(w, r, storeErrorStatus(err), "store failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
@@ -310,9 +310,9 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	// Content-Length that snuck past MaxBytesReader).
 	if size > 0 && storedSize != size {
 		if created {
-			_ = store.Delete(sha)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", store.Delete(sha), "sha", sha)
 		}
-		_ = journal.Abort(entryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": fmt.Sprintf("size mismatch: declared %d, stored %d", size, storedSize),
 		})
@@ -330,9 +330,9 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	// (wrong) hash the corrupted bytes landed on.
 	if want := strings.ToLower(r.Header.Get("X-Content-SHA256")); want != "" && want != sha {
 		if created {
-			_ = store.Delete(sha)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", store.Delete(sha), "sha", sha)
 		}
-		_ = journal.Abort(entryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
 			"error": "upload corrupted in transit: checksum mismatch, please retry",
 		})
@@ -530,7 +530,7 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Soft-mark in the journal so the audit trail is preserved.
-	_ = journal.MarkDeleted(sha)
+	s.undo(r.Context(), r.PathValue("slug"), "journal mark deleted", journal.MarkDeleted(sha), "sha", sha)
 	s.emit(r, nb, "resource.delete", sha, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": sha})
 }
@@ -649,7 +649,7 @@ func (s *Server) presignUpload(w http.ResponseWriter, r *http.Request) {
 
 	uploadURL, err := s3Store.Presign(http.MethodPut, req.SHA, ttl)
 	if err != nil {
-		_ = journal.Abort(entryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		s.serverError(w, r, http.StatusInternalServerError, "presign failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
@@ -695,7 +695,7 @@ func (s *Server) confirmUpload(w http.ResponseWriter, r *http.Request) {
 	defer cleanup()
 
 	if !store.Has(req.SHA) {
-		_ = journal.Abort(req.EntryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(req.EntryID), "entry", req.EntryID)
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "blob not found in store"})
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/yuin/gopher-lua"
 
@@ -93,12 +94,53 @@ func (p *Plugin) require(L *lua.LState, resource, action, qualifier string) {
 	}
 }
 
+// print() is a plugin author's debugging aid, written straight into the
+// server log, so it is bounded both ways: one call cannot produce a line
+// longer than maxPrintLen, and a loop cannot produce more than
+// maxPrintBurst lines per printWindow.
+const (
+	maxPrintLen   = 4096
+	maxPrintBurst = 50
+	printWindow   = time.Second
+)
+
 func (p *Plugin) luaPrint(L *lua.LState) int {
-	parts := make([]string, 0, L.GetTop())
-	for i := 1; i <= L.GetTop(); i++ {
-		parts = append(parts, L.Get(i).String())
+	now := time.Now()
+	if now.Sub(p.printWindowStart) >= printWindow {
+		p.printWindowStart, p.printCount = now, 0
 	}
-	p.log.Info("print", "msg", strings.Join(parts, "\t"))
+	p.printCount++
+	if p.printCount > maxPrintBurst {
+		// Said once per window; the rest of the flood is silent.
+		if p.printCount == maxPrintBurst+1 {
+			p.log.Warn("print output dropped: rate limit reached",
+				"limit", maxPrintBurst, "window", printWindow.String())
+		}
+		return 0
+	}
+
+	var b strings.Builder
+	total := 0
+	for i := 1; i <= L.GetTop(); i++ {
+		part := L.Get(i).String()
+		if i > 1 {
+			part = "\t" + part
+		}
+		total += len(part)
+		if room := maxPrintLen - b.Len(); room > 0 {
+			if len(part) > room {
+				// Back off to a rune boundary rather than log half a rune.
+				part = strings.ToValidUTF8(part[:room], "")
+			}
+			b.WriteString(part)
+		}
+	}
+	// "text", not "msg": slog's own message key is "msg" already.
+	if cut := total - b.Len(); cut > 0 {
+		p.log.Info("print", "text", b.String(), "truncated_bytes", cut)
+	} else {
+		p.log.Info("print", "text", b.String())
+	}
 	return 0
 }
 

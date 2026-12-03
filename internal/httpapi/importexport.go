@@ -1065,21 +1065,21 @@ func (s *Server) importResource(
 	}
 	if got != sha {
 		if created {
-			_ = (*store).Delete(got)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", (*store).Delete(got), "sha", got)
 		}
 		return fail("content does not match its name")
 	}
 	name, err := policy.Validate(filename, hdr.Size, mime)
 	if err != nil {
 		if created {
-			_ = (*store).Delete(got)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", (*store).Delete(got), "sha", got)
 		}
 		return fail(err.Error())
 	}
 	id, err := s.reserveQuota(r.Context(), *journal, name, mime, hdr.Size)
 	if err != nil {
 		if created {
-			_ = (*store).Delete(got)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", (*store).Delete(got), "sha", got)
 		}
 		if errors.Is(err, ErrQuotaExceeded) {
 			return fail("quota exceeded")

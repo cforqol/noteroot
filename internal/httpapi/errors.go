@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	rlog "noteroot/internal/log"
+	"noteroot/internal/resources"
 )
 
 // publicCause names the few failure causes a client can act on. Anything
@@ -56,4 +57,21 @@ func (s *Server) importVaultFailure(r *http.Request, slug, op, path string, err 
 	s.log.Error("import: note failed", "op", op, "notebook", slug, "path", path,
 		"err", err, "request_id", requestIDFrom(r.Context()))
 	return withCause(op+" failed", err)
+}
+
+// undo reports a best-effort cleanup step (aborting a journal entry,
+// deleting a just-written blob) that failed. The request's answer is
+// already decided, so the failure is only logged — but it must be: an
+// entry left pending holds quota and a blob left behind is an orphan,
+// both until GC. An abort that finds the entry already settled is not a
+// failure. attrs are extra key/value pairs for the log line.
+func (s *Server) undo(ctx context.Context, slug, step string, err error, attrs ...any) {
+	if err == nil || errors.Is(err, resources.ErrBadState) || errors.Is(err, resources.ErrEntryNotFound) {
+		return
+	}
+	args := append([]any{"step", step, "notebook", slug, "err", rlog.RedactURLs(err)}, attrs...)
+	if id := requestIDFrom(ctx); id != "" {
+		args = append(args, "request_id", id)
+	}
+	s.log.Warn("resource cleanup failed", args...)
 }

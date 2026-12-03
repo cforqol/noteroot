@@ -133,6 +133,10 @@ type Plugin struct {
 	loadErr  string
 	invCtx   context.Context // current invocation ctx; set by invokeLocked
 
+	// print() rate limit; touched only from Lua, which runs under mu.
+	printWindowStart time.Time
+	printCount       int
+
 	hooks atomic.Pointer[map[string][]*lua.LFunction]
 
 	sendMu     sync.Mutex

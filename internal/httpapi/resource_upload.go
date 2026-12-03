@@ -202,7 +202,7 @@ func (s *Server) beginUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(uploadJobDir(nb, id), 0o755); err != nil {
-		_ = journal.Abort(id)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(id), "entry", id)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upload create failed"})
 		return
 	}
@@ -496,7 +496,7 @@ func (s *Server) completeUpload(w http.ResponseWriter, r *http.Request) {
 	if got := hex.EncodeToString(h.Sum(nil)); want != "" && want != got {
 		_ = f.Close()
 		_ = os.RemoveAll(u.dir)
-		_ = u.journal.Abort(id)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", u.journal.Abort(id), "entry", id)
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": corrupted})
 		return
 	}
@@ -558,7 +558,7 @@ func (s *Server) deleteUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upload delete failed"})
 		return
 	}
-	_ = u.journal.Abort(id)
+	s.undo(r.Context(), r.PathValue("slug"), "journal abort", u.journal.Abort(id), "entry", id)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -600,6 +600,6 @@ func (s *Server) sweepUpload(nb *notebooks.Notebook, journal *resources.Journal,
 	}
 	// Already committed or aborted (a crash between the journal write
 	// and the directory removal) is fine: the directory was the debris.
-	_ = journal.Abort(id)
+	s.undo(context.Background(), nb.Manifest.Slug, "journal abort", journal.Abort(id), "entry", id)
 	return 1
 }

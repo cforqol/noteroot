@@ -150,15 +150,15 @@ func (s *Server) fetchResource(w http.ResponseWriter, r *http.Request) {
 
 	sha, storedSize, created, err := store.Put(io.LimitReader(resp.Body, maxSize+1))
 	if err != nil {
-		_ = journal.Abort(entryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		s.serverError(w, r, http.StatusBadGateway, "store failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
 	if storedSize > maxSize {
 		if created {
-			_ = store.Delete(sha)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", store.Delete(sha), "sha", sha)
 		}
-		_ = journal.Abort(entryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "attachment too large"})
 		return
 	}
@@ -170,9 +170,9 @@ func (s *Server) fetchResource(w http.ResponseWriter, r *http.Request) {
 	// on disk.
 	if declaredSize > 0 && storedSize != declaredSize {
 		if created {
-			_ = store.Delete(sha)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", store.Delete(sha), "sha", sha)
 		}
-		_ = journal.Abort(entryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error": fmt.Sprintf("incomplete download: declared %d, got %d bytes", declaredSize, storedSize),
 		})
