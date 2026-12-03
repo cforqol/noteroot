@@ -4,22 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1e1e2e">
 <title>noteroot</title>
-<link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
-<link rel="icon" href="/icons/icon-32.png" sizes="32x32" type="image/png">
-<link rel="icon" href="/icons/icon-16.png" sizes="16x16" type="image/png">
-<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-<link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#F1E9DD">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header class="topbar">
   <button id="treebtn" class="btn icon-btn ghost" aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded="true">☰</button>
+  <span id="online-dot" class="online-dot" role="status" aria-label="Online"></span>
   <span class="brand">noteroot<small id="app-version" class="brand-version" hidden></small></span>
   <select id="notebooks" aria-label="Notebook"></select>
+  <button id="notebook-lock-btn" class="btn icon-btn ghost" aria-label="Notebook lock" title="Lock this notebook…" hidden>🔓</button>
   <input id="q" type="search" placeholder="Search notes…" aria-label="Search notes (press /)" autocomplete="off">
+  <button id="search-btn" class="btn icon-btn ghost" aria-label="Search notes" title="Search notes (/)" hidden>🔍</button>
+  <div id="search-popup" class="search-popup" hidden role="dialog" aria-modal="true" aria-label="Search notes">
+    <input id="search-popup-q" type="search" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
+    <button class="btn icon-btn ghost search-popup-close" aria-label="Close search">✕</button>
+  </div>
   <span class="spacer"></span>
+  <span id="netstatus" class="net-status" data-state="online" aria-live="polite" hidden></span>
   <button id="notemenu" class="btn icon-btn ghost" aria-label="Note actions" title="Note actions" hidden>⋯</button>
   <button id="splitbtn" class="btn icon-btn ghost" aria-label="Split view" title="Split view: two panes side by side" aria-pressed="false">◫</button>
   <button id="readpanebtn" class="btn icon-btn ghost" aria-label="Note panel" title="Note panel: contents, tags and links" aria-pressed="true">▤</button>
@@ -42,31 +47,50 @@
       <span class="spacer"></span>
       <button id="tree-expand" class="btn small icon-btn ghost" aria-label="Expand all folders" title="Expand all">⊞</button>
       <button id="tree-collapse" class="btn small icon-btn ghost" aria-label="Collapse all folders" title="Collapse all">⊟</button>
-      <button id="trash-btn" class="btn small icon-btn ghost" aria-label="Trashbin" title="Trashbin">🗑</button>
     </div>
     <div id="multi-bar" class="multi-bar" hidden>
-      <span id="multi-count">0 selected</span>
+      <span id="multi-count" class="multi-count"></span>
       <span class="spacer"></span>
-      <button id="multi-clear" class="btn small ghost" title="Clear the selection">Clear</button>
-      <button id="multi-move" class="btn small ghost" title="Move selected notes to a folder">Move…</button>
-      <button id="multi-delete" class="btn small ghost-danger" title="Move the selected notes to the trash">🗑 Delete</button>
+      <button id="multi-clear" class="btn small icon-btn ghost" aria-label="Clear the selection" title="Clear the selection">✕</button>
+      <button id="multi-move" class="btn small icon-btn ghost" aria-label="Move selected notes to a folder" title="Move selected notes to a folder">📂</button>
+      <div class="split-btn" id="multi-download-split">
+        <button id="multi-download" class="btn small icon-btn ghost split-main" aria-label="Download selected notes as a zip" title="Download selected notes as a zip">📦</button>
+        <button id="multi-download-more" class="btn small icon-btn ghost split-caret" aria-label="Download options" title="Download options" aria-haspopup="menu" aria-expanded="false">▾</button>
+      </div>
+      <button id="multi-delete" class="btn small icon-btn ghost-danger" aria-label="Move the selected notes to the trash" title="Move the selected notes to the trash">🗑</button>
     </div>
     <div id="bookmarks-section" class="bookmarks-section" hidden>
-      <div class="bookmarks-header"><span>Bookmarks</span></div>
-      <nav id="bookmarks-list" class="bookmarks-list" aria-label="Bookmarked notes"></nav>
+      <div class="bookmarks-header"><span>📌 Pins</span></div>
+      <nav id="bookmarks-list" class="bookmarks-list" aria-label="Pinned notes"></nav>
+    </div>
+    <div id="tree-locked" class="tree-locked" hidden>
+      <span class="tree-locked-icon" aria-hidden="true">🔒</span>
+      <p class="tree-locked-msg">This notebook is locked.</p>
+      <button id="tree-unlock-btn" class="btn">Unlock notebook…</button>
     </div>
     <nav id="tree" aria-label="Notes"></nav>
-    <div id="daily-notes-section" class="daily-notes-section" hidden>
+    <div id="daily-notes-section" class="daily-notes-section sidebar-section" data-sidebar-section="daily-notes" hidden>
       <button id="daily-notes-toggle" type="button" class="daily-notes-header" aria-expanded="true" aria-controls="daily-notes-list">
-        <span id="daily-notes-caret" class="caret">▾</span><span>Daily Notes</span>
+        <span id="daily-notes-caret" class="caret">▾</span><span id="daily-notes-label">Daily Notes</span><span id="daily-notes-count" class="count"></span>
       </button>
       <div id="daily-notes-list" class="daily-notes-list" role="list" aria-label="Daily notes"></div>
     </div>
-    <div id="tags-section" class="tags-section" hidden>
+    <div id="tags-section" class="tags-section sidebar-section" data-sidebar-section="tags" hidden>
       <button id="tags-toggle" type="button" class="tags-header" aria-expanded="true" aria-controls="tags-list">
         <span id="tags-caret" class="caret">▾</span><span>Tags</span>
       </button>
       <div id="tags-list" class="tags-list" role="list" aria-label="Tags"></div>
+    </div>
+    <div id="trash-section" class="trash-section sidebar-section" data-sidebar-section="trash" hidden>
+      <div class="trash-header">
+        <button id="trash-toggle" type="button" class="trash-toggle" aria-expanded="true" aria-controls="trash-sidebar-list">
+          <span id="trash-caret" class="caret">▾</span><span>Trash</span><span id="trash-section-count" class="count"></span>
+        </button>
+        <button id="trash-sort-field" class="btn small icon-btn ghost" aria-label="Sort trash by" title="Sort trash by…" draggable="false">⇅</button>
+        <button id="trash-sort-dir" class="btn small icon-btn ghost" aria-label="Sort direction: ascending" title="Sort direction: ascending (click to reverse)" draggable="false">▲</button>
+        <button id="trash-empty-all" class="btn small icon-btn ghost-danger" aria-label="Empty trash" title="Permanently delete everything in the trash" draggable="false">🗑</button>
+      </div>
+      <div id="trash-sidebar-list" class="trash-sidebar-list" role="list" aria-label="Trashed notes"></div>
     </div>
     <div id="tree-status" class="tree-status" aria-live="polite"></div>
     <div class="drop-hint" aria-hidden="true">Drop .md files or a .tar.gz archive to import</div>
@@ -78,6 +102,7 @@
       <span class="spacer"></span>
       <button id="copybtn" class="btn small ghost" title="Copy the note contents without its frontmatter" hidden>⧉ Copy</button>
       <button id="historybtn" class="btn small ghost" title="Note history" hidden>🕐 History</button>
+      <button id="notereloadbtn" class="btn small ghost" title="Reload this note from the server and refresh its offline copy" hidden>⟳ Reload</button>
       <button id="editbtn" class="btn small edit-inline" title="Edit this note (E)" hidden>Edit</button>
     </div>
     <article id="note"></article>
@@ -92,6 +117,8 @@
         <input id="attach-file" type="file" multiple hidden>
         <span id="lockstate" class="muted small"></span>
         <span class="spacer"></span>
+        <button id="edit-copybtn" type="button" class="btn small ghost" title="Copy selection (or entire note if nothing is selected)">Copy</button>
+        <button id="edit-pastebtn" type="button" class="btn small ghost" title="Paste from clipboard">Paste</button>
         <span id="savestate" class="savestate" aria-live="polite"></span>
         <button id="savebtn" class="btn" title="Save now (Ctrl/⌘+S)">Save</button>
         <button id="closebtn" class="btn primary" title="Save and close the editor">Done</button>
@@ -105,6 +132,7 @@
         <div class="line-gutter" id="editgutter" aria-hidden="true"></div>
         <textarea id="editbody" spellcheck="false" aria-label="Note source"></textarea>
         <div class="line-mirror" id="editmirror" aria-hidden="true"></div>
+        <div class="ws-overlay" id="editws" aria-hidden="true" hidden></div>
       </div>
     </section>
     <section id="split-pane" hidden aria-label="Second pane">
@@ -120,6 +148,7 @@
         <div class="line-gutter" id="splitgutter" aria-hidden="true"></div>
         <textarea id="split-body" hidden spellcheck="false" aria-label="Second pane note source"></textarea>
         <div class="line-mirror" id="splitmirror" aria-hidden="true"></div>
+        <div class="ws-overlay" id="splitws" aria-hidden="true" hidden></div>
       </div>
       <div class="split-foot">
         <span id="split-savestate" class="savestate" aria-live="polite"></span>
@@ -133,6 +162,10 @@
         <span class="rp-title">Note panel</span>
         <button id="readpane-close" class="btn icon-btn ghost" aria-label="Hide the note panel" title="Hide the note panel">✕</button>
       </div>
+      <section class="rp-sec" id="rp-source" hidden>
+        <h2>Source</h2>
+        <a class="rp-source-link" target="_blank" rel="noopener noreferrer"></a>
+      </section>
       <section class="rp-sec" id="rp-toc" hidden>
         <h2>Contents</h2>
         <nav class="rp-toc" aria-label="Table of contents"></nav>
@@ -149,10 +182,19 @@
         <h2>Backlinks</h2>
         <ul class="rp-list"></ul>
       </section>
+      <section class="rp-sec" id="rp-frontmatter" hidden>
+        <h2>Frontmatter</h2>
+        <dl class="rp-frontmatter"></dl>
+      </section>
       <p class="rp-empty" hidden>Nothing to show for this note.</p>
     </aside>
   </div>
 </main>
+
+<div id="img-lightbox" class="img-lightbox" hidden aria-modal="true" role="dialog" aria-label="Image viewer">
+  <button class="img-lightbox-close" id="img-lightbox-close" aria-label="Close image viewer">✕</button>
+  <img id="img-lightbox-img" src="" alt="" class="img-lightbox-img">
+</div>
 
 <footer id="statusbar" class="statusbar" aria-label="Editor status">
   <span id="sb-mode" class="sb-item sb-mode" title="Editor mode">Read</span>
@@ -169,26 +211,6 @@
 <footer id="plugin-status" class="plugin-status" hidden>
   <div id="plugin-panels" class="plugin-panels"></div>
 </footer>
-
-<div id="trash-modal" class="modal" hidden>
-  <div class="modal-backdrop"></div>
-  <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="trash-title">
-    <div class="modal-header">
-      <h2 id="trash-title">Trashbin</h2>
-      <button id="trash-close" class="btn icon-btn ghost" aria-label="Close">×</button>
-    </div>
-    <div class="modal-body">
-      <p class="help-text">Deleted notes (folders are trashed note by note). Restore puts a note back at its original path.</p>
-      <p class="help-text" id="trash-retention-note">Trashed notes are kept until you delete them.</p>
-      <ul id="trash-list" class="trash-list"></ul>
-    </div>
-    <div class="modal-footer">
-      <button id="trash-settings" class="btn">Retention…</button>
-      <span class="spacer"></span>
-      <button id="trash-empty-modal" class="btn danger">Clean up…</button>
-    </div>
-  </div>
-</div>
 
 <div id="help-modal" class="modal" hidden>
   <div class="modal-backdrop"></div>
@@ -216,14 +238,18 @@
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
         <button type="button" data-target="set-appearance">Appearance</button>
+        <button type="button" data-target="set-localization">Localization</button>
         <button type="button" data-target="set-editor">Editor</button>
         <button type="button" data-target="set-keybindings">Shortcuts</button>
         <button type="button" data-target="set-tree">Sidebar</button>
+        <button type="button" data-target="set-daily">Daily notes</button>
         <button type="button" data-target="set-homepage">Startpage</button>
         <button type="button" data-target="set-status">Status bar</button>
         <button type="button" data-target="set-data">Data</button>
+        <button type="button" data-target="set-offline">Offline</button>
         <button type="button" data-target="set-trash">Trash</button>
         <button type="button" data-target="set-server">Server</button>
+        <button type="button" data-target="set-integrations">Integrations</button>
         <button type="button" data-target="set-attachments">Attachments</button>
         <button type="button" data-target="set-lock">Lock</button>
         <button type="button" data-target="set-templates">Templates</button>
@@ -239,6 +265,8 @@
               <label><input type="radio" name="theme" value="auto" checked><span>Auto (follow system)</span></label>
               <label><input type="radio" name="theme" value="light"><span>Light</span></label>
               <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+              <label><input type="radio" name="theme" value="solarized-light"><span>Solarized Light</span></label>
+              <label><input type="radio" name="theme" value="solarized-dark"><span>Solarized Dark</span></label>
             </div>
           </div>
           <label class="setting">
@@ -255,6 +283,14 @@
               <option value="narrow">Narrow</option>
               <option value="normal">Comfortable</option>
               <option value="wide">Full width</option>
+            </select>
+          </label>
+          <label class="setting">
+            <span class="setting-label">Heading arrows<small>Fold-arrow size, same for every heading level.</small></span>
+            <select data-setting="headingArrowSize">
+              <option value="small">Small</option>
+              <option value="medium">Medium</option>
+              <option value="large">Large</option>
             </select>
           </label>
           <label class="setting">
@@ -280,14 +316,29 @@
           </label>
         </section>
 
+        <section class="settings-section" id="set-localization">
+          <h3>Localization</h3>
+          <label class="setting">
+            <span class="setting-label">Timezone<small>Used for every date and time this app displays.</small></span>
+            <select id="timezone-select" data-setting="timezone"></select>
+          </label>
+          <label class="setting">
+            <span class="setting-label">Language</span>
+            <select data-setting="language">
+              <option value="en">English</option>
+            </select>
+          </label>
+          <p class="help-text small">More languages are planned; only English is available today.</p>
+        </section>
+
         <section class="settings-section" id="set-editor">
           <h3>Editor</h3>
           <div class="setting">
-            <div class="setting-label">Editor<small>Vim needs a desktop browser; phones always use plain text.</small></div>
+            <div class="setting-label">Default editor<small>The mode a note opens in. Vim needs a desktop browser; phones always use plain text. Either way, the editor's own Vim/plain-text button switches a single note without changing this default.</small></div>
             <div class="radio-group">
-              <label><input type="radio" name="editor-mode" value="auto" checked><span>Auto (Vim on desktop, plain text on mobile)</span></label>
-              <label><input type="radio" name="editor-mode" value="vim"><span>Always Vim (if available)</span></label>
-              <label><input type="radio" name="editor-mode" value="textarea"><span>Always Plain Text</span></label>
+              <label><input type="radio" name="editor-mode" value="auto" checked><span>Auto — Vim on desktop, plain text on mobile</span></label>
+              <label><input type="radio" name="editor-mode" value="vim"><span>Vim (if available)</span></label>
+              <label><input type="radio" name="editor-mode" value="textarea"><span>Plain text</span></label>
             </div>
           </div>
           <label class="setting">
@@ -324,6 +375,42 @@
             <span class="setting-label">Wrap long lines<small>Plain-text editor.</small></span>
             <input type="checkbox" data-setting="wrap">
           </label>
+          <label class="setting switch">
+            <span class="setting-label">Format pipe tables on save<small>Pads cells to their column's widest cell and normalizes the delimiter row. Off leaves tables exactly as typed.</small></span>
+            <input type="checkbox" data-setting="formatTables">
+          </label>
+          <label class="setting switch">
+            <span class="setting-label">Remove trailing spaces on save<small>Two trailing spaces are a Markdown hard line break, so this is off by default.</small></span>
+            <input type="checkbox" data-setting="trimTrailingSpaces">
+          </label>
+          <label class="setting switch">
+            <span class="setting-label">Backspace removes a whole indent<small>When the cursor sits right after spaces inserted by Tab, at a tab-stop column. Plain-text editor.</small></span>
+            <input type="checkbox" data-setting="backspaceDedent">
+          </label>
+          <h4 class="settings-subheading settings-subheading--spaced">Markers</h4>
+          <p class="help-text">A light, user-changeable character over spaces and/or line endings. Plain-text editor only.</p>
+          <label class="setting switch">
+            <span class="setting-label">End-of-line marker</span>
+            <input type="checkbox" data-setting="markerEol">
+          </label>
+          <div class="setting">
+            <span class="setting-label">End-of-line character &amp; color</span>
+            <span class="ws-char-controls">
+              <input type="text" class="ws-char-input" data-setting="eolChar" maxlength="4" aria-label="End-of-line character">
+              <input type="color" data-setting="eolColor" aria-label="End-of-line color">
+            </span>
+          </div>
+          <label class="setting switch">
+            <span class="setting-label">Space marker</span>
+            <input type="checkbox" data-setting="markerSpace">
+          </label>
+          <div class="setting">
+            <span class="setting-label">Space character &amp; color</span>
+            <span class="ws-char-controls">
+              <input type="text" class="ws-char-input" data-setting="spaceChar" maxlength="4" aria-label="Space character">
+              <input type="color" data-setting="spaceColor" aria-label="Space color">
+            </span>
+          </div>
           <div class="setting">
             <div class="setting-label">Vim configuration (vimrc)<small id="vimrc-info">No vimrc set.</small></div>
             <button id="edit-vimrc" class="btn">Edit vimrc…</button>
@@ -363,6 +450,19 @@
             <span class="setting-label">Show note counts<small>The [n] beside each folder.</small></span>
             <input type="checkbox" data-setting="treeCounts">
           </label>
+          <label class="setting switch">
+            <span class="setting-label">Lock section order<small>When off, drag a section's title (Daily Notes, Tags, Trash) up or down to reorder it. Pins and the notebook tree always stay put.</small></span>
+            <input type="checkbox" data-setting="sidebarSectionsLocked">
+          </label>
+        </section>
+
+        <section class="settings-section" id="set-daily">
+          <h3>Daily notes</h3>
+          <p class="help-text">A journal of one note per day. Ctrl+Shift+N opens today's note. The folder is hidden from the main tree and shown as its own section instead.</p>
+          <div class="setting">
+            <div class="setting-label">Folder name<small>The folder daily notes are written into, e.g. journal.</small></div>
+            <input type="text" data-setting="dailyNotesFolder" placeholder="daily">
+          </div>
         </section>
 
         <section class="settings-section" id="set-homepage">
@@ -435,7 +535,7 @@
             <button id="reset-prefs" class="btn">Reset preferences</button>
           </div>
           <div class="setting">
-            <div class="setting-label">Export preferences<small>Theme, editor, sidebar and startpage choices as a small .json file.</small></div>
+            <div class="setting-label">Export preferences<small>Theme, editor (including your vimrc), sidebar, startpage and other browser-local choices as a small .json file.</small></div>
             <button id="export-prefs" class="btn">Export preferences</button>
           </div>
           <div class="setting">
@@ -443,6 +543,16 @@
             <button id="import-prefs" class="btn">Import preferences…</button>
             <input id="import-prefs-file" type="file" accept=".json,application/json" hidden>
           </div>
+        </section>
+
+        <section class="settings-section" id="set-offline">
+          <h3>Offline</h3>
+          <p class="help-text">A note, its folder tree and the resized images it shows (never the original file) are kept in this browser the first time you open them while online, so they still open read-only without a connection. Writing anything — editing, moving, trashing, locking — needs to be online.</p>
+          <div class="setting">
+            <div class="setting-label">Offline copies<small>Notes and images saved in this browser for reading without a connection.</small></div>
+            <button id="clear-offline-cache" class="btn">Clear cache</button>
+          </div>
+          <div class="status-row"><span class="status-label">Cached size:</span><span id="offline-cache-size" class="status-value">—</span></div>
         </section>
 
         <section class="settings-section" id="set-trash">
@@ -471,12 +581,50 @@
             the <code>environment:</code> list in <code>deploy/compose.yaml</code> — and restart noteroot. Once a notebook is full, uploads are refused.</p>
 </section>
 
+        <section class="settings-section" id="set-integrations">
+          <h3>Integrations</h3>
+          <p class="help-text">External services connected to noteroot. Configure each by setting environment variables and restarting the server.</p>
+          <dl id="integrations-info" class="info-list">
+            <dt>Status</dt><dd class="muted">Loading…</dd>
+          </dl>
+          <div class="setting" id="integ-s3-row">
+            <div class="setting-label">S3 / MinIO<small>Object storage for uploaded files. Credentials: <code>NOTEROOT_S3_ENDPOINT</code>, <code>NOTEROOT_S3_BUCKET</code>, <code>NOTEROOT_S3_REGION</code>, <code>NOTEROOT_S3_ACCESS_KEY</code>, <code>NOTEROOT_S3_SECRET_KEY</code>.</small></div>
+            <button id="test-s3" class="btn" disabled>Test connection</button>
+          </div>
+          <div class="setting" id="integ-slink-row">
+            <div class="setting-label">Slink<small>Self-hosted file host for image uploads. Set <code>NOTEROOT_SLINK_URL</code> and <code>NOTEROOT_SLINK_KEY</code>.</small></div>
+            <button id="test-slink" class="btn" disabled>Test connection</button>
+          </div>
+          <label class="setting switch" id="integ-slink-use-row">
+            <span class="setting-label">Use Slink for image uploads<small>When configured, pasted/dropped/attached images upload to Slink and embed its link instead of this notebook's own storage. Off keeps them local (or in S3, if configured).</small></span>
+            <input type="checkbox" data-setting="useSlinkForImages" id="integ-slink-use" disabled>
+          </label>
+          <div class="setting" id="integ-karakeep-row">
+            <div class="setting-label">Karakeep<small>URL archiving on paste. Set <code>NOTEROOT_KARAKEEP_URL</code> and <code>NOTEROOT_KARAKEEP_KEY</code>.</small></div>
+            <div class="lock-actions">
+              <button id="test-karakeep" class="btn" disabled>Test connection</button>
+              <button id="bookmarks-manage" class="btn small" disabled>Bookmarks…</button>
+            </div>
+          </div>
+          <label class="setting switch" id="integ-karakeep-use-row">
+            <span class="setting-label">Archive pasted URLs with Karakeep<small>When configured, pasting a plain URL into the editor archives it and adds an "(archived)" link next to it. Off still lets you browse bookmarks already archived.</small></span>
+            <input type="checkbox" data-setting="useKarakeepForUrls" id="integ-karakeep-use" disabled>
+          </label>
+        </section>
+
         <section class="settings-section" id="set-attachments">
           <h3>Attachments</h3>
           <p class="help-text">Uploaded files stored in this notebook. Images, videos, audio and PDFs linked in notes are rendered inline.</p>
           <div class="setting">
             <div class="setting-label">Uploaded files<small>Browse, insert, and delete uploads in the current notebook.</small></div>
-            <button id="attachments-manage" class="btn primary">Open manager…</button>
+            <div class="lock-actions">
+              <button id="attachments-manage" class="btn primary">Open manager…</button>
+              <button id="attachments-verify" class="btn" title="Re-hash every attachment against its recorded sha to find missing or corrupted files">Verify…</button>
+            </div>
+          </div>
+          <div id="attachments-verify-progress" class="verify-progress" hidden>
+            <div class="verify-progress-bar"><div id="attachments-verify-bar" class="verify-progress-fill"></div></div>
+            <span id="attachments-verify-text" class="verify-progress-text"></span>
           </div>
         </section>
 
@@ -512,11 +660,11 @@
           <h4 class="settings-subheading">Built-in plugins</h4>
           <p class="help-text">Toggle these per notebook. Changes take effect immediately.</p>
           <div id="ui-plugins-list" class="plugin-list"></div>
-          <h4 class="settings-subheading" style="margin-top:1.5rem">Lua plugins</h4>
+          <h4 class="settings-subheading settings-subheading--spaced">Lua plugins</h4>
           <p class="help-text">Lua plugins live in <code>.notebook/plugins/</code> inside the notebook folder.
             Install by placing a directory there with a <code>plugin.toml</code> manifest and a <code>plugin.lua</code> script.</p>
           <div id="lua-plugins-list" class="plugin-list"></div>
-          <div class="setting" style="margin-top:0.75rem">
+          <div class="setting setting--spaced">
             <button id="reload-lua-plugins" class="btn">Reload Lua plugins</button>
           </div>
         </section>
@@ -580,8 +728,29 @@
     </div>
     <div class="modal-body attachments-body">
       <div id="attachments-summary" class="attachments-summary" aria-live="polite"></div>
-      <div id="attachments-grid" class="attachments-grid">
+      <div id="attachments-grid" class="attach-list">
         <p class="muted small">Open a notebook to see its attachments.</p>
+      </div>
+      <div id="attachments-pagination" class="attachments-pagination" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+
+<div id="bookmarks-modal" class="modal" hidden>
+  <div class="modal-backdrop"></div>
+  <div class="modal-content attachments-content" role="dialog" aria-modal="true" aria-labelledby="bookmarks-title">
+    <div class="modal-header">
+      <h2 id="bookmarks-title">Bookmarks</h2>
+      <div class="attachments-header-tools">
+        <input id="bookmarks-search" type="search" placeholder="Filter by URL or note…" aria-label="Filter bookmarks" autocomplete="off">
+        <button id="bookmarks-refresh" class="btn small ghost" title="Reload the list">Refresh</button>
+        <button id="bookmarks-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+      </div>
+    </div>
+    <div class="modal-body attachments-body">
+      <div id="bookmarks-summary" class="attachments-summary" aria-live="polite"></div>
+      <div id="bookmarks-grid" class="attachments-grid">
+        <p class="muted small">Open a notebook to see its bookmarks.</p>
       </div>
     </div>
   </div>

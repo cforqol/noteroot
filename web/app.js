@@ -1,5 +1,5 @@
 import { VimWasm, checkBrowserCompatibility } from '/vim/vimwasm.js';
-import { uploadURL, markdownFor, rewriteImageThumbs, presignUpload, thumbURL } from '/lib/upload.js';
+import { uploadURL, markdownFor, rewriteImageThumbs, rewriteResourceLinks, presignUpload, thumbURL, resolveAttachmentFilename, MAX_UPLOAD_SIZE, UPLOAD_CHUNK_SIZE, uploadChunked, uploadProgressText } from '/lib/upload.js';
 import {
   getVimModeState,
   recordVimFailure,
@@ -21,10 +21,16 @@ function shouldUseVim() {
 }
 import { VimEditor } from '/lib/vim-editor.js';
 import {
-  normalizeNote, changedRange, readFrontmatter, deriveTitle, localDate, isValidId,
-  splitFrontmatter,
+  normalizeNote, changedRange, readFrontmatter, deriveTitle, firstH1, localDate, localDateTime, isValidId,
+  splitFrontmatter, replaceH1, ensureH1, setFrontmatterTitle, setFrontmatterField, removeFrontmatterField,
+  yamlString,
 } from '/lib/frontmatter.js';
+import { formatPipeTables } from '/lib/tables.js';
+import { coalesceFrame } from '/lib/frame.js';
+import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
+installGlobalErrorLogging(window, { send: serverReporter() });
 import { indentEdit } from '/lib/textedit.js';
+import { trimTrailingSpaces, splitLineForWhitespace, softTabBackspaceRange } from '/lib/whitespace.js';
 import {
   formatTreeStatus, folderPaths, parentDir, joinPath, ancestors, isWithin,
   cleanRelPath, resolveChild, newNoteContent, baseName,
@@ -36,27 +42,35 @@ import {
   isValidLinkUrl, buildLinkMarkdown, buildNoteLinkMarkdown,
   collectNotePaths, resolveNotePath, filterNotePaths, bodyInsert, adjacentNote,
 } from '/lib/attach.js';
+import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat } from '/lib/offline.js';
+import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
-  isArchive, isMarkdown, exportFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
+  isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
+  downloadUrl,
 } from '/lib/transfer.js';
 import { renderHelp, isTypingTarget, shortcutFor } from '/lib/help.js';
 import {
-  RETENTION_NEVER, normalizeRetention, describeRetention, describeExpiry, retentionChoices,
+  RETENTION_NEVER, normalizeRetention, describeRetention, retentionChoices, daysLeft, sortTrashEntries,
 } from '/lib/trash.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
   getPlacement, setPlacement, togglePlacement, applyPlacement,
-  getDecorations, setDecoration, getCollapsed, setCollapsed, replaceCollapsed,
+  getCollapsed, setCollapsed, replaceCollapsed,
   moveFolderPrefs, removeFolderPrefs,
   getHomepage, setHomepage,
   getSetting, setSetting, getSettings, STATUS_FIELDS, getStatusFields, setStatusField,
+  formatDateTime, formatTime,
   isHelpSeen, markHelpSeen, resetPreferences, clearDrafts,
   exportPreferences, importPreferences,
   getBookmarks, toggleBookmark, removeBookmark,
-  getTagsCollapsed, setTagsCollapsed, getVimrc, setVimrc,
+  getTagsCollapsed, setTagsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
+  getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getKeybindings, setKeybinding, resetKeybindings, DEFAULT_KEYBINDINGS,
   KEYBINDING_LABELS, matchesBinding,
+  SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
+  getLastNotebook, setLastNotebook,
 } from '/lib/prefs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -75,7 +89,10 @@ async function loadMermaid() {
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
       return m;
     })
-    .catch(() => null);
+    .catch((e) => {
+      console.warn("[mermaid] could not load mermaid from the CDN; diagrams will render as plain code", e);
+      return null;
+    });
   return mermaidReady;
 }
 
@@ -111,6 +128,323 @@ let view = "empty"; // "empty" | "read" | "edit" — see setView
 let slug = null;
 let lastNote = null; // {path, sha, id, title, ready: Promise}
 let openSeq = 0; // invalidates stale async work after navigation
+let serverTimezone = ""; // IANA zone from /healthz, read once at boot (fetchVersion)
+
+// --- syntax highlighting (lazy-loaded highlight.js) ---
+
+let hljsReady = null;
+function loadHighlightJS() {
+  if (hljsReady) return hljsReady;
+  hljsReady = import("https://cdn.jsdelivr.net/npm/highlight.js@11/lib/core.min.js")
+    .then((core) => {
+      const hljs = core.default || core;
+      // Load a curated set of common languages up front (small payload).
+      const langs = [
+        "bash", "c", "cpp", "csharp", "css", "diff", "go", "graphql",
+        "ini", "java", "javascript", "json", "kotlin", "lua", "makefile",
+        "markdown", "objectivec", "perl", "php", "plaintext", "python",
+        "r", "ruby", "rust", "scss", "shell", "sql", "swift", "typescript",
+        "xml", "yaml",
+      ];
+      return Promise.all(langs.map((lang) =>
+        import(`https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/${lang}.min.js`)
+          .then((m) => { hljs.registerLanguage(lang, m.default || m); })
+          .catch(() => {}),
+      )).then(() => hljs);
+    })
+    .catch((e) => {
+      // CDN unreachable (offline, blocked): code blocks just render
+      // unhighlighted rather than failing the note — but silently, so
+      // "highlighting stopped working" otherwise has no lead at all.
+      console.warn("[highlight] could not load highlight.js from the CDN; code blocks will render unhighlighted", e);
+      return null;
+    });
+  return hljsReady;
+}
+
+async function renderCodeHighlighting(container) {
+  const blocks = container.querySelectorAll("pre > code[class*='language-']");
+  if (!blocks.length) return;
+  // Skip mermaid blocks — they are handled by renderMermaid().
+  const targets = [...blocks].filter((c) => !c.classList.contains("language-mermaid"));
+  if (!targets.length) return;
+  const hljs = await loadHighlightJS();
+  if (!hljs) return;
+  for (const code of targets) {
+    try { hljs.highlightElement(code); } catch (_) { /* leave unhighlighted */ }
+  }
+}
+
+// --- image lightbox ---
+// One shared overlay reused for all images in any rendered note.
+function setupImgLightbox() {
+  const box = $("img-lightbox");
+  const img = $("img-lightbox-img");
+  if (!box || !img) return;
+  const close = () => { box.hidden = true; img.src = ""; img.onerror = null; };
+  $("img-lightbox-close")?.addEventListener("click", close);
+  box.addEventListener("click", (e) => { if (e.target === box || e.target === img) close(); });
+  document.addEventListener("keydown", (e) => { if (!box.hidden && e.key === "Escape") close(); });
+}
+
+setupImgLightbox();
+
+function attachImgLightbox(container) {
+  const box = $("img-lightbox");
+  const lbImg = $("img-lightbox-img");
+  if (!box || !lbImg) return;
+  container.querySelectorAll("img").forEach((img) => {
+    img.addEventListener("click", () => {
+      // Strip thumbnail parameters to load the original resource.
+      const thumb = img.src;
+      const full = thumb.replace(/\/thumb\?.*$/, "");
+      // thumbResource serves a cached thumbnail even once its source
+      // blob is gone (old sweep, a vault restored without its store),
+      // so the original can 404 for a picture that still renders fine
+      // inline. Fall back to the thumbnail already on screen rather
+      // than a broken image.
+      lbImg.onerror = full === thumb ? null : () => {
+        lbImg.onerror = null;
+        lbImg.src = thumb;
+        toast(isOnline()
+          ? "Original image is no longer available; showing the saved thumbnail."
+          : "You're offline; showing the saved thumbnail instead of the original.", true);
+      };
+      lbImg.src = full;
+      lbImg.alt = img.alt || "";
+      box.hidden = false;
+    });
+  });
+}
+
+// --- broken attachment recovery ---
+// A note's <img> pointing at this notebook's own resource storage that
+// fails to load (blob deleted, corrupted, or a vault restored without
+// its store) gets an inline recovery card instead of a dead icon: a
+// link into the attachment manager (pre-filtered to the sha) and a
+// "Replace…" file picker that uploads a new file and repoints every
+// note across the vault that links to it — the same
+// replaceAttachmentEverywhere() the attachment manager's own Replace…
+// button uses (#123: a note-scoped rewrite here used to leave other
+// referencing notes stuck on the old, now-replaced sha).
+const RESOURCE_SHA_RE = /\/resources\/([a-f0-9]{64})/i;
+
+function attachBrokenImageRecovery(container, notePath) {
+  if (!notePath) return;
+  container.querySelectorAll("img").forEach((img) => {
+    const m = RESOURCE_SHA_RE.exec(img.src);
+    if (!m) return; // not one of this notebook's own attachments
+    const sha = m[1].toLowerCase();
+    img.addEventListener("error", () => showBrokenAttachment(img, sha), { once: true });
+  });
+}
+
+function showBrokenAttachment(img, sha) {
+  if (!img.isConnected) return; // the note was already re-rendered/closed
+  // Offline, this image simply was never cached (#118) — it isn't
+  // actually broken, so skip the "Replace…" card: that would suggest
+  // data loss and offer an upload that can't succeed without a network.
+  if (!isOnline()) {
+    const note = document.createElement("div");
+    note.className = "broken-attachment offline";
+    note.textContent = "🖼️ Not available offline — this image wasn't opened before going offline.";
+    img.replaceWith(note);
+    return;
+  }
+  const card = document.createElement("div");
+  card.className = "broken-attachment";
+  const msg = document.createElement("div");
+  msg.className = "broken-attachment-msg";
+  msg.append(document.createTextNode("\u26a0\ufe0f "));
+  const strong = document.createElement("strong");
+  strong.textContent = "Attachment unavailable.";
+  msg.append(strong, document.createTextNode(" The original file is missing or could not be loaded."));
+
+  const acts = document.createElement("div");
+  acts.className = "broken-attachment-actions";
+  const openBtn = document.createElement("button");
+  openBtn.type = "button";
+  openBtn.className = "btn small ghost";
+  openBtn.textContent = "Open attachment manager";
+  openBtn.onclick = () => { closeSettingsModal(); openAttachmentsModal(sha); };
+
+  const replaceBtn = document.createElement("button");
+  replaceBtn.type = "button";
+  replaceBtn.className = "btn small";
+  replaceBtn.textContent = "Replace…";
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = "image/*";
+  fileInput.hidden = true;
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!file) return;
+    replaceBtn.disabled = true;
+    replaceBtn.textContent = "Replacing…";
+    try {
+      const { total, failed, unchanged } = await replaceAttachmentEverywhere(sha, file);
+      const { message, isError } = describeReplaceResult(total, failed, unchanged);
+      toast(message, isError);
+      if (isError) {
+        replaceBtn.disabled = false;
+        replaceBtn.textContent = "Replace…";
+      }
+    } catch (e) {
+      toast(`Replace failed: ${e.message}`, true);
+      replaceBtn.disabled = false;
+      replaceBtn.textContent = "Replace…";
+    }
+  });
+  replaceBtn.onclick = () => fileInput.click();
+  acts.append(openBtn, replaceBtn, fileInput);
+  card.append(msg, acts);
+  img.replaceWith(card);
+}
+
+/**
+ * Toast text + error flag for a replaceAttachmentEverywhere() result,
+ * shared by the attachment manager's row Replace… button and the
+ * broken-attachment recovery card so both report outcomes identically.
+ */
+function describeReplaceResult(total, failed, unchanged) {
+  if (unchanged) {
+    return {
+      message: "Nothing to replace — the uploaded file is identical to the current attachment.",
+      isError: false,
+    };
+  }
+  if (failed.length) {
+    return {
+      message: `Replaced in ${total - failed.length} of ${total} note${total === 1 ? "" : "s"}; `
+        + `${failed.length} could not be saved (edited elsewhere?) and were left pointing at the old attachment.`,
+      isError: true,
+    };
+  }
+  return {
+    message: total
+      ? `Replaced in ${total} note${total === 1 ? "" : "s"}.`
+      : "Uploaded the replacement (the old attachment wasn't linked from any note).",
+    isError: false,
+  };
+}
+
+/**
+ * Upload `file` as a new resource, repoint every note across the vault
+ * that links to `oldSha` at the new one, and delete `oldSha` once
+ * nothing references it anymore (#120's attachment-manager "Replace…",
+ * also used by the broken-attachment recovery card, #123). A note that
+ * was edited elsewhere since (its save conflicts, 412) is skipped
+ * rather than clobbered; the old attachment is only deleted when every
+ * referencing note was rewritten, so a partial run always leaves it in
+ * place and link-reachable rather than orphaned.
+ *
+ * When the upload happens to hash to `oldSha` itself (the replacement
+ * is byte-identical — e.g. re-uploading the original file to repair a
+ * missing/corrupted blob), there is nothing to rewrite: every note
+ * already points at this sha. That is success, not failure (#122) — it
+ * still uploads so a genuinely missing blob gets restored, and still
+ * retries whatever's on screen so a stuck broken-attachment card gets
+ * a chance to load, but reports `unchanged: true` instead of throwing.
+ *
+ * Returns {newSha, total, failed, unchanged}, `failed` listing the
+ * paths whose save was skipped.
+ */
+async function replaceAttachmentEverywhere(oldSha, file) {
+  const res = await uploadResource(file);
+  const newSha = res?.sha;
+  if (!newSha) throw new Error("upload did not return a sha");
+  if (newSha === oldSha) {
+    if (current) await openNote(current, null);
+    if (splitPath) await openInSplit(splitPath);
+    return { newSha, total: 0, failed: [], unchanged: true };
+  }
+  const newMime = res.mime || file.type || "";
+  const { refs: paths = [] } = await notesApi.listResourceRefs(slug, oldSha);
+  const failed = [];
+  for (const path of paths) {
+    try {
+      const src = await notesApi.getSource(slug, path);
+      const rewritten = rewriteResourceLinks(src.text, slug, oldSha, newSha, newMime);
+      if (rewritten === src.text) continue;
+      await notesApi.saveNote(slug, path, rewritten, { baseSha: src.sha });
+      if (current === path) await openNote(path, null);
+      if (splitPath === path) await openInSplit(path);
+    } catch (e) {
+      console.warn(`[attachments] replace skipped for "${path}" (edited elsewhere? offline?)`, e);
+      failed.push(path);
+    }
+  }
+  if (failed.length === 0) {
+    try {
+      await notesApi.deleteResource(slug, oldSha);
+    } catch (e) {
+      console.warn(`[attachments] cleanup of old attachment ${oldSha} failed`, e);
+    }
+  }
+  return { newSha, total: paths.length, failed, unchanged: false };
+}
+
+// Wrap each bare <table> in a .table-scroll div so wide tables scroll
+// within their own container rather than forcing the whole article to
+// scroll horizontally (which would detach the gutter background).
+function wrapTables(container) {
+  container.querySelectorAll("table").forEach((t) => {
+    if (t.parentElement.classList.contains("table-scroll")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "table-scroll";
+    t.parentNode.insertBefore(wrap, t);
+    wrap.append(t);
+  });
+}
+
+// Read-mode heading folds: a caret on every top-level heading hides
+// everything up to the next heading of the same or shallower level.
+// State lives only on the DOM (not persisted) — a fresh render always
+// starts fully unfolded, same as collapsed-folder state does NOT carry
+// over to a note's own headings.
+function setupHeadingFolds(container) {
+  for (const h of container.querySelectorAll(":scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6")) {
+    const caret = document.createElement("button");
+    caret.type = "button";
+    caret.className = "fold-caret";
+    caret.setAttribute("aria-label", "Fold this section");
+    caret.setAttribute("aria-expanded", "true");
+    caret.textContent = "▾";
+    caret.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleHeadingFold(h, caret);
+    });
+    h.prepend(caret);
+  }
+}
+
+// A heading's own text, without the fold caret setupHeadingFolds
+// prepends to it — anything that lists headings (the panel's Contents)
+// wants the title, not "▾Title".
+function headingText(h) {
+  const copy = h.cloneNode(true);
+  copy.querySelector(".fold-caret")?.remove();
+  return copy.textContent.trim();
+}
+
+function toggleHeadingFold(heading, caret) {
+  const level = Number(heading.tagName[1]);
+  const folded = !heading.classList.contains("folded");
+  heading.classList.toggle("folded", folded);
+  caret.textContent = folded ? "▸" : "▾";
+  caret.setAttribute("aria-expanded", String(!folded));
+  for (let el = heading.nextElementSibling; el; el = el.nextElementSibling) {
+    const m = /^H([1-6])$/.exec(el.tagName);
+    if (m && Number(m[1]) <= level) break;
+    // The split pane appends its links/backlinks panels as further
+    // siblings of the note body — folding the last section must not
+    // reach past the note content into those.
+    if (el.classList.contains("links-panel")) break;
+    el.classList.toggle("fold-hidden", folded);
+  }
+}
 
 function esc(s) {
   return String(s)
@@ -126,6 +460,24 @@ let treeData = null;
 let collapsed = new Set();
 let decorations = {};
 let selectedFolder = null; // folder chosen for "+ Note" / "+ Folder"
+
+// Per-note offline-cache freshness (#119): path -> cached Last-Modified
+// (ms), read from the service worker's Cache Storage. Reading it is
+// async (Cache Storage), so drawTree() itself stays synchronous and
+// just renders whatever this last resolved to; refreshNoteCacheStatus()
+// re-reads it and redraws whenever something could have changed it
+// (tree reload, notebook switch, a note just opened and so just
+// cached, "Clear offline cache").
+let noteCacheTimestamps = new Map();
+
+async function refreshNoteCacheStatus() {
+  if (!slug) return;
+  const mySlug = slug;
+  const map = await cachedNoteTimestamps(mySlug);
+  if (slug !== mySlug) return; // switched notebooks while this was in flight
+  noteCacheTimestamps = map;
+  drawTree();
+}
 
 // --- sidebar: tags (modal list of the notes carrying a tag) ---
 
@@ -150,16 +502,26 @@ function scheduleTags() {
 async function refreshTags() {
   const section = $("tags-section");
   if (!section) return;
-  if (!slug) { section.hidden = true; return; }
+  // A locked-and-not-yet-unlocked notebook must not show this section's
+  // content: without this check, a fetch started just before the lock
+  // state updates (or a debounced scheduleTags() call) can resolve
+  // after drawTree() has hidden everything and re-show it regardless.
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { section.hidden = true; return; }
   const seq = ++tagsSeq;
   const mine = slug;
   let tags = {};
   try {
     ({ tags = {} } = await notesApi.listTags(mine));
-  } catch {
-    /* tags are a convenience: a failed scan just leaves the section empty */
+  } catch (e) {
+    // Tags are a convenience: a failed scan just leaves the section
+    // empty rather than showing an error — still worth a console
+    // trace, since a persistently empty tags list otherwise looks
+    // like "no tags exist" rather than "the scan keeps failing".
+    console.warn(`[tags] scan failed for "${mine}"`, e);
   }
   if (seq !== tagsSeq) return;
+  // Re-check: see the matching comment in refreshDailyNotes().
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { section.hidden = true; return; }
   const names = Object.keys(tags).sort((a, b) => a.localeCompare(b));
   const list = $("tags-list");
   list.replaceChildren();
@@ -233,7 +595,7 @@ function drawBookmarks() {
     link.onclick = (e) => { e.preventDefault(); openNote(path, null); };
     const rm = document.createElement("button");
     rm.className = "bookmark-remove btn icon-btn ghost";
-    rm.title = "Remove bookmark";
+    rm.title = "Remove pin";
     rm.textContent = "×";
     rm.onclick = (e) => { e.stopPropagation(); removeBookmark(slug, path); drawBookmarks(); };
     item.append(link, rm);
@@ -246,7 +608,10 @@ async function refreshDailyNotes() {
   const section = $("daily-notes-section");
   const list = $("daily-notes-list");
   if (!section || !list) return;
-  if (!slug) { section.hidden = true; return; }
+  // See the matching comment in refreshTags(): a locked-and-unopened
+  // notebook must never show this section's content, even if a fetch
+  // in flight resolves after drawTree() has already hidden it.
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { section.hidden = true; return; }
 
   const folder = getSetting('dailyNotesFolder').trim() || 'daily';
   let notes = [];
@@ -260,13 +625,20 @@ async function refreshDailyNotes() {
       }
     }
     collect(tree);
-  } catch {
+  } catch (e) {
+    console.warn(`[daily-notes] tree fetch failed for "${slug}"`, e);
     section.hidden = true;
     return;
   }
+  // Re-check: the notebook can have been locked while that fetch was
+  // in flight (racing refreshNotebookLock() on the same boot/switch).
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { section.hidden = true; return; }
 
   // Sort by date (newest first)
   notes.sort((a, b) => b.path.localeCompare(a.path));
+
+  $("daily-notes-label").textContent = `Daily Notes - ${folder}`;
+  $("daily-notes-count").textContent = `(${notes.length})`;
 
   list.replaceChildren();
   if (!notes.length) {
@@ -288,14 +660,87 @@ async function refreshDailyNotes() {
     list.append(item);
   }
   section.hidden = false;
+  drawDailyNotesCollapsed();
+}
+
+// Mirrors drawTagsCollapsed() (#96: "exactly displayed as how Tags
+// section is") — same persisted-across-reload fold state, not just the
+// same look.
+function drawDailyNotesCollapsed() {
+  const on = getDailyNotesCollapsed();
+  $("daily-notes-list").hidden = on;
+  $("daily-notes-caret").textContent = on ? "▸" : "▾";
+  $("daily-notes-toggle").setAttribute("aria-expanded", String(!on));
 }
 
 $("daily-notes-toggle")?.addEventListener("click", () => {
-  const on = $("daily-notes-list").hidden;
-  $("daily-notes-list").hidden = !on;
-  $("daily-notes-caret").textContent = on ? "▸" : "▾";
-  $("daily-notes-toggle").setAttribute("aria-expanded", String(on));
+  setDailyNotesCollapsed(!getDailyNotesCollapsed());
+  drawDailyNotesCollapsed();
 });
+
+// --- sidebar section reordering (#115) ---
+//
+// Pins and the notebook tree are fixed; Daily Notes/Tags/Trash can be
+// dragged by their title into a different order, gated behind a lock
+// setting (default on) so a stray drag never rearranges the sidebar by
+// accident. Dragging is native HTML5 DnD on each section's header
+// element — a plain click (no pointer movement) still toggles that
+// section's fold as before, since dragstart only fires once the
+// pointer actually moves while held down.
+
+const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", trash: "trash-toggle" };
+
+let sidebarDragKey = null;
+
+// Reinserts the three movable sections, in the saved order, right
+// before #tree-status (their fixed lower boundary) — Pins and #tree
+// above are never touched.
+function applySidebarSectionOrder() {
+  const anchor = $("tree-status");
+  if (!anchor) return;
+  for (const key of getSidebarSectionOrder()) {
+    const el = $(SIDEBAR_SECTIONS.includes(key) ? `${key}-section` : "");
+    if (el) anchor.parentNode.insertBefore(el, anchor);
+  }
+}
+
+function persistSidebarSectionOrder() {
+  const order = qa("#sidebar [data-sidebar-section]").map((el) => el.dataset.sidebarSection);
+  setSidebarSectionOrder(order);
+}
+
+for (const [key, handleId] of Object.entries(SIDEBAR_DRAG_HANDLE)) {
+  const handle = $(handleId);
+  if (!handle) continue;
+  handle.addEventListener("dragstart", (e) => {
+    if (getSetting("sidebarSectionsLocked") !== "off") { e.preventDefault(); return; }
+    sidebarDragKey = key;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", key);
+    $(`${key}-section`)?.classList.add("sidebar-section-dragging");
+  });
+  handle.addEventListener("dragend", () => {
+    $(`${key}-section`)?.classList.remove("sidebar-section-dragging");
+    if (sidebarDragKey) persistSidebarSectionOrder();
+    sidebarDragKey = null;
+  });
+}
+
+for (const section of qa("#sidebar .sidebar-section")) {
+  section.addEventListener("dragover", (e) => {
+    if (!sidebarDragKey) return;
+    e.preventDefault();
+    const dragged = $(`${sidebarDragKey}-section`);
+    if (!dragged || dragged === section) return;
+    const rect = section.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    section.parentNode.insertBefore(dragged, before ? section : section.nextSibling);
+  });
+  section.addEventListener("drop", (e) => {
+    if (!sidebarDragKey) return;
+    e.preventDefault();
+  });
+}
 
 // --- sidebar multi-select (Ctrl/Cmd-click, Shift-click for a range) ---
 
@@ -316,7 +761,12 @@ function updateMultiBar() {
   if (!bar) return;
   const n = multiSelected.size;
   bar.hidden = n === 0;
-  $("multi-count").textContent = `${n} selected`;
+  // Icons, not words (#84 follow-up): the bar must always fit the
+  // sidebar's fixed width, which "N selected" / "Move…" / "Download" /
+  // "Delete" as text could not guarantee once N grew past one digit.
+  const count = $("multi-count");
+  count.textContent = String(n);
+  count.setAttribute("aria-label", `${n} selected`);
   const names = [...multiSelected];
   bar.title = names.slice(0, 10).join("\n") + (names.length > 10 ? "\n…" : "");
 }
@@ -475,20 +925,88 @@ async function deleteMultiNotes() {
     }
     clearMultiNotes();
     await refreshTree();
+    refreshTrashSection();
     if (done) toast(`Moved ${done} note${done === 1 ? "" : "s"} to the trash.`);
   });
 }
 
+// Downloads a sidebar selection (notes and/or whole folders — the server
+// expands a folder path to every note beneath it) as a .zip. Shared by
+// the multi-bar's Download button, its attachments submenu, and the
+// per-node context menu's Download entry, so there is exactly one place
+// that decides the filename and success toast.
+async function actionDownloadSelection(paths, attachments) {
+  if (!slug || paths.length === 0) return;
+  await guarded(async () => {
+    const blob = await notesApi.exportSelection(slug, paths, { attachments });
+    downloadBlob(blob, selectionFileName(slug, paths));
+    toast(`Downloaded ${paths.length} item${paths.length === 1 ? "" : "s"}${attachments ? " with attachments" : ""}.`);
+  });
+}
+
+/** The attachments-or-not choice, popped at (x, y) — same two options from the sidebar icon and every context menu entry. */
+function actionDownloadSelectionMenu(paths, x, y) {
+  showMenu(x, y, [
+    { label: "Download", onSelect: () => actionDownloadSelection(paths, false) },
+    { label: "Download with attachments", onSelect: () => actionDownloadSelection(paths, true) },
+  ]);
+}
+
+/** Return a shallow-copied root whose top-level children have the daily journal folder removed. */
+function treeWithoutDailyFolder(root) {
+  const dailyFolder = getSetting('dailyNotesFolder').trim() || 'daily';
+  return {
+    ...root,
+    children: (root.children || []).filter((c) => !(c.isDir && c.path === dailyFolder)),
+  };
+}
+
+// Tracks whether the last drawTree() call found the notebook
+// locked-and-hidden, so the transition back to unlocked can be told
+// apart from "already unlocked" — only the transition needs the daily
+// notes/tags sections re-fetched; every other drawTree() call (folder
+// toggle, multi-select, decorations, …) would otherwise redo that fetch
+// for nothing.
+let wasLockHidden = false;
+
 function drawTree() {
   if (!treeData) return;
+  // When the notebook is locked and not yet unlocked in this session,
+  // hide the whole tree and show the lock placeholder instead.
+  const treeLocked = $("tree-locked");
+  const treeEl = $("tree");
+  if (notebookLock.locked && !notebookLock.unlocked) {
+    wasLockHidden = true;
+    if (treeLocked) treeLocked.hidden = false;
+    if (treeEl) treeEl.hidden = true;
+    $("tree-tools")?.setAttribute("hidden", "");
+    $("bookmarks-section")?.setAttribute("hidden", "");
+    $("daily-notes-section")?.setAttribute("hidden", "");
+    $("tags-section")?.setAttribute("hidden", "");
+    $("trash-section")?.setAttribute("hidden", "");
+    return;
+  }
+  if (treeLocked) treeLocked.hidden = true;
+  if (treeEl) treeEl.hidden = false;
+  $("tree-tools")?.removeAttribute("hidden");
+  if (wasLockHidden) {
+    // Just unlocked: the sections above were force-hidden and need
+    // their content fetched again, not just un-hidden.
+    wasLockHidden = false;
+    refreshDailyNotes();
+    scheduleTags();
+    refreshTrashSection();
+  }
   drawBookmarks();
-  const totals = renderTree($("tree"), treeData, {
+  const displayData = treeWithoutDailyFolder(treeData);
+  const totals = renderTree($("tree"), displayData, {
     current,
     splitPath: splitOpen ? splitPath : null,
     multi: multiSelected,
     selected: selectedFolder,
     collapsed,
     decorations,
+    cacheTimestamps: noteCacheTimestamps,
     onOpen: (path, el, ev) => {
       if (ev && (ev.metaKey || ev.ctrlKey)) {
         ev.preventDefault();
@@ -498,6 +1016,16 @@ function drawTree() {
       if (ev && ev.shiftKey && multiAnchor) {
         ev.preventDefault();
         selectMultiRange(multiAnchor, path);
+        return;
+      }
+      // Once multi-select is active (long-press, or ctrl/shift-click),
+      // a plain click/tap adds/removes notes from the selection for a
+      // subsequent bulk action — it must not silently exit multi-select
+      // by opening the note instead. Only "Clear" (clearMultiNotes)
+      // leaves multi-select mode (#84 follow-up).
+      if (multiSelected.size > 0) {
+        if (ev) ev.preventDefault();
+        toggleMultiNote(path);
         return;
       }
       selectedFolder = null;
@@ -512,7 +1040,9 @@ function drawTree() {
     onMenu: showNodeMenu,
     onDropNote: async (notePath, folderPath) => {
       await guarded(async () => {
-        const dest = cleanRelPath(joinPath(folderPath, baseName(notePath)));
+        const r = cleanRelPath(joinPath(folderPath, baseName(notePath)));
+        if (!r.ok) return;
+        const dest = r.path;
         if (dest === notePath) return;
         await notesApi.moveNote(slug, notePath, dest);
         followMove(notePath, dest, false);
@@ -521,6 +1051,27 @@ function drawTree() {
         toast(`Moved to ${folderPath || "/"}`);
       });
     },
+    // Same drag/long-press gesture as a note (#112): dropping a folder
+    // onto another folder (or the root zone) moves it and everything
+    // under it — moveFolder is one atomic server-side rename of the
+    // whole directory (vault.RenameDir), so every child note and
+    // subfolder comes along without this UI doing anything extra.
+    onDropFolder: async (folderPath, destPath) => {
+      await guarded(async () => {
+        const t = moveTarget(folderPath, true, destPath);
+        if (!t.ok) return; // self/descendant or already there — silently ignored, same as onDropNote's no-op cases
+        await notesApi.moveFolder(slug, folderPath, t.path);
+        moveFolderPrefs(slug, folderPath, t.path);
+        collapsed = getCollapsed(slug);
+        decorations = await notesApi.getFolderPrefs(slug);
+        if (selectedFolder && isWithin(selectedFolder, folderPath)) selectedFolder = t.path + selectedFolder.slice(folderPath.length);
+        followMove(folderPath, t.path, true);
+        ensureExpanded(t.path);
+        await refreshTree();
+        toast(`Moved to ${t.path || "/"}`);
+      });
+    },
+    onLongPress: (path) => toggleMultiNote(path),
   });
   $("tree-status").textContent = formatTreeStatus(totals);
   updateMultiBar();
@@ -535,6 +1086,17 @@ async function refreshTree() {
   drawTree();
   scheduleTags();
   refreshDailyNotes();
+  refreshNoteCacheStatus();
+}
+
+/** Full UI refresh: re-fetch the tree and update every sidebar section. */
+async function globalRefresh() {
+  if (!slug) return;
+  await refreshTree();
+  refreshTrashSection();
+  refreshNotebookLock();
+  refreshPluginPanels(slug);
+  syncUiPlugins(slug, UI_PLUGIN_REGISTRY);
 }
 
 function findNode(root, path) {
@@ -550,12 +1112,12 @@ function findNode(root, path) {
 // Calendar date of a file's last change, for a note missing `created`.
 function fileDate(path) {
   const node = findNode(treeData, path);
-  return node && node.modTime ? localDate(new Date(node.modTime * 1000)) : "";
+  return node && node.modTime ? localDateTime(new Date(node.modTime * 1000)) : "";
 }
 
 // --- reader ---
 
-function emptyState({ icon, title, body, action }) {
+function emptyState({ icon, title, body, action, actions }) {
   const card = document.createElement("div");
   card.className = "empty-state";
   const ic = document.createElement("div");
@@ -566,10 +1128,11 @@ function emptyState({ icon, title, body, action }) {
   const p = document.createElement("p");
   p.textContent = body;
   card.append(ic, h, p);
-  if (action) {
+  const btns = actions || (action ? [action] : []);
+  if (btns.length) {
     const row = document.createElement("div");
     row.className = "actions";
-    row.append(action);
+    for (const b of btns) row.append(b);
     card.append(row);
   }
   return card;
@@ -587,18 +1150,22 @@ function showNoNotebooks() {
   $("note").replaceChildren(emptyState({
     icon: "📓",
     title: "Welcome to noteroot",
-    body: "Create your first notebook to get started.",
-    action: actionButton("Create notebook\u2026", () => actionNewNotebook()),
+    body: "Create your first notebook, or import an existing one, to get started.",
+    actions: [
+      actionButton("Create notebook\u2026", () => actionNewNotebook()),
+      actionButton("Import notebook\u2026", () => actionImportNotebook()),
+    ],
   }));
   setView("empty");
 }
 
 function showNoSelection() {
+  const locked = notebookLock.locked && !notebookLock.unlocked;
   $("note").replaceChildren(emptyState({
     icon: "🗒",
     title: "Nothing open",
-    body: "Pick a note from the list, or start a new one.",
-    action: actionButton("New note", () => actionNewNote()),
+    body: locked ? "Pick a note from the list." : "Pick a note from the list, or start a new one.",
+    action: locked ? null : actionButton("New note", () => actionNewNote()),
   }));
   setView("empty");
 }
@@ -672,6 +1239,7 @@ function setView(next) {
   $("editbtn").hidden = next !== "read";
   $("historybtn").hidden = next !== "read";
   $("copybtn").hidden = next !== "read";
+  $("notereloadbtn").hidden = next !== "read";
   $("note-bar").hidden = next !== "read";
   if (next === "read") $("note-path").textContent = current || "";
   $("notemenu").hidden = next !== "read" && next !== "edit";
@@ -713,6 +1281,9 @@ async function openNote(path, btn) {
     if (isPhone()) setDrawer(false);
     setStatus("Read", { text: src.text });
     lastNote.ready = ensureFrontmatter(path, n, src, seq);
+    // Reading the note just (re-)cached it for offline use (sw.js);
+    // refresh the tree's cache-status dots to reflect that (#119).
+    refreshNoteCacheStatus();
   } catch (e) {
     if (seq !== openSeq) return;
     lastNote = null;
@@ -721,13 +1292,29 @@ async function openNote(path, btn) {
       showLockedState(path);
       return;
     }
-    $("note").replaceChildren(emptyState({
+    $("note").replaceChildren(offlineAware(path) || emptyState({
       icon: "⚠️",
       title: "Could not open this note",
       body: e.message,
     }));
     setView("empty");
   }
+}
+
+/**
+ * When a read fails while offline, say so plainly instead of showing
+ * whatever generic network-error text the browser gave the failed
+ * fetch() — this note simply was never opened while online, so it was
+ * never saved for offline reading (#118). Returns null when online, so
+ * callers can fall back to their normal error state.
+ */
+function offlineAware(path) {
+  if (isOnline()) return null;
+  return emptyState({
+    icon: "📡",
+    title: "You're offline",
+    body: `“${path}” hasn't been opened before in this browser, so it isn't saved for offline reading.`,
+  });
 }
 
 // The pane shown when a note is behind an unopened lock: an explicit
@@ -807,6 +1394,11 @@ function renderRead(n) {
   $("note").innerHTML = parts.join("");
   applyExternalLinkTargets($("note"));
   renderMermaid($("note"));
+  renderCodeHighlighting($("note"));
+  wrapTables($("note"));
+  attachImgLightbox($("note"));
+  attachBrokenImageRecovery($("note"), n.path || current);
+  setupHeadingFolds($("note"));
   activateTaskCheckboxes($("note"), n);
   // The note body stays the note: contents, tags and links live in the
   // panel beside it.
@@ -843,7 +1435,8 @@ function activateTaskCheckboxes(container, n) {
             newBoxes[idx].checked = checked;
           }
         }
-      } catch {
+      } catch (e) {
+        console.error(`[checkbox] save failed for "${n.path}"`, e);
         cb.checked = !checked; // revert on error
         toast("Could not save checkbox change.", true);
       }
@@ -894,7 +1487,9 @@ function clearReadPane() {
   const pane = $("readpane");
   if (!pane) return;
   for (const sec of pane.querySelectorAll(".rp-sec")) sec.hidden = true;
-  for (const list of pane.querySelectorAll(".rp-toc, .rp-tags, .rp-list")) list.replaceChildren();
+  for (const list of pane.querySelectorAll(".rp-toc, .rp-tags, .rp-list, .rp-frontmatter")) list.replaceChildren();
+  const link = pane.querySelector(".rp-source-link");
+  if (link) { link.textContent = ""; link.removeAttribute("href"); }
   const empty = pane.querySelector(".rp-empty");
   if (empty) empty.hidden = false;
 }
@@ -909,6 +1504,13 @@ function renderReadPane(n) {
   }
   const art = $("note");
 
+  // Source — the note's url: frontmatter field, if any, as a direct link.
+  const sourceSec = pane.querySelector("#rp-source");
+  const sourceLink = sourceSec.querySelector(".rp-source-link");
+  sourceLink.href = n.url || "";
+  sourceLink.textContent = n.url || "";
+  sourceSec.hidden = !n.url;
+
   // Contents — every heading in the rendered note, indented by level.
   const tocSec = pane.querySelector("#rp-toc");
   const nav = tocSec.querySelector(".rp-toc");
@@ -918,7 +1520,7 @@ function renderReadPane(n) {
     const level = Number(h.tagName[1]) || 1;
     const a = document.createElement("a");
     a.href = "#";
-    a.textContent = h.textContent.trim() || "(untitled)";
+    a.textContent = headingText(h) || "(untitled)";
     a.style.paddingLeft = `${Math.min(level, 5) * 10}px`;
     a.addEventListener("click", (e) => {
       e.preventDefault();
@@ -947,44 +1549,83 @@ function renderReadPane(n) {
   backUl.replaceChildren(...(n.backlinks || []).map(backlinkItem));
   backSec.hidden = !(n.backlinks && n.backlinks.length);
 
+  // Frontmatter — every field besides id/title/tags, which have their
+  // own panel sections already.
+  const fmSec = pane.querySelector("#rp-frontmatter");
+  const fmDl = fmSec.querySelector(".rp-frontmatter");
+  fmDl.replaceChildren();
+  const fmEntries = Object.entries(n.frontmatter || {}).sort(([a], [b]) => a.localeCompare(b));
+  for (const [key, value] of fmEntries) {
+    const dt = document.createElement("dt");
+    dt.textContent = key;
+    const dd = document.createElement("dd");
+    dd.textContent = formatFrontmatterValue(value);
+    fmDl.append(dt, dd);
+  }
+  fmSec.hidden = fmEntries.length === 0;
+
   const empty = pane.querySelector(".rp-empty");
-  if (empty) empty.hidden = ![tocSec, tagsSec, outSec, backSec].every((s) => s.hidden);
+  if (empty) empty.hidden = ![sourceSec, tocSec, tagsSec, outSec, backSec, fmSec].every((s) => s.hidden);
+}
+
+/** Render an arbitrary YAML frontmatter value as a short display string. */
+function formatFrontmatterValue(v) {
+  if (v == null) return "";
+  if (Array.isArray(v)) return v.map(formatFrontmatterValue).join(", ");
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
 }
 
 /**
- * Give the note a complete header (id, title, created, updated) on open.
- * Textual like the server's WithID: only missing keys are added, guarded
- * by the sha just read, and skipped whenever a local draft exists (a
- * draft always wins). Failures are quiet: the next open retries.
+ * Give the note a complete header (id, title, created, updated) and a
+ * top-level heading on open. Textual like the server's WithID: only
+ * missing keys (or a missing H1) are added, guarded by the sha just
+ * read, and skipped whenever a local draft exists (a draft always
+ * wins). Failures are quiet: the next open retries.
  */
 async function ensureFrontmatter(path, rendered, src, seq) {
   if (readPad(path)) return;
   const fm = readFrontmatter(src.text);
-  if (isValidId(fm.id) && fm.title && fm.created && fm.updated) return;
-  const created = fm.created || fileDate(path) || localDate();
+  const sp = splitFrontmatter(src.text);
+  const body = sp.ok ? sp.body : src.text;
+  const h1Title = fm.title || deriveTitle(body, path);
+  const bodyWithH1 = ensureH1(body, h1Title);
+  const h1Added = bodyWithH1 !== body;
+  if (isValidId(fm.id) && fm.title && fm.created && fm.updated && !h1Added) return;
+  const created = fm.created || fileDate(path) || localDateTime();
   const norm = normalizeNote(src.text, {
     path,
     id: rendered.id,
     created,
     updated: fm.updated || created,
   });
-  if (!norm.changed) return;
+  if (!norm.changed && !h1Added) return;
+  let content = norm.content;
+  if (h1Added) {
+    // normalizeNote never touches the body, so re-splitting its output
+    // lands on the same body we already computed bodyWithH1 from.
+    const sp2 = splitFrontmatter(content);
+    content = sp2.ok ? `${sp2.head}${sp2.block}${sp2.close}${bodyWithH1}` : bodyWithH1;
+  }
   try {
-    const res = await notesApi.saveNote(slug, path, norm.content, { baseSha: src.sha });
+    const res = await notesApi.saveNote(slug, path, content, { baseSha: src.sha });
     if (seq !== openSeq || !lastNote || lastNote.path !== path) return;
     lastNote.sha = res.sha || src.sha;
     lastNote.id = res.id || norm.id;
-    const meta = readFrontmatter(norm.content);
+    const meta = readFrontmatter(content);
     lastNote.title = meta.title || lastNote.title;
     document.title = lastNote.title + " — noteroot";
     if (!editing && current === path) {
       const fresh = await notesApi.getNote(slug, path);
       if (seq !== openSeq || current !== path || editing) return;
       renderRead(fresh);
-      setStatus("Read", { text: norm.content });
+      setStatus("Read", { text: content });
     }
-  } catch {
-    /* read-only, offline or a concurrent edit: keep reading, retry next time */
+  } catch (e) {
+    // Read-only, offline or a concurrent edit: keep reading, retry
+    // next time this note opens — still worth a trace, since a note
+    // whose frontmatter never normalizes is otherwise a silent mystery.
+    console.warn(`[frontmatter] normalizing write-back failed for "${path}"`, e);
   }
 }
 
@@ -1067,7 +1708,7 @@ async function openInSplit(path) {
   const seq = ++splitSeq;
   splitPath = path;
   $("split-path").textContent = path;
-  $("split-edit").disabled = false;
+  $("split-edit").disabled = !isOnline();
   $("split-swap").disabled = !current;
   try {
     const n = await notesApi.getNote(slug, path);
@@ -1075,7 +1716,7 @@ async function openInSplit(path) {
     renderSplitRead(n);
   } catch (e) {
     if (seq !== splitSeq) return;
-    $("split-note").replaceChildren(emptyState({
+    $("split-note").replaceChildren(offlineAware(path) || emptyState({
       icon: "⚠️",
       title: "Could not open this note",
       body: e.message,
@@ -1094,6 +1735,11 @@ function renderSplitRead(n) {
   if (splitChips) $("split-note").prepend(splitChips);
   applyExternalLinkTargets($("split-note"));
   renderMermaid($("split-note"));
+  renderCodeHighlighting($("split-note"));
+  wrapTables($("split-note"));
+  attachImgLightbox($("split-note"));
+  attachBrokenImageRecovery($("split-note"), n.path || splitPath);
+  setupHeadingFolds($("split-note"));
   $("split-note").append(linksPanels(n));
   $("split-note").scrollTop = 0;
 }
@@ -1102,6 +1748,7 @@ function renderSplitRead(n) {
 
 async function openSplitEditor() {
   if (!splitPath || splitSession) return;
+  if (!isOnline()) { toast(OFFLINE_WRITE_MESSAGE, true); return; }
   let src;
   try {
     src = await notesApi.getSource(slug, splitPath);
@@ -1217,7 +1864,7 @@ function refreshSplitRead(path) {
     try {
       const n = await notesApi.getNote(slug, path);
       if (splitOpen && splitPath === path && !splitSession) renderSplitRead(n);
-    } catch { /* the read side can wait for the next save */ }
+    } catch (e) { console.warn("[split] could not refresh the read pane for", path, e); }
   }, 400);
 }
 
@@ -1228,7 +1875,7 @@ function refreshMainRead(path) {
     try {
       const n = await notesApi.getNote(slug, path);
       if (current === path && !editing) renderRead(n);
-    } catch { /* ditto */ }
+    } catch (e) { console.warn("[split] could not refresh the main pane for", path, e); }
   }, 400);
 }
 
@@ -1416,10 +2063,10 @@ async function loadHistoryCommits() {
       const li = document.createElement("li");
       li.className = "history-item";
       li.dataset.index = String(index);
-      const date = new Date(c.date * 1000).toLocaleString();
+      const date = formatDateTime(new Date(c.date * 1000), effectiveTimezone());
       li.innerHTML = `
-        <span class="history-hash" title="${c.hash}">${c.shortHash}</span>
-        <span class="history-date">${date}</span>
+        <span class="history-hash" title="${esc(c.hash)}">${esc(c.shortHash)}</span>
+        <span class="history-date">${esc(date)}</span>
         <span class="history-message">${esc(c.message)}</span>
         ${c.isMerge ? '<span class="badge merge">merge</span>' : ''}
       `;
@@ -1519,7 +2166,8 @@ async function copyText(text) {
     const ok = document.execCommand("copy");
     ta.remove();
     return ok;
-  } catch {
+  } catch (e) {
+    console.warn("[copy] both the Clipboard API and the execCommand fallback failed", e);
     return false;
   }
 }
@@ -1570,6 +2218,7 @@ async function fetchVersion() {
     const res = await fetch("/healthz", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
+    serverTimezone = typeof data?.timezone === "string" ? data.timezone.trim() : "";
     const v = typeof data?.version === "string" ? data.version.trim() : "";
     if (!v) return;
     const badge = $("app-version");
@@ -1585,7 +2234,15 @@ async function fetchVersion() {
   }
 }
 
+/** The timezone date/time display should use: the user's explicit
+ * choice, else the server's reported default, else '' (the browser's
+ * own zone — today's behavior, when neither is known yet). */
+function effectiveTimezone() {
+  return getSetting("timezone") || serverTimezone;
+}
+
 async function boot() {
+  applySidebarSectionOrder(); // #115: browser-local, independent of notebook
   fetchVersion(); // not awaited: never delay the first notebook load
   const { notebooks } = await api("/api/v1/notebooks");
   fillNotebookOptions(notebooks);
@@ -1594,7 +2251,11 @@ async function boot() {
     showNoNotebooks();
     return;
   }
-  await loadTree(notebooks[0].slug);
+  // Reopen the notebook the user had open last (#115), falling back to
+  // the first one when there's no memory of it yet or it no longer exists.
+  const remembered = getLastNotebook();
+  const target = notebooks.some((nb) => nb.slug === remembered) ? remembered : notebooks[0].slug;
+  await loadTree(target);
 }
 
 // Pseudo-options ride at the bottom of the selector. Their values can
@@ -1610,7 +2271,8 @@ function fillNotebookOptions(notebooks) {
   sel.replaceChildren();
   for (const nb of notebooks) {
     const o = document.createElement("option");
-    o.value = o.textContent = nb.slug;
+    o.value = nb.slug;
+    o.textContent = nb.locked ? `${nb.slug} 🔒` : nb.slug;
     sel.append(o);
   }
   if (notebooks.length) {
@@ -1655,7 +2317,7 @@ async function refreshNotebookList(selectSlug) {
     current = null;
     lastNote = null;
     showNoNotebooks();
-    refreshTrashState();
+    refreshTrashSection();
   }
 }
 
@@ -1677,6 +2339,7 @@ async function loadTree(s) {
   $("split-pane").hidden = true;
   $("splitbtn").setAttribute("aria-pressed", "false");
   slug = s;
+  setLastNotebook(s); // #115: reopen this notebook on the next visit
   current = null;
   lastNote = null;
   sessionUnlocked.clear();
@@ -1688,17 +2351,26 @@ async function loadTree(s) {
   multiSelected = new Set();
   multiAnchor = null;
   collapsed = getCollapsed(s);
-  decorations = getDecorations(s);
+  decorations = await notesApi.getFolderPrefs(s);
   setStatus("Read", { text: null });
   showNoSelection();
+  // Reset lock state so drawTree() shows the correct placeholder for the
+  // new notebook immediately, before the async refreshNotebookLock() resolves.
+  notebookLock = { locked: false, unlocked: true, exact: false };
+  noteCacheTimestamps = new Map(); // belongs to the previous notebook
   treeData = await notesApi.getTree(s);
   drawTree();
+  refreshNoteCacheStatus();
   if (isPhone()) setDrawer(true);
   await openHomepage();
+  // Full sidebar refresh: tree already fetched above; these update
+  // everything else (lock, trash, plugins, tags, daily notes).
+  refreshNotebookLock();
   refreshPluginPanels(s);
   syncUiPlugins(s, UI_PLUGIN_REGISTRY);
-  refreshTrashState();
+  refreshTrashSection();
   refreshTags();
+  refreshDailyNotes();
 }
 
 async function api(path) {
@@ -1780,6 +2452,76 @@ $("q")?.addEventListener("keydown", (e) => {
   if (e.key === "Enter") search(e.target.value);
 });
 
+// --- responsive search: icon + popup dialog ---------------------------
+// When the topbar is too narrow (#q would be <100 px), hide the inline
+// search input and show a search icon button instead. The button opens
+// a slide-down popup with its own input that drives the same search().
+
+function openSearchBar() {
+  const qEl = $("q");
+  const popupEl = $("search-popup");
+  // Check CSS visibility, not just the [hidden] attribute; compact mode hides
+  // #q via a CSS class/media query without setting the attribute.
+  const qVisible = qEl && getComputedStyle(qEl).display !== "none";
+  if (qVisible) {
+    qEl.focus();
+    qEl.select?.();
+  } else if (popupEl) {
+    if (!popupEl.hidden) { closeSearchPopup(); return; }
+    popupEl.hidden = false;
+    const inp = $("search-popup-q");
+    if (inp) { inp.value = ""; inp.focus(); }
+  }
+}
+
+function closeSearchPopup() {
+  const p = $("search-popup");
+  if (p) p.hidden = true;
+}
+
+// Popup search input: Enter submits, Escape closes.
+$("search-popup-q")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    const val = e.target.value;
+    closeSearchPopup();
+    search(val);
+  } else if (e.key === "Escape") {
+    closeSearchPopup();
+  }
+});
+
+$("search-btn")?.addEventListener("click", openSearchBar);
+document.querySelector(".search-popup-close")?.addEventListener("click", closeSearchPopup);
+
+// Close popup when clicking outside of it.
+document.addEventListener("pointerdown", (e) => {
+  const popup = $("search-popup");
+  if (!popup || popup.hidden) return;
+  if (!popup.contains(e.target) && e.target.id !== "search-btn") {
+    closeSearchPopup();
+  }
+}, { capture: true });
+
+// Dynamically switch between inline search input and icon+popup when the
+// topbar is too narrow for a useful input. A ResizeObserver on the topbar
+// toggles the "search-compact" class with hysteresis so the two modes do
+// not thrash at the boundary. The CSS 480px media query is the backstop
+// for very small viewports; the observer handles dynamic cases like the
+// sidebar toggling available space on a mid-size screen.
+(function initSearchResize() {
+  const topbar = document.querySelector("header.topbar");
+  if (!topbar) return;
+  let compact = false;
+  const obs = new ResizeObserver(() => {
+    const w = topbar.clientWidth;
+    if (!compact && w < 460) compact = true;
+    else if (compact && w >= 500) compact = false;
+    topbar.classList.toggle("search-compact", compact);
+    if (!compact) closeSearchPopup();
+  });
+  obs.observe(topbar);
+})();
+
 // --- status bar: mode, position, words, selection, size, writer stats ---
 
 const FIELD_ELEMENTS = {
@@ -1845,7 +2587,11 @@ function readPad(path) {
   try {
     const raw = localStorage.getItem(padKey(path));
     return raw ? JSON.parse(raw) : null;
-  } catch {
+  } catch (e) {
+    // A corrupted draft is effectively lost — worth knowing why,
+    // since the symptom (no recovery prompt where one was expected)
+    // otherwise looks the same as never having had a draft at all.
+    console.warn(`[draft] could not read the saved draft for "${path}"`, e);
     return null;
   }
 }
@@ -1862,8 +2608,10 @@ async function writePad() {
       content,
       savedAt: Date.now(),
     }));
-  } catch {
-    /* quota or privacy mode: editing continues without a pad */
+  } catch (e) {
+    // Quota or privacy mode: editing continues without a pad, so a
+    // crash/close here loses unsaved work with no other trace of why.
+    console.warn(`[draft] could not save a draft for "${editing.path}"`, e);
   }
 }
 
@@ -1900,9 +2648,10 @@ async function takeLock(path) {
     }
     const b = await r.json().catch(() => ({}));
     $("lockstate").textContent = b.holder
-      ? `Locked by another tab until ${new Date(b.expiresAt * 1000).toLocaleTimeString()} — edits may conflict`
+      ? `Locked by another tab until ${formatTime(new Date(b.expiresAt * 1000), effectiveTimezone())} — edits may conflict`
       : "Lock unavailable — edits may conflict";
-  } catch {
+  } catch (e) {
+    console.warn(`[lock] could not check the soft edit-lock for "${path}"`, e);
     $("lockstate").textContent = "";
   }
 }
@@ -1919,6 +2668,7 @@ function releaseLock(path, keepalive) {
 
 async function openEditor() {
   if (!lastNote || editing) return;
+  if (!isOnline()) { toast(OFFLINE_WRITE_MESSAGE, true); return; }
   if (lastNote.ready) await lastNote.ready; // let an on-open header fix land first
   const path = lastNote.path;
   if (current !== path) return;
@@ -1934,6 +2684,7 @@ async function openEditor() {
 
   const useVim = shouldUseVim();
   const fm = readFrontmatter(src.text);
+  const sp0 = splitFrontmatter(src.text);
   editing = {
     path,
     mode: useVim ? "vim" : "textarea",
@@ -1944,6 +2695,12 @@ async function openEditor() {
     noteId: fm.id || lastNote.id || "",
     created: fm.created || "",
     updated: fm.updated || "",
+    // Baseline for the title/H1/filename consistency check on manual
+    // save or close (see maybeSyncTitleAndRename): whichever of these
+    // two the user edits away from its opening value drives a rename
+    // prompt; autosave never checks this.
+    baselineTitle: fm.title || "",
+    baselineH1: firstH1(sp0.ok ? sp0.body : src.text),
     saveTimer: 0,
     lockTimer: 0,
   };
@@ -2005,6 +2762,37 @@ async function openVimEditor(content, { draft = true } = {}) {
     }
     return;
   }
+  // vim.wasm has no clipboard support: intercept Cmd/Ctrl+C and Cmd/Ctrl+V
+  // in the capture phase (before vim.wasm's own listener) and route them
+  // through the browser Clipboard API + VimEditor.insert().
+  // Named handler + remove-first: switching to vim more than once must
+  // not stack duplicate listeners on the shared #vim-input element.
+  const vimClipboard = (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = (e.key || "").toLowerCase();
+    if (k === "c") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      editor.getContent().then((text) => {
+        copyText(text).then((ok) => toast(ok ? "Buffer copied." : "Clipboard unavailable.", !ok));
+      }).catch((err) => console.warn("[vim] could not read the buffer to copy it", err));
+    } else if (k === "v") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      navigator.clipboard.readText().then(async (text) => {
+        if (!text) { toast("Clipboard is empty."); return; }
+        const ok = await editor.insert(text);
+        if (ok) markDirty(); else toast("Vim refused the insert.", true);
+      }).catch((err) => toast(err.message, true));
+    }
+  };
+  // removeEventListener must repeat { capture: true } to match the add
+  // below — the capture flag is part of a listener's identity, so a
+  // plain removeEventListener(type, fn) call here would silently no-op
+  // and leave the previous session's listener stacked.
+  $("vim-input")?.removeEventListener("keydown", editing.vimClipboardHandler, { capture: true });
+  $("vim-input")?.addEventListener("keydown", vimClipboard, { capture: true });
+  editing.vimClipboardHandler = vimClipboard;
   if (!editing || editing.editor !== editor) return;
   updateEditorStatus();
   syncModeSwitch();
@@ -2093,7 +2881,8 @@ async function switchEditorMode() {
     let content;
     try {
       content = await readEditorContent();
-    } catch {
+    } catch (e) {
+      console.error("[vim] could not read the buffer to switch editor modes", e);
       toast("Could not read the Vim buffer; save with :w, then switch.", true);
       return;
     }
@@ -2128,7 +2917,7 @@ $("modeswitch")?.addEventListener("click", switchEditorMode);
 function offerDraft(base, apply) {
   const pad = readPad(editing.path);
   if (!pad || typeof pad.content !== "string" || pad.content === base) return;
-  const when = pad.savedAt ? new Date(pad.savedAt).toLocaleString() : "unknown time";
+  const when = pad.savedAt ? formatDateTime(new Date(pad.savedAt), effectiveTimezone()) : "unknown time";
   setBanner(`<div class="warn">Unsaved changes from ${esc(when)}.` +
     ` <button class="btn" id="padrestore">Restore</button>` +
     ` <button class="btn" id="paddiscard">Discard</button></div>`);
@@ -2153,7 +2942,8 @@ async function readEditorContent() {
   if (editing.mode === "vim" && editing.editor) {
     try {
       return await editing.editor.getContent();
-    } catch {
+    } catch (e) {
+      console.error(`[vim] could not read the buffer for "${editing.path}"`, e);
       setSaveState("Could not read Vim; use :w in Vim", "error");
       throw new Error("vim-read");
     }
@@ -2166,7 +2956,11 @@ async function readEditorContent() {
  * note, switching notebooks, closing) so nothing is lost. A Vim buffer
  * that cannot be read falls back to a local draft.
  */
-async function flushEditor() {
+// checkRename is true only for an explicit "close this note" call
+// (saveAndCloseEditor): every other caller (navigating to a different
+// note, switching notebooks, the autosave timer itself) is a courtesy
+// flush, not the deliberate finish a rename prompt should wait for.
+async function flushEditor(checkRename = false) {
   if (!editing) return true;
   clearTimeout(editing.saveTimer);
   let content;
@@ -2180,7 +2974,7 @@ async function flushEditor() {
     clearPad(editing.path);
     return true;
   }
-  return enqueueSave(content, false);
+  return enqueueSave(content, false, checkRename);
 }
 
 // The server's slugRe: lowercase letters, digits and dashes, 1–64
@@ -2203,6 +2997,66 @@ async function actionNewNotebook() {
     await notesApi.createNotebook(id);
     await refreshNotebookList(id);
     toast(`Created notebook “${id}”.`);
+  });
+}
+
+/** Create a notebook from a .tar.gz export on a fresh instance. */
+async function actionImportNotebook() {
+  const file = await pickArchiveFile();
+  if (!file) return;
+  const r = await formDialog({
+    title: "Import notebook",
+    message: `Create a new notebook from “${file.name}”.`,
+    okLabel: "Import",
+    fields: [{ name: "slug", label: "Slug", placeholder: "my-notebook" }],
+    validate: (v) => (slugOk(v.slug) ? null : "Use lowercase letters, digits and dashes (a-z, 0-9, -)."),
+  });
+  if (!r) return;
+  const id = r.slug.trim().toLowerCase();
+  await guarded(async () => {
+    await notesApi.createNotebook(id);
+    const dry = await notesApi.importNotebook(id, file, { dryRun: true });
+    const entries = dry.entries || [];
+    entries.__dryRun = true;
+    const confirm = await formDialog({
+      title: `Import ${file.name}`,
+      message: "Nothing has changed yet. Review and confirm.",
+      extra: planNode(entries),
+      okLabel: "Import",
+      wide: true,
+    });
+    if (!confirm) {
+      // Notebook created but import cancelled: leave the empty notebook.
+      await refreshNotebookList(id);
+      return;
+    }
+    const res = await notesApi.importNotebook(id, file, {});
+    await refreshNotebookList(id);
+    await infoDialog({
+      title: "Import complete",
+      message: describeImport(summarizeImport(res.entries || []), {}),
+      extra: planNode(res.entries || []),
+      wide: true,
+    });
+    toast(`Imported notebook “${id}”.`);
+  });
+}
+
+/** Open a file picker for a .tar.gz archive; resolves to null on cancel. */
+function pickArchiveFile() {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".tar.gz,application/gzip";
+    input.onchange = () => resolve(input.files?.[0] || null);
+    // Cancelling the dialog fires no event in some browsers: resolve on
+    // window focus if nothing was picked.
+    const onFocus = () => {
+      window.removeEventListener("focus", onFocus);
+      setTimeout(() => resolve(input.files?.[0] || null), 300);
+    };
+    window.addEventListener("focus", onFocus);
+    input.click();
   });
 }
 
@@ -2245,10 +3099,10 @@ async function actionDeleteNotebook() {
 
 // Saves run one at a time, so a second edit never races the first one's
 // base sha (which would 412 needlessly).
-function enqueueSave(content, manual) {
+function enqueueSave(content, manual, checkRename = manual) {
   const run = saveChain.then(
-    () => saveNoteContent(content, manual),
-    () => saveNoteContent(content, manual),
+    () => saveNoteContent(content, manual, checkRename),
+    () => saveNoteContent(content, manual, checkRename),
   );
   saveChain = run.then(() => {}, () => {});
   return run;
@@ -2265,13 +3119,95 @@ async function saveNote(manual) {
   await enqueueSave(content, manual);
 }
 
-async function saveNoteContent(content, manual) {
+// Checks whether a manual save or close moved the H1 heading or the
+// frontmatter title away from what they were when the editor opened
+// and, if so, syncs the other of the two to match and offers to rename
+// the file as well — the direction syncTitleToPath doesn't cover
+// (that one flows a sidebar rename down into title+H1; this flows an
+// in-editor title/H1 edit back out to the filename). Autosave ticks
+// never call this: checkRename is only true for an explicit save or
+// close, so a rename prompt never interrupts mid-sentence typing.
+//
+// The heading wins when both changed in the same session, matching
+// deriveTitle's own precedence elsewhere in this file. A title edit
+// only touches the H1 when one already existed — a note that never
+// had a heading does not get one forced in just because its title
+// field changed; that stays ensureFrontmatter's job on open.
+//
+// Returns the content to save (synced regardless of the rename
+// decision) and, only when the user confirms, the path to move to
+// once the save itself has succeeded.
+async function maybeSyncTitleAndRename(ed, content) {
+  const sp = splitFrontmatter(content);
+  const body = sp.ok ? sp.body : content;
+  const curTitle = readFrontmatter(content).title;
+  const curH1 = firstH1(body);
+  const h1Changed = curH1 !== "" && curH1 !== ed.baselineH1;
+  const titleChanged = curTitle !== "" && curTitle !== ed.baselineTitle;
+  if (!h1Changed && !titleChanged) return { content, renamePath: null };
+
+  const newTitle = h1Changed ? curH1 : curTitle;
+  let synced = sp.ok ? setFrontmatterTitle(content, newTitle) : content;
+  if (!h1Changed && ed.baselineH1) {
+    const sp2 = splitFrontmatter(synced);
+    const newBody = replaceH1(sp2.ok ? sp2.body : synced, newTitle);
+    synced = sp2.ok ? `${sp2.head}${sp2.block}${sp2.close}${newBody}` : newBody;
+  }
+  ed.baselineTitle = newTitle;
+  if (h1Changed || ed.baselineH1) ed.baselineH1 = newTitle;
+
+  const t = renameTarget(ed.path, newTitle, false);
+  if (!t.ok || t.same) return { content: synced, renamePath: null };
+  const confirmed = await confirmDialog({
+    title: "Rename to match the new title?",
+    message: `“${baseName(ed.path)}” → “${baseName(t.path)}”`,
+    okLabel: "Rename",
+  });
+  return { content: synced, renamePath: confirmed ? t.path : null };
+}
+
+// Moves the just-saved note to renamePath, carries the open editor's
+// lock and tracking (current/lastNote/editing) across, and refreshes
+// the tree. Failures (most likely a 409 collision) are reported but
+// never roll back the content save that already succeeded.
+async function renameOpenNote(ed, renamePath) {
+  const oldPath = ed.path;
+  try {
+    await notesApi.moveNote(slug, oldPath, renamePath);
+  } catch (e) {
+    toast(`Saved, but could not rename the file: ${e.message}`, true);
+    return;
+  }
+  clearInterval(ed.lockTimer);
+  releaseLock(oldPath);
+  ed.path = renamePath;
+  takeLock(ed.path);
+  ed.lockTimer = setInterval(() => takeLock(ed.path), 60000);
+  followMove(oldPath, ed.path, false);
+  if (lastNote && lastNote.path === ed.path) {
+    lastNote.title = ed.baselineTitle;
+    document.title = lastNote.title + " — noteroot";
+  }
+  ensureExpanded(parentDir(ed.path));
+  await refreshTree();
+  toast(`Renamed to “${ed.path}”.`);
+}
+
+async function saveNoteContent(content, manual, checkRename = manual) {
   const ed = editing;
   if (!ed) return false;
   clearTimeout(ed.saveTimer);
   if (content === ed.lastSaved) {
     if (manual) setSaveState("No changes.", "");
     return true;
+  }
+  let renamePath = null;
+  let titleSynced = false;
+  if (checkRename) {
+    const sync = await maybeSyncTitleAndRename(ed, content);
+    titleSynced = sync.content !== content;
+    content = sync.content;
+    renamePath = sync.renamePath;
   }
   setSaveState("Saving…", "dirty");
   // Keep the header truthful: stamp `updated` (adds a block if missing).
@@ -2282,8 +3218,19 @@ async function saveNoteContent(content, manual) {
     updated: ed.updated,
     touch: true,
   });
-  const sent = norm.changed ? norm.content : content;
-  if (norm.changed) await applyFixedContent(ed, sent);
+  let sent = norm.changed ? norm.content : content;
+  // titleSynced must still push to the live buffer even when normalizeNote
+  // itself found nothing left to touch (e.g. `updated` already matched).
+  let fixed = norm.changed || titleSynced;
+  if (getSetting("formatTables") !== "off") {
+    const tables = formatPipeTables(sent);
+    if (tables.changed) { sent = tables.content; fixed = true; }
+  }
+  if (getSetting("trimTrailingSpaces") !== "off") {
+    const trimmed = trimTrailingSpaces(sent);
+    if (trimmed.changed) { sent = trimmed.content; fixed = true; }
+  }
+  if (fixed) await applyFixedContent(ed, sent);
   try {
     const res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: ed.baseSha });
     if (editing !== ed) return true;
@@ -2300,6 +3247,7 @@ async function saveNoteContent(content, manual) {
     setTimeout(() => refreshPluginPanels(slug), 900);
     refreshSplitRead(ed.path);
     scheduleTags();
+    if (renamePath) await renameOpenNote(ed, renamePath);
     return true;
   } catch (e) {
     if (e.status === 412) {
@@ -2319,8 +3267,11 @@ async function applyFixedContent(ed, sent) {
   if (ed.mode === "vim" && ed.editor) {
     try {
       await ed.editor.replace(sent);
-    } catch {
-      /* Vim unavailable: the file is still saved correctly below */
+    } catch (e) {
+      // Vim unavailable: the file is still saved correctly below, but
+      // the live buffer and the file can now disagree until the note
+      // is reopened — worth knowing why if that's reported as a bug.
+      console.warn("[vim] could not sync the fixed header into the live buffer", e);
     }
     return;
   }
@@ -2391,6 +3342,12 @@ function closeEditorNow() {
   clearTimeout(padTimer);
   releaseLock(ed.path, false);
   if (ed.mode === "vim" && ed.editor) ed.editor.close();
+  // The vim clipboard listener lives on #vim-input (a persistent element,
+  // not recreated per session): without this, each vim session would
+  // leave behind a stale keydown listener that the next session's
+  // remove-first guard in openVimEditor can no longer find, since it
+  // only knows about the (now-replaced) `editing` object's own handler.
+  if (ed.vimClipboardHandler) $("vim-input")?.removeEventListener("keydown", ed.vimClipboardHandler, { capture: true });
   editing = null;
   currentEditorMode = null;
   syncModeSwitch();
@@ -2451,11 +3408,46 @@ $("editbody")?.addEventListener("keydown",
 $("split-body")?.addEventListener("keydown",
   onTabKey($("split-body"), () => Boolean(splitSession), () => markSplitDirty()));
 
+// A soft-tab's width, or null when Tab doesn't insert spaces (so
+// Backspace has no indent to collapse).
+function softTabWidth() {
+  const t = getSetting("tabKey");
+  return t === "2" ? 2 : t === "4" ? 4 : null;
+}
+
+// Backspace right after a soft-tab indent removes the whole indent.
+function onBackspaceDedent(ta, active, dirty) {
+  return (e) => {
+    if (e.key !== "Backspace" || !active() || getSetting("backspaceDedent") === "off") return;
+    if (ta.selectionStart !== ta.selectionEnd) return;
+    const width = softTabWidth();
+    if (!width) return;
+    const range = softTabBackspaceRange(ta.value, ta.selectionStart, width);
+    if (!range) return;
+    e.preventDefault();
+    ta.setRangeText("", range.start, range.end, "preserve");
+    ta.setSelectionRange(range.start, range.start);
+    dirty();
+  };
+}
+$("editbody")?.addEventListener("keydown",
+  onBackspaceDedent($("editbody"), () => editing && editing.mode === "textarea", () => markDirty()));
+$("split-body")?.addEventListener("keydown",
+  onBackspaceDedent($("split-body"), () => Boolean(splitSession), () => markSplitDirty()));
+
 // Keep line-number gutters in sync with their textareas.
 $("editbody")?.addEventListener("input",  () => updateLineGutter($("editbody"),   $("editgutter"),   $("editmirror")));
-$("editbody")?.addEventListener("scroll", () => { if ($("editgutter")) $("editgutter").scrollTop = $("editbody").scrollTop; });
+$("editbody")?.addEventListener("scroll", () => {
+  if ($("editgutter")) $("editgutter").scrollTop = $("editbody").scrollTop;
+  const ov = $("editbody").closest(".editor-wrap")?.querySelector(".ws-overlay");
+  if (ov) { ov.scrollTop = $("editbody").scrollTop; ov.scrollLeft = $("editbody").scrollLeft; }
+});
 $("split-body")?.addEventListener("input",  () => updateLineGutter($("split-body"), $("splitgutter"), $("splitmirror")));
-$("split-body")?.addEventListener("scroll", () => { if ($("splitgutter")) $("splitgutter").scrollTop = $("split-body").scrollTop; });
+$("split-body")?.addEventListener("scroll", () => {
+  if ($("splitgutter")) $("splitgutter").scrollTop = $("split-body").scrollTop;
+  const ov = $("split-body").closest(".editor-wrap")?.querySelector(".ws-overlay");
+  if (ov) { ov.scrollTop = $("split-body").scrollTop; ov.scrollLeft = $("split-body").scrollLeft; }
+});
 window.addEventListener("resize", () => {
   if ($("editbody") && !$("editbody").hidden) {
     updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
@@ -2467,18 +3459,36 @@ window.addEventListener("resize", () => {
 
 // --- Resource Upload (stage 5) ---
 
-async function uploadResource(file) {
+// onProgress(sent, total) is only called for a file large enough to go
+// up in chunks; smaller ones are a single request with nothing to report.
+async function uploadResource(file, onProgress) {
   if (!slug) throw new Error("no notebook selected");
+  if (file.size > MAX_UPLOAD_SIZE) {
+    await infoDialog({
+      title: "File too large",
+      message: `"${file.name}" is ${humanSize(file.size)}, over the ${humanSize(MAX_UPLOAD_SIZE)} upload limit.`,
+    });
+    throw new Error(`file too large: ${humanSize(file.size)} > ${humanSize(MAX_UPLOAD_SIZE)} limit`);
+  }
   const pre = await presignUpload(slug, file);
   if (pre.mode === "exists") {
     return { sha: pre.sha, filename: file.name, mime: file.type, created: false };
   }
   if (pre.mode === "s3") return pre.result;
   if (pre.mode === "error") throw new Error(pre.error);
+  // More than one chunk's worth goes up resumably, so a dropped
+  // connection costs a chunk rather than the whole file (#117).
+  if (file.size > UPLOAD_CHUNK_SIZE) {
+    return uploadChunked(slug, file, { sha: pre.sha, onProgress }, { isOnline, whenOnline });
+  }
   const url = uploadURL(slug, file.name);
+  const headers = { "Content-Type": file.type || "application/octet-stream" };
+  // Forward the sha presignUpload already computed so the server can
+  // catch a transfer corrupted in flight (#114).
+  if (pre.sha) headers["X-Content-SHA256"] = pre.sha;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": file.type || "application/octet-stream" },
+    headers,
     body: file,
   });
   if (!res.ok) {
@@ -2498,9 +3508,7 @@ async function uploadResource(file) {
    and width supplies the per-line heights. */
 function updateLineGutter(ta, gutter, mirror) {
   if (!ta || !gutter) return;
-  const lines = ta.value.split("\n");
-  const n = lines.length;
-  const wrap = getComputedStyle(ta).whiteSpace === "pre-wrap";
+  const n = ta.value.split("\n").length;
 
   // Grow/shrink the gutter to match the line count.
   while (gutter.children.length > n) gutter.lastChild.remove();
@@ -2510,6 +3518,23 @@ function updateLineGutter(ta, gutter, mirror) {
     s.textContent = gutter.children.length + 1;
     gutter.append(s);
   }
+
+  // Measuring and the whitespace overlay rebuild one node per line and
+  // force layout, so a burst of keystrokes pays for them once per frame.
+  let layout = gutterLayouts.get(ta);
+  if (!layout) {
+    layout = coalesceFrame(() => layoutLineGutter(ta, gutter, mirror));
+    gutterLayouts.set(ta, layout);
+  }
+  layout();
+}
+const gutterLayouts = new WeakMap();
+
+function layoutLineGutter(ta, gutter, mirror) {
+  const lines = ta.value.split("\n");
+  const n = lines.length;
+  if (gutter.children.length !== n) return; // a newer edit re-synced the count and will re-lay out
+  const wrap = getComputedStyle(ta).whiteSpace === "pre-wrap";
 
   if (wrap && mirror) {
     // Position the mirror exactly over the textarea's content box.
@@ -2526,15 +3551,65 @@ function updateLineGutter(ta, gutter, mirror) {
       frag.append(d);
     }
     mirror.replaceChildren(frag);
+    // Read every height before writing any, so layout runs once.
     const kids = mirror.children;
-    for (let i = 0; i < n; i++) {
-      gutter.children[i].style.height = `${kids[i].offsetHeight}px`;
-    }
+    const heights = new Array(n);
+    for (let i = 0; i < n; i++) heights[i] = kids[i].offsetHeight;
+    for (let i = 0; i < n; i++) gutter.children[i].style.height = `${heights[i]}px`;
   } else {
     for (const span of gutter.children) span.style.height = "";
   }
 
   gutter.scrollTop = ta.scrollTop;
+  updateWhitespaceOverlay(ta);
+}
+
+/* Show-whitespace overlay (#100): a transparent copy of the textarea's
+   text, sitting on top of it, where each run of spaces is replaced by
+   a colored glyph and each line ending gets one too. The non-space runs
+   are rendered in the same positions (color: transparent) purely to
+   keep white-space:pre-wrap breaking lines at the same points as the
+   real textarea below it, so the glyphs land exactly over real spaces. */
+function updateWhitespaceOverlay(ta) {
+  const overlay = ta?.closest(".editor-wrap")?.querySelector(".ws-overlay");
+  if (!overlay) return;
+  const showEol = getSetting("markerEol") === "on";
+  const showSpace = getSetting("markerSpace") === "on";
+  overlay.hidden = !showEol && !showSpace;
+  if (overlay.hidden) return;
+
+  const wrapEl = ta.closest(".editor-wrap");
+  const wr = wrapEl.getBoundingClientRect();
+  const tr = ta.getBoundingClientRect();
+  overlay.style.left = `${tr.left - wr.left}px`;
+  overlay.style.top = `${tr.top - wr.top}px`;
+  overlay.style.width = `${ta.clientWidth}px`;
+  overlay.style.height = `${ta.clientHeight}px`;
+  overlay.style.whiteSpace = getComputedStyle(ta).whiteSpace;
+
+  const spaceChar = getSetting("spaceChar") || "\u00b7";
+  const spaceColor = getSetting("spaceColor");
+  const eolChar = getSetting("eolChar") || "\u00b0";
+  const eolColor = getSetting("eolColor");
+  const lines = ta.value.split("\n");
+  const frag = document.createDocumentFragment();
+  lines.forEach((line, i) => {
+    for (const run of splitLineForWhitespace(line)) {
+      const span = document.createElement("span");
+      span.textContent = run.space && showSpace ? spaceChar.repeat(run.text.length) : run.text;
+      span.style.color = run.space && showSpace ? spaceColor : "transparent";
+      frag.append(span);
+    }
+    if (i < lines.length - 1) {
+      const eol = document.createElement("span");
+      eol.textContent = showEol ? eolChar : "";
+      eol.style.color = eolColor;
+      frag.append(eol, "\n");
+    }
+  });
+  overlay.replaceChildren(frag);
+  overlay.scrollTop = ta.scrollTop;
+  overlay.scrollLeft = ta.scrollLeft;
 }
 
 function insertAtCursor(text) {
@@ -2562,11 +3637,35 @@ async function insertIntoEditor(text) {
   }
 }
 
+// Slink is configured per-server, but routing *this user's* pastes
+// through it is opt-out: Settings → Integrations → "Use Slink for
+// image uploads" (default on, to keep existing deployments' behaviour
+// unchanged).
+function wantsSlinkForImages() {
+  return getSetting('useSlinkForImages') !== 'off';
+}
+
+// Same opt-out shape for Karakeep's paste-to-archive behaviour.
+function wantsKarakeepForUrls() {
+  return getSetting('useKarakeepForUrls') !== 'off';
+}
+
 async function handleFileUpload(file) {
   if (!editing) return;
   setSaveState(`Uploading ${file.name}…`, "dirty");
   try {
-    const res = await uploadResource(file);
+    const integ = await fetchIntegrationStatus();
+    if (integ.slink && wantsSlinkForImages() && file.type.startsWith('image/')) {
+      const hostedUrl = await slinkUpload(file);
+      const label = file.name.replace(/([\\[\]()])/g, '\\$1');
+      await insertIntoEditor(`![${label}](${hostedUrl})`);
+      markDirty();
+      setSaveState(`Uploaded ${file.name} via Slink`, "dirty");
+      return;
+    }
+    const res = await uploadResource(file, (sent, total) => {
+      setSaveState(uploadProgressText(file.name, sent, total), "dirty");
+    });
     if (!res || !/^[a-f0-9]{64}$/.test(res.sha || "")) {
       throw new Error("upload returned no content hash");
     }
@@ -2591,7 +3690,17 @@ async function handleSplitFileUpload(file) {
   if (!splitSession) return;
   setSplitSaveState(`Uploading ${file.name}…`, "dirty");
   try {
-    const res = await uploadResource(file);
+    const integ = await fetchIntegrationStatus();
+    if (integ.slink && wantsSlinkForImages() && file.type.startsWith('image/')) {
+      const hostedUrl = await slinkUpload(file);
+      const label = file.name.replace(/([\\[\]()])/g, '\\$1');
+      insertIntoSplitEditor(`![${label}](${hostedUrl})`);
+      setSplitSaveState(`Uploaded ${file.name} via Slink`, "dirty");
+      return;
+    }
+    const res = await uploadResource(file, (sent, total) => {
+      setSplitSaveState(uploadProgressText(file.name, sent, total), "dirty");
+    });
     if (!res || !/^[a-f0-9]{64}$/.test(res.sha || "")) {
       throw new Error("upload returned no content hash");
     }
@@ -2604,21 +3713,38 @@ async function handleSplitFileUpload(file) {
   }
 }
 
+/**
+ * Rename a File to the source filename recovered from paste/drop HTML
+ * when the browser only gave it a generic placeholder name (#111) —
+ * e.g. copying/dragging an <img> from a web page hands over raw pixel
+ * data named "image.png" alongside HTML that still has the real src.
+ */
+function withResolvedName(file, html) {
+  const resolved = resolveAttachmentFilename(file.name, html);
+  if (resolved === file.name) return file;
+  try {
+    return new File([file], resolved, { type: file.type, lastModified: file.lastModified });
+  } catch (_) {
+    return file;
+  }
+}
+
 /** Pull image files out of a clipboard event, or [] if there are none. */
 function clipboardImages(e) {
   const items = e.clipboardData?.items;
   if (!items) return [];
+  const html = e.clipboardData?.getData ? e.clipboardData.getData("text/html") : "";
   const out = [];
   for (const item of items) {
     if (item.type.startsWith("image/")) {
       const file = item.getAsFile();
-      if (file) out.push(file);
+      if (file) out.push(withResolvedName(file, html));
     }
   }
   return out;
 }
 
-/** Handle paste events: images + rich text (HTML → Markdown). */
+/** Handle paste events: images + rich text (HTML → Markdown) + URL archiving. */
 async function handlePaste(e, editorEl) {
   if (!editing) return;
   const files = clipboardImages(e);
@@ -2628,13 +3754,25 @@ async function handlePaste(e, editorEl) {
     return;
   }
   // Handle rich text (HTML from Word, Google Docs, web)
-  const { htmlToMarkdown, looksLikeRichText, getHtml } = await import('/lib/paste.js');
+  const { htmlToMarkdown, looksLikeRichText, getHtml, getPlainText } = await import('/lib/paste.js');
   const html = getHtml(e);
   if (html && looksLikeRichText(html)) {
     e.preventDefault();
     const md = htmlToMarkdown(html);
     if (md) {
       await insertIntoEditor(md);
+    }
+    return;
+  }
+  // Karakeep: archive plain-text HTTP URLs in the background.
+  const plain = getPlainText(e.clipboardData);
+  if (isHttpUrl(plain)) {
+    const integ = await fetchIntegrationStatus();
+    if (integ.karakeep && wantsKarakeepForUrls()) {
+      karakeepArchive(plain).then(async (archiveUrl) => {
+        await insertIntoEditor(` ([archived](${archiveUrl}))`);
+        markDirty();
+      }).catch(() => { /* archive failure is non-fatal */ });
     }
   }
 }
@@ -2658,7 +3796,8 @@ function setupEditorDropZone() {
     editorEl.classList.remove("drag-over");
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
-    for (const file of files) handleFileUpload(file);
+    const html = e.dataTransfer?.getData ? e.dataTransfer.getData("text/html") : "";
+    for (const file of files) handleFileUpload(withResolvedName(file, html));
   });
   editorEl.addEventListener("paste", (e) => handlePaste(e, editorEl));
 }
@@ -2680,13 +3819,24 @@ function setupSplitPasteZone() {
       return;
     }
     // Handle rich text (HTML from Word, Google Docs, web)
-    const { htmlToMarkdown, looksLikeRichText, getHtml } = await import('/lib/paste.js');
+    const { htmlToMarkdown, looksLikeRichText, getHtml, getPlainText } = await import('/lib/paste.js');
     const html = getHtml(e);
     if (html && looksLikeRichText(html)) {
       e.preventDefault();
       const md = htmlToMarkdown(html);
       if (md) {
         await insertIntoSplitEditor(md);
+      }
+      return;
+    }
+    // Karakeep: archive plain-text HTTP URLs in the background.
+    const plain = getPlainText(e.clipboardData);
+    if (isHttpUrl(plain)) {
+      const integ = await fetchIntegrationStatus();
+      if (integ.karakeep && wantsKarakeepForUrls()) {
+        karakeepArchive(plain).then(async (archiveUrl) => {
+          await insertIntoSplitEditor(` ([archived](${archiveUrl}))`);
+        }).catch(() => { /* archive failure is non-fatal */ });
       }
     }
   });
@@ -2812,10 +3962,53 @@ document.addEventListener("selectionchange", () => {
 
 $("editbtn")?.addEventListener("click", openEditor);
 $("savebtn")?.addEventListener("click", () => saveNote(true));
+
+// --- editor clipboard: Copy / Paste toolbar buttons ---
+// Copy: selected text if a selection exists, otherwise the whole buffer.
+$("edit-copybtn")?.addEventListener("click", async () => {
+  if (!editing) return;
+  if (editing.mode === "textarea") {
+    const ta = $("editbody");
+    const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    const ok = await copyText(sel || ta.value);
+    toast(ok ? (sel ? "Selection copied." : "Note copied.") : "Could not reach the clipboard.", !ok);
+  } else if (editing.mode === "vim" && editing.editor) {
+    const btn = $("edit-copybtn");
+    btn.disabled = true;
+    try {
+      const content = await editing.editor.getContent();
+      const ok = await copyText(content);
+      toast(ok ? "Note copied (whole buffer)." : "Could not reach the clipboard.", !ok);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+});
+
+// Paste: read the clipboard and insert at the cursor via insertIntoEditor.
+$("edit-pastebtn")?.addEventListener("click", async () => {
+  if (!editing) return;
+  const btn = $("edit-pastebtn");
+  btn.disabled = true;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text) { toast("Clipboard is empty."); return; }
+    await insertIntoEditor(text);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
 /** Save the open editor and return to the rendered note. */
 async function saveAndCloseEditor() {
+  // Path is read after the flush, not before: a confirmed rename
+  // during it changes editing.path, and closing should reopen
+  // wherever the note actually ended up.
+  await flushEditor(true);
   const path = editing && editing.path;
-  await flushEditor();
   await closeEditor();
   if (path && slug) await openNote(path, null);
 }
@@ -2849,8 +4042,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (action === "search") {
     e.preventDefault();
-    $("q").focus();
-    $("q").select?.();
+    openSearchBar();
     return;
   }
   if (action === "edit") {
@@ -2859,6 +4051,10 @@ window.addEventListener("keydown", (e) => {
   }
   if (action === "new-note") {
     if (slug) { e.preventDefault(); actionNewNote(); }
+    return;
+  }
+  if (action === "refresh-note") {
+    if (current && !editing) { e.preventDefault(); openNote(current, null); }
     return;
   }
   if (action === "daily-note") {
@@ -2886,7 +4082,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (action === "trash") {
-    if (slug) { e.preventDefault(); openTrash(); }
+    if (slug) { e.preventDefault(); revealTrashSection(); }
     return;
   }
   if (action === "settings") {
@@ -2990,7 +4186,7 @@ function closeNote() {
     .forEach((n) => n.classList.remove("active"));
   showNoSelection();
   setStatus("Read", { text: null });
-  openHomepage().catch(() => {});
+  openHomepage().catch((e) => console.warn(`[homepage] could not open the configured homepage for "${slug}"`, e));
 }
 
 function clearViewIfGone(path, isDir) {
@@ -3006,16 +4202,21 @@ async function guarded(fn) {
 }
 
 async function actionNewNote(dir = contextDir()) {
+  if (!slug) { toast("Create or import a notebook first.", true); return; }
+  const folders = treeData ? folderChoices(treeData) : [{ value: "", label: "Notebook root", depth: 0 }];
   const r = await formDialog({
     title: "New note",
-    message: dir ? `In folder “${dir}”.` : "At the notebook root.",
-    fields: [{ name: "name", label: "Name", placeholder: "ideas/todo", hint: "Subfolders are created as needed; .md is added for you." }],
+    message: dir ? `Default folder: “${dir}”.` : "At the notebook root.",
+    fields: [
+      { name: "name", label: "Name", placeholder: "ideas/todo", hint: "Subfolders are created as needed; .md is added for you." },
+      { name: "folder", label: "Folder", type: "select", options: folders, value: dir || "" },
+    ],
     okLabel: "Create",
-    validate: (v) => { const c = resolveChild(dir, v.name, { asNote: true }); return c.ok ? null : c.error; },
+    validate: (v) => { const c = resolveChild(v.folder || "", v.name, { asNote: true }); return c.ok ? null : c.error; },
   });
   if (!r) return;
   await guarded(async () => {
-    const { path } = resolveChild(dir, r.name, { asNote: true });
+    const { path } = resolveChild(r.folder || "", r.name, { asNote: true });
     await notesApi.createNote(slug, path, newNoteContent(path));
     ensureExpanded(parentDir(path));
     await refreshTree();
@@ -3075,17 +4276,115 @@ async function actionNewNoteFromTemplate(dir = contextDir()) {
   });
 }
 
+// Frontmatter + body for a new note built from a URL: id/created/updated
+// come from normalizeNote (same as every other note), title and url are
+// given directly so normalizeNote only fills in what's missing. The URL
+// itself lives only in frontmatter (the note panel's Source link reads
+// it from there) — the body carries no reference line, since the url:
+// field is already the one place to find it.
+function urlNoteContent(url, title) {
+  const draft = [
+    "---",
+    `title: ${yamlString(title)}`,
+    `url: ${yamlString(url)}`,
+    "---",
+    "",
+    `# ${title}`,
+    "",
+  ].join("\n");
+  return normalizeNote(draft, {}).content;
+}
+
+/** Prompt for a URL (and, with Karakeep configured, whether to archive
+ * it) and create a note referencing it via frontmatter `url:`. */
+async function actionNewNoteFromUrl(dir = contextDir()) {
+  if (!slug) { toast("Create or import a notebook first.", true); return; }
+  const integ = await fetchIntegrationStatus();
+  const folders = treeData ? folderChoices(treeData) : [{ value: "", label: "Notebook root", depth: 0 }];
+  const fields = [
+    { name: "url", label: "URL", placeholder: "https://example.com/article" },
+    { name: "name", label: "Note name", placeholder: "article-title", hint: "Subfolders are created as needed; .md is added for you." },
+    { name: "folder", label: "Folder", type: "select", options: folders, value: dir || "" },
+  ];
+  if (integ.karakeep) {
+    fields.push({ name: "archive", label: "Archive this page via Karakeep", type: "checkbox", value: wantsKarakeepForUrls() });
+  }
+  const r = await formDialog({
+    title: "New note from URL",
+    message: dir ? `In folder “${dir}”.` : "At the notebook root.",
+    fields,
+    okLabel: "Create",
+    validate: (v) => {
+      if (!isHttpUrl(v.url)) return "Enter a valid http(s) URL.";
+      if (!v.name) return "Please enter a name.";
+      const c = resolveChild(dir, v.name, { asNote: true });
+      return c.ok ? null : c.error;
+    },
+  });
+  if (!r) return;
+
+  await guarded(async () => {
+    const { path } = resolveChild(dir, r.name, { asNote: true });
+    const title = displayName(path, false);
+    if (r.archive) {
+      // Best-effort and fire-and-forget: archiving on Karakeep's side
+      // doesn't touch the note, so a failure here never blocks creating it.
+      karakeepArchive(r.url).catch((e) => console.warn(`[karakeep] archive request failed for ${r.url}`, e));
+    }
+    await notesApi.createNote(slug, path, urlNoteContent(r.url, title));
+    ensureExpanded(parentDir(path));
+    await refreshTree();
+    await openNote(path, null);
+    if (lastNote && lastNote.path === path) await openEditor();
+  });
+}
+
+/** Set, change or clear a note's `url:` frontmatter field. */
+async function actionSetSourceUrl(node) {
+  if (editorBlocks(node.path, node.isDir)) return;
+  const src = await notesApi.getSource(slug, node.path);
+  const currentUrl = readFrontmatter(src.text).url;
+  const r = await formDialog({
+    title: "Set source URL",
+    message: "Shown in the note panel as a reference link. Leave empty to remove it.",
+    fields: [{ name: "url", label: "URL", value: currentUrl, placeholder: "https://example.com/article" }],
+    okLabel: "Save",
+    validate: (v) => (!v.url || isHttpUrl(v.url) ? null : "Enter a valid http(s) URL, or leave it empty to remove."),
+  });
+  if (!r) return;
+  const next = r.url.trim();
+  if (next === currentUrl) return;
+  await guarded(async () => {
+    const content = next ? setFrontmatterField(src.text, "url", next) : removeFrontmatterField(src.text, "url");
+    await notesApi.saveNote(slug, node.path, content, { baseSha: src.sha });
+    if (current === node.path) await openNote(node.path, null);
+    toast(next ? "Source URL set." : "Source URL removed.");
+  });
+}
+
 async function actionNewFolder(dir = contextDir()) {
+  if (!slug) { toast("Create or import a notebook first.", true); return; }
+  // Same picker as New note (#113): dir is only the default, not the
+  // only option — a different destination can be picked right in the
+  // dialog instead of having to find "New folder here" on that folder.
+  const folders = treeData ? folderChoices(treeData) : [{ value: "", label: "Notebook root", depth: 0 }];
   const r = await formDialog({
     title: "New folder",
-    message: dir ? `Inside “${dir}”.` : "At the notebook root.",
-    fields: [{ name: "name", label: "Name", placeholder: "projects" }],
+    message: dir ? `Default folder: “${dir}”.` : "At the notebook root.",
+    fields: [
+      { name: "name", label: "Name", placeholder: "projects" },
+      { name: "folder", label: "Folder", type: "select", options: folders, value: dir || "" },
+    ],
     okLabel: "Create",
-    validate: (v) => { const c = resolveChild(dir, v.name); return c.ok ? null : c.error; },
+    preview: (v) => {
+      const c = resolveChild(v.folder || "", v.name);
+      return c.ok ? c.path : "";
+    },
+    validate: (v) => { const c = resolveChild(v.folder || "", v.name); return c.ok ? null : c.error; },
   });
   if (!r) return;
   await guarded(async () => {
-    const { path } = resolveChild(dir, r.name);
+    const { path } = resolveChild(r.folder || "", r.name);
     await notesApi.createFolder(slug, path);
     ensureExpanded(path);
     selectedFolder = path;
@@ -3212,16 +4511,43 @@ async function actionRename(node) {
       await notesApi.moveFolder(slug, node.path, t.path);
       moveFolderPrefs(slug, node.path, t.path);
       collapsed = getCollapsed(slug);
-      decorations = getDecorations(slug);
+      decorations = await notesApi.getFolderPrefs(slug);
       if (selectedFolder && isWithin(selectedFolder, node.path)) selectedFolder = t.path + selectedFolder.slice(node.path.length);
     } else {
       await notesApi.moveNote(slug, node.path, t.path);
+      await syncTitleToPath(t.path);
     }
     followMove(node.path, t.path, node.isDir);
     ensureExpanded(node.isDir ? t.path : parentDir(t.path));
     await refreshTree();
     toast(`Renamed to ${t.path}`);
   });
+}
+
+// Keep a note's frontmatter title and first-H1 heading matching its
+// filename after a sidebar rename: renaming is the clearest expression
+// of intent the UI has for what a note should be called, so the other
+// two name surfaces (design doc's third, frontmatter, follow it here).
+// Best-effort — the rename itself already succeeded, so a save
+// conflict here (e.g. a concurrent edit) is swallowed rather than
+// surfaced as an error.
+async function syncTitleToPath(path) {
+  try {
+    const src = await notesApi.getSource(slug, path);
+    const title = deriveTitle('', path);
+    const sp = splitFrontmatter(src.text);
+    const body = sp.ok ? sp.body : src.text;
+    const newBody = replaceH1(body, title);
+    const content = sp.ok
+      ? setFrontmatterTitle(`${sp.head}${sp.block}${sp.close}${newBody}`, title)
+      : newBody;
+    if (content !== src.text) {
+      await notesApi.saveNote(slug, path, content, { baseSha: src.sha });
+      if (lastNote && lastNote.path === path) lastNote.title = title;
+    }
+  } catch (_) {
+    // Non-fatal: see comment above.
+  }
 }
 
 async function actionMove(node) {
@@ -3261,7 +4587,7 @@ async function actionMove(node) {
       await notesApi.moveFolder(slug, node.path, t.path);
       moveFolderPrefs(slug, node.path, t.path);
       collapsed = getCollapsed(slug);
-      decorations = getDecorations(slug);
+      decorations = await notesApi.getFolderPrefs(slug);
       if (selectedFolder && isWithin(selectedFolder, node.path)) selectedFolder = t.path + selectedFolder.slice(node.path.length);
     } else {
       await notesApi.moveNote(slug, node.path, t.path);
@@ -3290,14 +4616,15 @@ async function actionDelete(node) {
       await notesApi.deleteFolder(slug, node.path);
       removeFolderPrefs(slug, node.path);
       collapsed = getCollapsed(slug);
-      decorations = getDecorations(slug);
+      decorations = await notesApi.getFolderPrefs(slug);
       if (selectedFolder && isWithin(selectedFolder, node.path)) selectedFolder = null;
     } else {
       await notesApi.deleteNote(slug, node.path);
     }
     clearViewIfGone(node.path, node.isDir);
     await refreshTree();
-    toast("Moved to trash. Restore it from the trash panel.");
+    refreshTrashSection();
+    toast("Moved to trash. Restore it from the sidebar's Trash section.");
   });
 }
 
@@ -3426,7 +4753,7 @@ async function actionDecorate(node) {
 
   const pending = formDialog({
     title: `Icon & color — ${baseName(node.path)}`,
-    message: "Shown in this browser only.",
+    message: "Shared with anyone who opens this notebook.",
     extra,
     okLabel: "Save",
     actions: [{ label: "Reset", name: "reset" }],
@@ -3435,9 +4762,11 @@ async function actionDecorate(node) {
   const r = await pending;
   if (!r) return;
   const deco = r.__action === "reset" ? {} : { emoji: icon, color: useColor.checked ? color.value : "" };
-  setDecoration(slug, node.path, deco);
-  decorations = getDecorations(slug);
-  drawTree();
+  await guarded(async () => {
+    await notesApi.setFolderPref(slug, node.path, deco);
+    decorations = await notesApi.getFolderPrefs(slug);
+    drawTree();
+  });
 }
 
 function showNodeMenu(node, x, y) {
@@ -3446,11 +4775,13 @@ function showNodeMenu(node, x, y) {
     ? [
       { label: "New note here", onSelect: () => actionNewNote(node.path) },
       { label: "New note from template…", onSelect: () => actionNewNoteFromTemplate(node.path) },
+      { label: "New note from URL…", onSelect: () => actionNewNoteFromUrl(node.path) },
       { label: "New folder here", onSelect: () => actionNewFolder(node.path) },
       { separator: true },
       { label: "Rename…", onSelect: () => actionRename(node) },
       { label: "Move…", onSelect: () => actionMove(node) },
       { label: "Icon & color…", onSelect: () => actionDecorate(node) },
+      { label: "Download…", onSelect: () => actionDownloadSelectionMenu([node.path], x, y) },
       { separator: true },
       ...lockItems,
       { label: "Delete folder…", danger: true, onSelect: () => actionDelete(node) },
@@ -3462,10 +4793,15 @@ function showNodeMenu(node, x, y) {
       return [
         { label: "Open", onSelect: () => openNote(node.path, null) },
         { label: "Open in split pane", onSelect: () => openInSplit(node.path) },
-        { label: pinned ? "Remove bookmark" : "Bookmark", onSelect: () => { toggleBookmark(slug, node.path); drawBookmarks(); } },
+        { label: pinned ? "Remove pin" : "Pin", onSelect: () => { toggleBookmark(slug, node.path); drawBookmarks(); } },
         { label: "Rename…", onSelect: () => actionRename(node) },
         { label: bulk ? `Move ${bulkN} notes…` : "Move…", onSelect: () => (bulk ? moveMultiNotes() : actionMove(node)) },
+        { label: "Set source URL…", onSelect: () => actionSetSourceUrl(node) },
         { label: "Download .md", onSelect: () => actionDownloadNote(node) },
+        {
+          label: bulk ? `Download ${bulkN} notes…` : "Download as zip…",
+          onSelect: () => actionDownloadSelectionMenu(bulk ? [...multiSelected] : [node.path], x, y),
+        },
         { separator: true },
         ...lockItems,
         { label: bulk ? `Delete ${bulkN} notes…` : "Delete note…", danger: true, onSelect: () => (bulk ? deleteMultiNotes() : actionDelete(node)) },
@@ -3681,6 +5017,7 @@ $("new-more")?.addEventListener("click", (e) => {
   showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 120), [
     { label: "New note", onSelect: run(() => actionNewNote()) },
     { label: "New note from template…", onSelect: run(() => actionNewNoteFromTemplate()) },
+    { label: "New note from URL…", onSelect: run(() => actionNewNoteFromUrl()) },
     { label: "New folder", onSelect: run(() => actionNewFolder()) },
     { label: "Import file…", onSelect: run(() => importNoteFromFile()) },
   ]);
@@ -3699,134 +5036,102 @@ $("tree-collapse")?.addEventListener("click", () => {
   drawTree();
 });
 
-// --- trash panel ---
+// --- trash: sidebar section (#109; was a modal opened from the topbar) ---
 
 // The notebook's retention, as last read from the server. Settings and
-// the trash panel both render from this so they cannot disagree.
+// the sidebar section both render from this so they cannot disagree.
 let trashRetention = RETENTION_NEVER;
 let trashCount = 0;
 let trashExpired = 0; // entries already past their deadline
+let trashEntries = []; // last fetch, re-sorted in place by drawTrashList()
 
-async function renderTrash() {
-  const list = $("trash-list");
-  list.replaceChildren();
-  let entries = [];
+/** Fetch the trash and redraw both the sidebar section and Settings. */
+async function refreshTrashSection() {
+  const section = $("trash-section");
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) {
+    trashRetention = RETENTION_NEVER;
+    trashCount = 0;
+    trashExpired = 0;
+    trashEntries = [];
+    syncTrashSettings();
+    if (section) section.hidden = true;
+    return;
+  }
+  const mine = slug;
   try {
-    const data = await notesApi.listTrash(slug);
-    entries = data.entries;
+    const data = await notesApi.listTrash(mine);
+    if (mine !== slug) return; // notebook switched while this was in flight
+    trashEntries = data.entries;
     trashRetention = normalizeRetention(data.retentionDays);
-    trashCount = entries.length;
-    trashExpired = countExpired(entries);
+    trashCount = trashEntries.length;
+    trashExpired = countExpired(trashEntries);
   } catch (e) {
-    list.textContent = e.message;
-    return;
+    console.warn(`[trash] listing failed for "${mine}"; showing the last good data`, e);
   }
-  $("trash-retention-note").textContent = describeRetention(trashRetention);
   syncTrashSettings();
-  $("trash-empty-modal").disabled = !trashCount;
-  if (!entries.length) {
-    const li = document.createElement("li");
-    li.className = "muted";
-    li.textContent = "Trashbin is empty.";
-    list.append(li);
-    return;
-  }
-  // Group by originating folder so a deleted folder reads as one unit.
-  const groups = new Map();
-  for (const en of entries) {
-    const p = en.origPath || "";
-    const i = p.lastIndexOf("/");
-    const folder = i === -1 ? "" : p.slice(0, i);
-    if (!groups.has(folder)) groups.set(folder, []);
-    groups.get(folder).push(en);
-  }
-  const folders = [...groups.keys()].sort((a, b) => a.localeCompare(b));
-  for (const folder of folders) {
-    const members = groups.get(folder);
-    if (folder) {
-      list.append(trashFolderRow(folder, members.length));
-      for (const en of members) {
-        const li = trashRow(en);
-        li.classList.add("nested");
-        list.append(li);
-      }
-    } else {
-      for (const en of members) list.append(trashRow(en));
-    }
-  }
+  drawTrashList();
 }
 
-function trashFolderRow(folder, count) {
-  const li = document.createElement("li");
-  li.className = "trash-folder";
-  const path = document.createElement("span");
-  path.className = "trash-path";
-  path.textContent = `${folder}/  (${count} note${count === 1 ? "" : "s"})`;
+/** Redraw the sidebar list from the cached fetch — no refetch needed for a sort change. */
+function drawTrashList() {
+  const section = $("trash-section");
+  const list = $("trash-sidebar-list");
+  if (!section || !list) return;
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { section.hidden = true; return; }
 
-  const restore = document.createElement("button");
-  restore.className = "btn small";
-  restore.textContent = "Restore folder";
-  restore.title = `Restore every note from “${folder}/”`;
-  restore.onclick = () => guarded(async () => {
-    const res = await notesApi.restoreTrashFolder(slug, { path: folder });
-    toast(res.skipped.length
-      ? `Restored ${res.restored.length}, ${res.skipped.length} stayed in the trash.`
-      : `Restored ${res.restored.length} note${res.restored.length === 1 ? "" : "s"}.`);
-    await refreshTree();
-    await renderTrash();
-  });
+  $("trash-section-count").textContent = `(${trashCount})`;
+  let sort = getTrashSort();
+  // A deadline nobody has is nothing to sort by: fall back once retention
+  // turns off while "days left" was selected, instead of leaving the
+  // list sorted by a field the header can no longer offer.
+  if (sort.by === "expires" && trashRetention === RETENTION_NEVER) sort = setTrashSort("title", sort.dir);
+  syncTrashSortUI();
 
-  const forget = document.createElement("button");
-  forget.className = "btn small danger";
-  forget.textContent = "Delete folder";
-  forget.title = `Delete every note from “${folder}/” permanently`;
-  forget.onclick = () => guarded(async () => {
-    const ok = await confirmDialog({
-      title: "Delete folder permanently",
-      message: `Delete all ${count} note${count === 1 ? "" : "s"} from “${folder}/” for good? This cannot be undone.`,
-      okLabel: "Delete",
-      danger: true,
-    });
-    if (!ok) return;
-    const res = await notesApi.deleteTrashFolder(slug, folder);
-    toast(`Deleted ${res.purged} note${res.purged === 1 ? "" : "s"}.`);
-    await renderTrash();
-  });
-
-  li.append(path, restore, forget);
-  return li;
+  list.replaceChildren();
+  if (!trashEntries.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "Trash is empty.";
+    list.append(p);
+  } else {
+    const ordered = sortTrashEntries(trashEntries, sort);
+    for (const en of ordered) list.append(trashRow(en));
+  }
+  section.hidden = false;
+  drawTrashCollapsed();
 }
 
 function trashRow(en) {
-  const li = document.createElement("li");
+  const item = document.createElement("div");
+  item.className = "trash-item";
+  const daysLeftEl = document.createElement("span");
+  daysLeftEl.className = "trash-days-left";
+  if (trashRetention !== RETENTION_NEVER) {
+    const days = daysLeft(en.expiresAt);
+    daysLeftEl.textContent = days === null ? "" : `(${days})`;
+  }
   const path = document.createElement("span");
   path.className = "trash-path";
   path.textContent = en.origPath || en.name;
-  const when = document.createElement("span");
-  when.className = "trash-when";
-  when.textContent = new Date(en.deletedAt * 1000).toLocaleString();
-  const due = describeExpiry(en.expiresAt);
-  if (due) {
-    const tag = document.createElement("span");
-    tag.className = "trash-due";
-    tag.textContent = due;
-    when.append(" · ", tag);
-  }
+  path.title = `${en.origPath || en.name} — deleted ${formatDateTime(new Date(en.deletedAt * 1000), effectiveTimezone())}`;
 
   const restore = document.createElement("button");
-  restore.className = "btn small";
-  restore.textContent = "Restore";
+  restore.className = "btn small icon-btn ghost";
+  restore.textContent = "↺";
+  restore.title = "Restore";
+  restore.setAttribute("aria-label", `Restore ${en.origPath || en.name}`);
   restore.onclick = () => guarded(async () => {
     const res = await notesApi.restoreTrash(slug, en.name);
     toast(`Restored ${res.path}`);
     await refreshTree();
-    await renderTrash();
+    await refreshTrashSection();
   });
 
   const forget = document.createElement("button");
-  forget.className = "btn small danger";
-  forget.textContent = "Delete";
+  forget.className = "btn small icon-btn ghost-danger";
+  forget.textContent = "×";
   forget.title = "Delete this note permanently";
+  forget.setAttribute("aria-label", `Delete ${en.origPath || en.name} permanently`);
   forget.onclick = () => guarded(async () => {
     const ok = await confirmDialog({
       title: "Delete permanently",
@@ -3837,11 +5142,78 @@ function trashRow(en) {
     if (!ok) return;
     await notesApi.deleteTrashEntry(slug, en.name);
     toast(`Deleted ${en.origPath}`);
-    await renderTrash();
+    await refreshTrashSection();
   });
 
-  li.append(path, when, restore, forget);
-  return li;
+  item.append(daysLeftEl, path, restore, forget);
+  return item;
+}
+
+function drawTrashCollapsed() {
+  const on = getTrashCollapsed();
+  $("trash-sidebar-list").hidden = on;
+  $("trash-caret").textContent = on ? "▸" : "▾";
+  $("trash-toggle").setAttribute("aria-expanded", String(!on));
+}
+
+$("trash-toggle")?.addEventListener("click", () => {
+  setTrashCollapsed(!getTrashCollapsed());
+  drawTrashCollapsed();
+});
+
+/** Reflect the current sort in the field/direction buttons' glyphs and labels. */
+function syncTrashSortUI() {
+  const { by, dir } = getTrashSort();
+  const fieldLabel = by === "expires" ? "days until delete" : "title";
+  $("trash-sort-field").title = `Sort trash by… (currently: ${fieldLabel})`;
+  const dirBtn = $("trash-sort-dir");
+  dirBtn.textContent = dir === "desc" ? "▼" : "▲";
+  dirBtn.setAttribute("aria-label", `Sort direction: ${dir === "desc" ? "descending" : "ascending"}`);
+  dirBtn.title = `Sort direction: ${dir === "desc" ? "descending" : "ascending"} (click to reverse)`;
+}
+
+$("trash-sort-field")?.addEventListener("click", (e) => {
+  const { by, dir } = getTrashSort();
+  const r = e.currentTarget.getBoundingClientRect();
+  const pick = (field) => () => {
+    setTrashSort(field, dir);
+    drawTrashList();
+  };
+  const items = [{ value: "title", label: "Title (A→Z)" }];
+  // Nothing to sort by a deadline nobody has: offered only when the
+  // notebook actually purges trashed notes automatically.
+  if (trashRetention !== RETENTION_NEVER) items.push({ value: "expires", label: "Days until delete" });
+  showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 80), items.map((i) => ({
+    label: (i.value === by ? "✓ " : "") + i.label,
+    onSelect: pick(i.value),
+  })));
+});
+
+$("trash-sort-dir")?.addEventListener("click", () => {
+  const { by, dir } = getTrashSort();
+  setTrashSort(by, dir === "desc" ? "asc" : "desc");
+  drawTrashList();
+});
+
+$("trash-empty-all")?.addEventListener("click", () => guarded(async () => {
+  if (!slug || !trashCount) return;
+  const ok = await confirmDialog({
+    title: "Empty trash",
+    message: `Permanently delete everything in the trash — ${plural(trashCount)}? This cannot be undone.`,
+    okLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
+  const res = await notesApi.purgeTrash(slug, { all: true });
+  toast(res.purged ? `Deleted ${plural(res.purged)} from the trash.` : "Nothing was due for deletion.");
+  await refreshTrashSection();
+}));
+
+/** Unfold the Trash section (if folded) and bring it into view. */
+function revealTrashSection() {
+  if (getTrashCollapsed()) { setTrashCollapsed(false); drawTrashCollapsed(); }
+  $("trash-section")?.scrollIntoView({ block: "nearest" });
+  $("trash-toggle")?.focus();
 }
 
 // --- trash retention (a notebook setting, not a browser preference) ---
@@ -3874,26 +5246,6 @@ function syncTrashSettings() {
     : "Open a notebook to see its trash.";
 }
 
-/** Read the trash without opening the panel, to keep Settings honest. */
-async function refreshTrashState() {
-  if (!slug) {
-    trashRetention = RETENTION_NEVER;
-    trashCount = 0;
-    trashExpired = 0;
-    syncTrashSettings();
-    return;
-  }
-  try {
-    const data = await notesApi.listTrash(slug);
-    trashRetention = normalizeRetention(data.retentionDays);
-    trashCount = data.entries.length;
-    trashExpired = countExpired(data.entries);
-  } catch {
-    /* the panel reports its own failures; Settings just goes stale */
-  }
-  syncTrashSettings();
-}
-
 async function applyRetention(days) {
   await guarded(async () => {
     const res = await notesApi.setTrashRetention(slug, days);
@@ -3901,8 +5253,7 @@ async function applyRetention(days) {
     toast(res.purged
       ? `Saved. ${res.purged} trashed note${res.purged === 1 ? "" : "s"} removed.`
       : "Saved.");
-    await refreshTrashState();
-    if (!$("trash-modal").hidden) await renderTrash();
+    await refreshTrashSection();
   });
   // A rejected change must not leave the select showing something the
   // server never accepted.
@@ -3924,8 +5275,8 @@ async function refreshNotebookLock() {
   try {
     const s = await notesApi.lockStatus(slug, "", "notebook");
     notebookLock = { locked: !!s.locked, unlocked: !!s.unlocked, exact: !!s.exact };
-  } catch {
-    /* a failure here just leaves the buttons as they were */
+  } catch (e) {
+    console.warn(`[lock] notebook lock status check failed for "${slug}"`, e);
   }
   syncLockSettings();
 }
@@ -3951,6 +5302,24 @@ function syncLockSettings() {
   } else {
     info.textContent = "Locked. Enter the password to open it here.";
   }
+  // Stamp 🔒 on the current notebook's <option> when the notebook is locked.
+  const sel = $("notebooks");
+  if (sel && slug) {
+    for (const opt of sel.options) {
+      if (opt.value === slug) {
+        const base = opt.textContent.replace(/\s*🔒$/, "");
+        opt.textContent = (locked && !unlocked) ? base + " 🔒" : base;
+        break;
+      }
+    }
+  }
+  syncNotebookLockBtn();
+  // Redraw tree so the locked placeholder toggles
+  if (treeData) drawTree();
+  // The notebook-switch flow shows the empty state before the lock
+  // status resolves, defaulting to unlocked: redraw it so a locked
+  // notebook's "New note" button disappears once the real status is in.
+  if (view === "empty" && !current) showNoSelection();
 }
 
 // --- Templates settings ---
@@ -3961,18 +5330,30 @@ async function syncTemplatesSettings() {
 
   createBtn.onclick = async () => {
     if (!slug) return;
-    const { getTemplates } = await import('/lib/prefs.js');
-    const templates = getTemplates(slug);
-    const name = prompt("Template name:", "meeting-notes");
-    if (!name) return;
-    if (templates[name]) {
-      toast("A template with that name already exists.", true);
-      return;
-    }
+    const { getTemplates, saveTemplate } = await import('/lib/prefs.js');
     const { defaultNoteContent } = await import('/lib/templates.js');
-    const content = defaultNoteContent("meeting-notes.md");
-    const { saveTemplate } = await import('/lib/prefs.js');
-    saveTemplate(slug, name, { content });
+    const templates = getTemplates(slug);
+    const r = await formDialog({
+      title: "Create template",
+      message: "{{title}}, {{date}}, {{time}}, {{datetime}}, {{id}}, {{path}} and {{folder}} are filled in when the template is used.",
+      fields: [
+        { name: "name", label: "Name", value: "meeting-notes", hint: "Shown in the template picker." },
+        {
+          name: "content", label: "Content", type: "textarea", monospace: true, rows: 12,
+          value: defaultNoteContent("meeting-notes.md"),
+        },
+      ],
+      okLabel: "Create",
+      wide: true,
+      validate: (v) => {
+        if (!v.name.trim()) return "Enter a name.";
+        if (templates[v.name.trim()]) return "A template with that name already exists.";
+        return null;
+      },
+    });
+    if (!r) return;
+    const name = r.name.trim();
+    saveTemplate(slug, name, { content: r.content });
     syncTemplatesSettings();
     toast(`Template "${name}" created.`);
   };
@@ -4006,10 +5387,15 @@ async function syncTemplatesSettings() {
     });
     row.querySelector('[data-action="edit"]')?.addEventListener('click', async () => {
       if (!slug) return;
-      const { saveTemplate, getTemplates } = await import('/lib/prefs.js');
-      const newContent = prompt(`Edit template "${name}":`, t.content);
-      if (newContent === null) return;
-      saveTemplate(slug, name, { content: newContent, variables: t.variables || {}, isDefault: t.isDefault });
+      const r = await formDialog({
+        title: `Edit template "${name}"`,
+        fields: [{ name: "content", label: "Content", type: "textarea", monospace: true, rows: 14, value: t.content }],
+        okLabel: "Save",
+        wide: true,
+      });
+      if (!r) return;
+      const { saveTemplate } = await import('/lib/prefs.js');
+      saveTemplate(slug, name, { content: r.content, variables: t.variables || {}, isDefault: t.isDefault });
       syncTemplatesSettings();
       toast(`Template "${name}" updated.`);
     });
@@ -4037,22 +5423,36 @@ async function notebookLockGuard() {
   return slug;
 }
 
-$("lock-notebook")?.addEventListener("click", async () => {
+// Notebook-level lock actions, shared by the Settings dialog, the
+// sidebar's locked placeholder and the topbar's quick lock button —
+// one place for the follow-up each needs, rather than three copies.
+async function lockNotebook() {
   if (!slug) return;
   await actionLock({ path: "", isDir: true }, "notebook");
   await refreshNotebookLock();
-});
-$("unlock-notebook")?.addEventListener("click", async () => {
+}
+
+async function relockNotebook() {
   if (!slug) return;
-  if (await promptUnlock("", "notebook")) {
-    await refreshNotebookLock();
-    await openHomepage();
-  }
-});
-$("relock-notebook")?.addEventListener("click", async () => {
   await actionRelock("", "notebook");
   await refreshNotebookLock();
-});
+}
+
+async function unlockNotebook() {
+  if (!slug) return false;
+  if (!(await promptUnlock("", "notebook"))) return false;
+  // Not just refreshNotebookLock(): the tree redraw it triggers only
+  // toggles the locked placeholder. Sections it hid while locked
+  // (daily notes, tags) need their own refetch to come back, which
+  // only a full refreshTree() (inside globalRefresh) does.
+  await globalRefresh();
+  await openHomepage();
+  return true;
+}
+
+$("lock-notebook")?.addEventListener("click", lockNotebook);
+$("unlock-notebook")?.addEventListener("click", unlockNotebook);
+$("relock-notebook")?.addEventListener("click", relockNotebook);
 $("remove-lock-notebook")?.addEventListener("click", async () => {
   if (!slug) return;
   const ok = await confirmDialog({
@@ -4070,6 +5470,45 @@ $("remove-lock-notebook")?.addEventListener("click", async () => {
   } catch (e) {
     toast(e.message, true);
   }
+});
+
+// Sidebar lock placeholder: unlock button shown when notebook is locked.
+$("tree-unlock-btn")?.addEventListener("click", unlockNotebook);
+
+// Topbar quick lock button, next to the notebook selector: one button
+// whose icon/title/action follow notebookLock, kept in sync from
+// syncLockSettings() (the single place that already reacts to every
+// lock-status refresh).
+function syncNotebookLockBtn() {
+  const btn = $("notebook-lock-btn");
+  if (!btn) return;
+  btn.hidden = !slug;
+  if (!slug) return;
+  const { locked, unlocked } = notebookLock;
+  if (!locked) {
+    btn.textContent = "🔓";
+    btn.classList.remove("locked-open");
+    btn.setAttribute("aria-label", "Lock this notebook");
+    btn.title = "Lock this notebook…";
+  } else if (unlocked) {
+    btn.textContent = "🔓";
+    btn.classList.add("locked-open");
+    btn.setAttribute("aria-label", "Lock this notebook again");
+    btn.title = "Locked, open in this browser — click to lock again";
+  } else {
+    btn.textContent = "🔒";
+    btn.classList.remove("locked-open");
+    btn.setAttribute("aria-label", "Unlock this notebook");
+    btn.title = "Locked — click to unlock";
+  }
+}
+
+$("notebook-lock-btn")?.addEventListener("click", async () => {
+  if (!slug) return;
+  const { locked, unlocked } = notebookLock;
+  if (!locked) await lockNotebook();
+  else if (unlocked) await relockNotebook();
+  else await unlockNotebook();
 });
 
 const plural = (n) => `${n} note${n === 1 ? "" : "s"}`;
@@ -4100,37 +5539,26 @@ async function cleanUpTrash() {
   await guarded(async () => {
     const res = await notesApi.purgeTrash(slug, r.scope === "all" ? { all: true } : {});
     toast(res.purged ? `Deleted ${plural(res.purged)} from the trash.` : "Nothing was due for deletion.");
-    await refreshTrashState();
-    if (!$("trash-modal").hidden) await renderTrash();
+    await refreshTrashSection();
   });
 }
 
 $("trash-retention")?.addEventListener("change", (e) => applyRetention(e.target.value));
 $("trash-empty")?.addEventListener("click", cleanUpTrash);
-$("trash-empty-modal")?.addEventListener("click", cleanUpTrash);
-$("trash-settings")?.addEventListener("click", () => {
-  closeTrash();
-  openSettingsModal("set-trash");
-});
-
-async function openTrash() {
-  if (!slug) return;
-  $("trash-modal").hidden = false;
-  await renderTrash();
-}
-const closeTrash = () => { $("trash-modal").hidden = true; };
-$("trash-btn")?.addEventListener("click", openTrash);
-$("trash-close")?.addEventListener("click", closeTrash);
-$("trash-modal")?.querySelector(".modal-backdrop")?.addEventListener("click", closeTrash);
 
 // --- import / export ---
 
+// Builds the export server-side and hands the finished archive straight
+// to the browser's own download manager (Range-resumable, streams to
+// disk) rather than fetching it into a JS Blob — the point for a
+// notebook with many GB of resources is that nothing here has to hold
+// one HTTP connection, or the whole archive, open for the duration.
 async function actionExportNotebook() {
   if (!slug) return;
   await guarded(async () => {
-    const blob = await notesApi.exportNotebook(slug);
-    downloadBlob(blob, exportFileName(slug));
-    toast("Export downloaded");
+    const { url } = await notesApi.exportNotebookReady(slug);
+    downloadUrl(url, exportFileName(slug));
+    toast("Export ready, download starting");
   });
 }
 
@@ -4166,8 +5594,15 @@ function planNode(entries) {
   return box;
 }
 
+// Uploads the archive once, in chunks, through a resumable server-side
+// job (see notesApi.uploadImportArchive) instead of one single-shot
+// multipart POST, so a dropped connection partway through a large
+// notebook costs at most the in-flight chunk rather than the whole
+// upload. The dry-run preview and the real apply both run against that
+// same uploaded job — reviewing the plan never re-uploads the archive.
 async function importArchive(file) {
-  const dry = await notesApi.importNotebook(slug, file, { dryRun: true });
+  const jobId = await notesApi.uploadImportArchive(slug, file);
+  const dry = await notesApi.completeImportJob(slug, jobId, { dryRun: true });
   const entries = dry.entries || [];
   entries.__dryRun = true;
   const r = await formDialog({
@@ -4177,9 +5612,12 @@ async function importArchive(file) {
     okLabel: "Import",
     wide: true,
   });
-  if (!r) return;
+  if (!r) {
+    await notesApi.cancelImportJob(slug, jobId).catch((e) => console.warn(`[import] could not cancel job ${jobId}`, e));
+    return;
+  }
   await guarded(async () => {
-    const res = await notesApi.importNotebook(slug, file, {});
+    const res = await notesApi.completeImportJob(slug, jobId, { dryRun: false });
     await refreshTree();
     await infoDialog({
       title: "Import complete",
@@ -4190,16 +5628,26 @@ async function importArchive(file) {
   });
 }
 
+// files may include non-note companions (images etc.) dropped alongside
+// the note(s) being imported — see importFiles below — which resolveImportAttachments
+// matches imported notes' attachment references against. Only the note
+// files themselves (.md/.markdown/.txt) become new notes.
 async function importMarkdown(files) {
   if (!treeData) return;
+  const noteFiles = files.filter((f) => isMarkdown(f.name) || isTextFile(f.name));
+  if (!noteFiles.length) return;
   const choices = folderChoices(treeData).map((c) => ({
     value: c.value,
     label: `${"\u2003".repeat(c.depth)}${c.label}`,
   }));
   const r = await formDialog({
-    title: files.length === 1 ? "Import note" : `Import ${files.length} notes`,
+    title: noteFiles.length === 1 ? "Import note" : `Import ${noteFiles.length} notes`,
     message: "Choose where the notes should go. Existing names are kept.",
-    fields: [{ name: "dest", label: "Folder", type: "select", options: choices, value: contextDir() }],
+    // Defaults to the notebook root (#95), unlike New note's contextDir():
+    // the reporter called this out explicitly, since "Import file…" is
+    // reached from the top toolbar, not a folder's own menu, so there is
+    // no folder context to inherit from in the first place.
+    fields: [{ name: "dest", label: "Folder", type: "select", options: choices, value: "" }],
     okLabel: "Import",
   });
   if (!r) return;
@@ -4212,17 +5660,107 @@ async function importMarkdown(files) {
     };
     if (treeData) collect(treeData);
     let count = 0;
-    for (const file of files) {
+    let attachmentCount = 0;
+    for (const file of noteFiles) {
       const name = (file.name || "note.md").replace(/\.(md|markdown|txt)$/i, "");
       const target = uniquePath(joinPath(r.dest, `${cleanRelPath(name).ok ? cleanRelPath(name).path : name}.md`), (p) => taken.has(p) || false);
       const text = await file.text();
-      await notesApi.saveNote(slug, target, text, { createOnly: true });
+      const resolved = await resolveImportAttachments(text, files);
+      await notesApi.saveNote(slug, target, resolved.text, { createOnly: true });
       taken.add(target);
       count += 1;
+      attachmentCount += resolved.resolvedCount;
     }
     ensureExpanded(r.dest);
     await refreshTree();
-    toast(`Imported ${count} note${count === 1 ? "" : "s"}`);
+    const suffix = attachmentCount ? ` (${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"} resolved)` : "";
+    toast(`Imported ${count} note${count === 1 ? "" : "s"}${suffix}`);
+  });
+}
+
+// --- import attachment resolution (#107) ---
+//
+// A plain-markdown import has no bundled resources.json/resources/<sha>
+// the way a .tar.gz note/notebook export does: any attachment the note
+// references is only a path or URL that was meaningful on the system it
+// came from. For each reference found: a same-named file imported
+// alongside the note is uploaded automatically; an external http(s) URL
+// is fetched by the server; anything else (or a failed auto-resolution)
+// falls back to resolveAttachmentDialog so the user can supply either.
+// A reference the user skips is left exactly as it was in the source text.
+async function resolveImportAttachments(text, siblingFiles) {
+  if (!slug) return { text, resolvedCount: 0 };
+  const refs = extractAttachmentRefs(text, slug);
+  if (!refs.length) return { text, resolvedCount: 0 };
+  let out = text;
+  let resolvedCount = 0;
+  for (const ref of refs) {
+    let sha = await autoResolveAttachmentRef(ref, siblingFiles);
+    if (!sha) {
+      const chosen = await resolveAttachmentDialog(ref.target);
+      if (!chosen) continue; // user skipped: leave the original reference untouched
+      try {
+        const res = chosen.kind === "file"
+          ? await uploadResource(chosen.file)
+          : await notesApi.fetchResourceFromUrl(slug, chosen.url);
+        sha = res.sha;
+      } catch (e) {
+        toast(`Could not resolve attachment "${ref.target}": ${e.message}`, true);
+        continue;
+      }
+    }
+    out = rewriteAttachmentRef(out, ref.target, `/n/${slug}/resources/${sha}`);
+    resolvedCount += 1;
+  }
+  return { text: out, resolvedCount };
+}
+
+// Try to resolve one reference without asking the user: an http(s) URL
+// is fetched server-side; a local path/filename is matched against the
+// other files imported in the same batch, by basename. Returns the new
+// resource sha, or null when neither applies (or either one fails).
+async function autoResolveAttachmentRef(ref, siblingFiles) {
+  try {
+    if (ref.kind === "http") {
+      const res = await notesApi.fetchResourceFromUrl(slug, ref.target);
+      return res.sha;
+    }
+    const match = siblingFiles.find((f) => f.name === ref.filename);
+    if (!match) return null;
+    const res = await uploadResource(match);
+    return res.sha;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Ask the user to resolve one unmatched attachment reference: fetch
+ * from a URL, or upload a file. Resolves null when the user skips. */
+async function resolveAttachmentDialog(target) {
+  const r = await formDialog({
+    title: "Attachment not found",
+    message: `“${target}” could not be located automatically. Enter a URL to fetch it from, or upload the file.`,
+    fields: [{ name: "url", label: "URL", placeholder: "https://example.com/image.png" }],
+    actions: [{ label: "Upload file\u2026", name: "upload" }],
+    okLabel: "Fetch",
+    cancelLabel: "Skip",
+  });
+  if (!r) return null;
+  if (r.__action === "upload") {
+    const file = await pickAnyFile();
+    return file ? { kind: "file", file } : null;
+  }
+  const url = (r.url || "").trim();
+  return url ? { kind: "url", url } : null;
+}
+
+/** Open a file picker for any file type; resolves to null on cancel. */
+function pickAnyFile() {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.onchange = () => resolve(input.files?.[0] || null);
+    input.click();
   });
 }
 
@@ -4235,7 +5773,10 @@ function importFiles(files) {
   const list = [...files];
   if (list.some((f) => isArchive(f.name))) {
     importArchive(list.find((f) => isArchive(f.name)));
-  } else if (list.every((f) => isMarkdown(f.name) || isTextFile(f.name))) {
+  } else if (list.some((f) => isMarkdown(f.name) || isTextFile(f.name))) {
+    // Any non-note files in the same drop are attachment companions
+    // (#107): resolveImportAttachments matches them against the
+    // note(s)' own attachment references by filename.
     importMarkdown(list);
   } else {
     toast("Import accepts a .tar.gz export, .md or .txt files.", true);
@@ -4283,7 +5824,7 @@ setupTreeDropZone();
 
 // --- theme, tree placement, phone drawer ---
 
-const THEME_ICON = { auto: "◐", light: "☀", dark: "☾" };
+const THEME_ICON = { auto: "◐", light: "☀", dark: "☾", "solarized-light": "☼", "solarized-dark": "☽" };
 
 function syncThemeUI() {
   const t = getTheme();
@@ -4340,7 +5881,15 @@ function applyPreferences() {
   const s = getSettings();
   document.body.dataset.font = s.fontSize;
   document.body.dataset.width = s.readingWidth;
+  document.body.dataset.arrowSize = s.headingArrowSize;
   document.body.dataset.counts = s.treeCounts;
+  document.documentElement.lang = s.language;
+  const sidebarLocked = s.sidebarSectionsLocked !== "off";
+  document.body.dataset.sidebarLocked = sidebarLocked ? "on" : "off";
+  for (const handleId of Object.values(SIDEBAR_DRAG_HANDLE)) {
+    const el = $(handleId);
+    if (el) el.draggable = !sidebarLocked;
+  }
   $("statusbar").hidden = s.statusBar !== "on";
   applyStatusFields();
   applyReadPane();
@@ -4367,7 +5916,34 @@ function applyStatusFields() {
 const NO_STARTPAGE = "_blank";
 
 // Bind every control carrying a data-setting attribute to the registry.
+// Rebuilt on every settings open (cheap, and keeps the "Server default"
+// label fresh if /healthz's fetch finishes after the modal's first
+// open). Options come from the runtime's own IANA database rather than
+// a hardcoded list; older browsers without Intl.supportedValuesOf fall
+// back to just the browser's own detected zone.
+function populateTimezoneSelect() {
+  const sel = $("timezone-select");
+  if (!sel) return;
+  const current = getSetting("timezone");
+  const zones = typeof Intl.supportedValuesOf === "function"
+    ? Intl.supportedValuesOf("timeZone")
+    : [Intl.DateTimeFormat().resolvedOptions().timeZone].filter(Boolean);
+  sel.replaceChildren();
+  const def = document.createElement("option");
+  def.value = "";
+  def.textContent = serverTimezone ? `Server default (${serverTimezone})` : "Server default";
+  sel.append(def);
+  for (const z of zones) {
+    const o = document.createElement("option");
+    o.value = z;
+    o.textContent = z;
+    sel.append(o);
+  }
+  sel.value = current;
+}
+
 function syncSettingsForm() {
+  populateTimezoneSelect();
   for (const key of SETTING_KEYS) {
     const el = q(`[data-setting="${key}"]`);
     if (!el) continue;
@@ -4392,13 +5968,25 @@ function syncSettingsForm() {
   updateVimStatus();
   syncVimrcInfo();
   updateServerInfo();
+  updateIntegrationsInfo();
   syncTrashSettings();
-  refreshTrashState();
+  refreshTrashSection();
   syncLockSettings();
   refreshNotebookLock();
   syncTemplatesSettings();
   renderKeybindings();
   renderPluginsSection();
+  updateOfflineCacheSize();
+}
+
+/** Settings > Offline > the total size of the offline cache (#126). */
+async function updateOfflineCacheSize() {
+  const el = $("offline-cache-size");
+  if (!el) return;
+  el.textContent = "Calculating…";
+  const size = await offlineCacheSize();
+  if ($("offline-cache-size") !== el) return; // settings DOM was replaced meanwhile
+  el.textContent = humanBytes(size);
 }
 
 function updateVimStatus() {
@@ -4407,7 +5995,7 @@ function updateVimStatus() {
   st.textContent = state.enabled ? "Enabled" : "Disabled";
   st.className = state.enabled ? "status-value enabled" : "status-value disabled";
   $("cb-failures").textContent = String(state.failures);
-  $("cb-lastfail").textContent = state.lastFailure ? new Date(state.lastFailure).toLocaleString() : "Never";
+  $("cb-lastfail").textContent = state.lastFailure ? formatDateTime(new Date(state.lastFailure), effectiveTimezone()) : "Never";
 }
 
 async function updateServerInfo() {
@@ -4437,12 +6025,122 @@ async function updateServerInfo() {
       infoRow("Upload limit", quota > 0 ? humanSizePair(used + reserved, quota) : "none (unlimited)"),
       infoRow("Unfinished uploads", String(pending)),
     );
+    // Show which external integrations are active.
+    const integ = await fetchIntegrationStatus().catch((e) => {
+      console.warn("[integrations] status check failed; showing \"none\" even if some are actually configured", e);
+      return {};
+    });
+    if ($("server-info") !== dl || !slug) return;
+    const integParts = [];
+    if (integ.s3) integParts.push("S3");
+    if (integ.karakeep) integParts.push("Karakeep");
+    if (integ.slink) integParts.push("Slink");
+    rows.push(infoRow("Integrations", integParts.length ? integParts.join(", ") : "none"));
     dl.replaceChildren(...rows);
     if (quota > 0) dl.append(meterFor(used, quota));
   } catch (e) {
     if ($("server-info") === dl) dl.replaceChildren(infoRow("Notebook", slug), infoRow("Storage", e.message));
   }
 }
+
+async function updateIntegrationsInfo() {
+  const dl = $("integrations-info");
+  if (!dl) return;
+  // Reset the cache so opening settings always shows fresh state.
+  resetIntegrationStatus();
+  const integ = await fetchIntegrationStatus().catch((e) => {
+    console.warn("[integrations] status check failed; showing \"Not configured\" for everything", e);
+    return {};
+  });
+  const rows = [
+    infoRow("S3 / MinIO", integ.s3 ? "Configured" : "Not configured"),
+    infoRow("Slink", integ.slink ? "Configured" : "Not configured"),
+    infoRow("Karakeep", integ.karakeep ? "Configured" : "Not configured"),
+  ];
+  dl.replaceChildren(...rows);
+  // Enable S3 test button only when S3 is configured.
+  const testS3Btn = $("test-s3");
+  if (testS3Btn) testS3Btn.disabled = !integ.s3;
+  const testSlinkBtn = $("test-slink");
+  if (testSlinkBtn) testSlinkBtn.disabled = !integ.slink;
+  const useSlinkToggle = $("integ-slink-use");
+  if (useSlinkToggle) useSlinkToggle.disabled = !integ.slink;
+  const testKarakeepBtn = $("test-karakeep");
+  if (testKarakeepBtn) testKarakeepBtn.disabled = !integ.karakeep;
+  const useKarakeepToggle = $("integ-karakeep-use");
+  if (useKarakeepToggle) useKarakeepToggle.disabled = !integ.karakeep;
+  // The bookmark manager is useful even with archiving turned off right
+  // now — it just lists what's already in notes — but there is nothing
+  // to show when Karakeep was never configured at all.
+  const bookmarksBtn = $("bookmarks-manage");
+  if (bookmarksBtn) bookmarksBtn.disabled = !integ.karakeep;
+}
+
+$("test-s3")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Testing…";
+  try {
+    const r = await fetch("/api/v1/integrations/s3/test");
+    const j = await r.json().catch(() => ({}));
+    if (j.ok) {
+      btn.textContent = "✓ Connected";
+      toast("S3 connection OK.");
+    } else {
+      btn.textContent = "✗ Failed";
+      toast(`S3 test failed: ${j.error || "unknown error"}`, true);
+    }
+  } catch (err) {
+    btn.textContent = "✗ Failed";
+    toast(`S3 test failed: ${err.message}`, true);
+  } finally {
+    setTimeout(() => { btn.textContent = "Test connection"; btn.disabled = false; }, 3000);
+  }
+});
+
+$("test-slink")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Testing…";
+  try {
+    const r = await fetch("/api/v1/integrations/slink/test");
+    const j = await r.json().catch(() => ({}));
+    if (j.ok) {
+      btn.textContent = "✓ Connected";
+      toast("Slink connection OK.");
+    } else {
+      btn.textContent = "✗ Failed";
+      toast(`Slink test failed: ${j.error || "unknown error"}`, true);
+    }
+  } catch (err) {
+    btn.textContent = "✗ Failed";
+    toast(`Slink test failed: ${err.message}`, true);
+  } finally {
+    setTimeout(() => { btn.textContent = "Test connection"; btn.disabled = false; }, 3000);
+  }
+});
+
+$("test-karakeep")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Testing…";
+  try {
+    const r = await fetch("/api/v1/integrations/karakeep/test");
+    const j = await r.json().catch(() => ({}));
+    if (j.ok) {
+      btn.textContent = "✓ Connected";
+      toast("Karakeep connection OK.");
+    } else {
+      btn.textContent = "✗ Failed";
+      toast(`Karakeep test failed: ${j.error || "unknown error"}`, true);
+    }
+  } catch (err) {
+    btn.textContent = "✗ Failed";
+    toast(`Karakeep test failed: ${err.message}`, true);
+  } finally {
+    setTimeout(() => { btn.textContent = "Test connection"; btn.disabled = false; }, 3000);
+  }
+});
 
 function humanBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "—";
@@ -4520,6 +6218,12 @@ document.addEventListener("change", (e) => {
   const value = el.type === "checkbox" ? (el.checked ? "on" : "off") : el.value;
   setSetting(key, value);
   applyPreferences();
+  // The daily-notes folder name controls which folder is hidden from the
+  // main tree and shown in the daily-notes section — refresh both.
+  if (key === "dailyNotesFolder") globalRefresh();
+  // Trash rows carry their "deleted at" moment in a tooltip, formatted
+  // with this setting — redraw so a change doesn't need a reload.
+  if (key === "timezone") drawTrashList();
 });
 
 document.addEventListener("change", (e) => {
@@ -4582,7 +6286,7 @@ $("create-backup")?.addEventListener("click", () => guarded(async () => {
   const m = await notesApi.createBackup(slug);
   const box = document.createElement("div");
   const rows = [
-    ["Created", m.createdAt ? new Date(m.createdAt).toLocaleString() : "—"],
+    ["Created", m.createdAt ? formatDateTime(new Date(m.createdAt), effectiveTimezone()) : "—"],
     ["Bundle", m.bundlePath || "—"],
     ["State", m.statePath || "—"],
   ];
@@ -4807,7 +6511,7 @@ function renderPluginsSection() {
         luaList.append(row);
       }
     })
-    .catch(() => {});
+    .catch((e) => console.warn(`[plugins] could not list Lua plugins for "${slug}"`, e));
 }
 
 function renderKeybindings() {
@@ -4960,6 +6664,20 @@ function syncVimrcInfo() {
 $("multi-move")?.addEventListener("click", moveMultiNotes);
 $("multi-delete")?.addEventListener("click", deleteMultiNotes);
 $("multi-clear")?.addEventListener("click", clearMultiNotes);
+$("multi-download")?.addEventListener("click", () => actionDownloadSelection([...multiSelected], false));
+$("multi-download-more")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const caret = e.currentTarget;
+  const r = caret.getBoundingClientRect();
+  caret.setAttribute("aria-expanded", "true");
+  const run = (fn) => () => { caret.setAttribute("aria-expanded", "false"); fn(); };
+  showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 80), [
+    { label: "Download", onSelect: run(() => actionDownloadSelection([...multiSelected], false)) },
+    { label: "Download with attachments", onSelect: run(() => actionDownloadSelection([...multiSelected], true)) },
+  ]);
+  const reset = () => { caret.setAttribute("aria-expanded", "false"); document.removeEventListener("pointerdown", reset, true); };
+  document.addEventListener("pointerdown", reset, true);
+});
 
 $("edit-vimrc")?.addEventListener("click", openVimrcModal);
 $("vimrc-cancel")?.addEventListener("click", closeVimrcModal);
@@ -4992,8 +6710,8 @@ window.addEventListener("keydown", (e) => {
   if (!$("vimrc-modal").hidden) closeVimrcModal();
   else if (!$("help-modal").hidden) closeHelp();
   else if (!$("settings-modal").hidden) closeSettingsModal();
-  else if (!$("trash-modal").hidden) closeTrash();
   else if (!$("attachments-modal").hidden) closeAttachmentsModal();
+  else if (!$("bookmarks-modal").hidden) closeBookmarksModal();
   else if (!$("shortcuts-modal").hidden) closeShortcutsModal();
   else if (!$("history-modal").hidden) closeHistoryWindow();
   else if (isPhone() && document.body.classList.contains("tree-open")) setDrawer(false);
@@ -5022,7 +6740,7 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keydown", (e) => {
   if (editing || e.defaultPrevented) return;
   if (view !== "read" || isTypingTarget(e.target)) return;
-  if (!$("help-modal").hidden || !$("settings-modal").hidden || !$("trash-modal").hidden || !$("attachments-modal").hidden || !$("vimrc-modal").hidden) return;
+  if (!$("help-modal").hidden || !$("settings-modal").hidden || !$("attachments-modal").hidden || !$("bookmarks-modal").hidden || !$("vimrc-modal").hidden) return;
   if (document.querySelector(".ctx-menu")) return;
   const kb = getKeybindings();
   let delta = 0;
@@ -5054,13 +6772,24 @@ window.nr = { openNote, openEditor, current: () => current };
 // --- Attachments manager (dedicated window) ---
 
 let _attachmentsCache = [];
+// sha -> "ok" | "missing" | "corrupted" | "error", populated by runVerifyAll().
+// Absent = not yet verified this session.
+const _verifyStatus = new Map();
+// Rows per page (#128): a vault with hundreds of attachments otherwise
+// means hundreds of DOM rows — thumbnails, action buttons, listeners —
+// built in one go every time the list (re)renders.
+const ATTACHMENTS_PAGE_SIZE = 50;
+let _attachmentsPage = 0; // 0-based, into the current filtered list
 
-function openAttachmentsModal() {
+/** Open the manager, optionally pre-filtering to one sha/name (e.g. from
+ * a broken-attachment recovery card in a rendered note). */
+function openAttachmentsModal(filterTerm = "") {
   if (!slug) { toast("Open a notebook first.", true); return; }
   const m = $("attachments-modal");
   if (m) m.hidden = false;
-  const s = $("attachments-search"); if (s) s.value = "";
+  const s = $("attachments-search"); if (s) s.value = filterTerm;
   const f = $("attachments-filter"); if (f) f.value = "all";
+  _attachmentsPage = 0;
   loadAttachmentsManager();
 }
 
@@ -5095,17 +6824,54 @@ async function loadAttachmentsManager() {
   try {
     const data = await notesApi.listResources(slug, "committed");
     const items = Array.isArray(data) ? data : (data?.resources || []);
-    _attachmentsCache = items;
-    renderAttachmentsManager(items);
+    _attachmentsCache = dedupeBySha(items);
+    renderAttachmentsManager(_attachmentsCache);
   } catch (e) {
     grid.innerHTML = `<p class="muted small">Error loading attachments: ${esc(e.message)}</p>`;
     if (sum) sum.textContent = "Error";
   }
 }
 
+/**
+ * Keep one row per sha: the attachment manager shows distinct
+ * attachments, but the upload journal it's listed from records one
+ * row per upload event, including dedup hits (any re-upload of the
+ * same bytes — a deliberate "repair" re-upload, a retried paste, …
+ * mints another committed row for the same sha). journal.List orders
+ * newest-first, so the first occurrence of a sha is the one to keep
+ * (#122: without this, such a re-upload shows as a duplicate entry).
+ */
+function dedupeBySha(items) {
+  const seen = new Set();
+  const out = [];
+  for (const res of items) {
+    const sha = (res.SHA || res.sha || "").toLowerCase();
+    if (sha) {
+      if (seen.has(sha)) continue;
+      seen.add(sha);
+    }
+    out.push(res);
+  }
+  return out;
+}
+
+/** {icon, cls, title} for a sha's cached verify result (or "unknown"
+ * before Verify has ever run on it this session). */
+function statusInfoFor(sha) {
+  const status = _verifyStatus.get(sha);
+  switch (status) {
+    case "ok": return { icon: "●", cls: "ok", title: "Verified: matches its recorded hash" };
+    case "missing": return { icon: "✕", cls: "bad", title: "Missing: the file is no longer in storage" };
+    case "corrupted": return { icon: "✕", cls: "bad", title: "Corrupted: contents no longer match the recorded hash" };
+    case "error": return { icon: "?", cls: "error", title: "Verification failed (network or server error)" };
+    default: return { icon: "○", cls: "unknown", title: "Not yet verified — use Settings → Attachments → Verify…" };
+  }
+}
+
 function renderAttachmentsManager(items) {
   const grid = $("attachments-grid");
   const sum = $("attachments-summary");
+  const pager = $("attachments-pagination");
   if (!grid) return;
   const qv = ($("attachments-search")?.value || "").toLowerCase();
   const fv = $("attachments-filter")?.value || "all";
@@ -5120,18 +6886,49 @@ function renderAttachmentsManager(items) {
   if (sum) sum.textContent = `${filtered.length} of ${items.length} file${items.length === 1 ? "" : "s"}`;
   if (filtered.length === 0) {
     grid.innerHTML = '<p class="muted small attachments-empty">No attachments match.</p>';
+    if (pager) pager.replaceChildren();
     return;
   }
+  // Only the current page is ever actually built as DOM (#128) — a
+  // filter/page-size change can leave _attachmentsPage past the end
+  // (e.g. narrowing a search from page 3 down to one page), so it's
+  // clamped back into range before slicing rather than after.
+  const pageCount = Math.max(1, Math.ceil(filtered.length / ATTACHMENTS_PAGE_SIZE));
+  _attachmentsPage = Math.min(Math.max(_attachmentsPage, 0), pageCount - 1);
+  const pageStart = _attachmentsPage * ATTACHMENTS_PAGE_SIZE;
+  const paged = filtered.slice(pageStart, pageStart + ATTACHMENTS_PAGE_SIZE);
+  renderAttachmentsPager(pager, pageCount);
   grid.textContent = "";
-  for (const res of filtered) {
+  for (const res of paged) {
     const sha = res.SHA || res.sha || "";
     const name = res.Filename || res.filename || sha;
     const mime = res.MIME || res.mime || "—";
     const size = humanBytes(Number(res.Size || res.size) || 0);
     const kind = attachKind(mime, name);
     const url = `/n/${encodeURIComponent(slug)}/resources/${sha}`;
-    const card = document.createElement("article");
-    card.className = "attach-card";
+    const row = document.createElement("article");
+    row.className = "attach-row";
+    row.dataset.sha = sha;
+
+    const main = document.createElement("div");
+    main.className = "attach-row-main";
+
+    const info = statusInfoFor(sha);
+    const statusEl = document.createElement("span");
+    statusEl.className = `attach-status ${info.cls}`;
+    statusEl.title = info.title;
+    statusEl.textContent = info.icon;
+    statusEl.setAttribute("role", "status");
+    statusEl.setAttribute("aria-label", info.title);
+    const hint = document.createElement("div");
+    hint.className = "attach-status-hint";
+    hint.textContent = info.title;
+    if (info.cls === "bad" || info.cls === "error") {
+      // Hover already shows `title` on desktop; a tap toggles the same
+      // text inline for mobile, which has no reliable hover.
+      statusEl.addEventListener("click", () => hint.classList.toggle("shown"));
+    }
+
     const thumb = document.createElement("div");
     thumb.className = "attach-thumb";
     if (kind === "image" && sha) {
@@ -5188,29 +6985,63 @@ function renderAttachmentsManager(items) {
     const refs = document.createElement("button");
     refs.className = "btn small ghost";
     refs.textContent = "References";
+    let refsBox = null;
     refs.onclick = async () => {
+      // Toggle: a second click on an already-loaded panel just hides it.
+      if (refsBox) { refsBox.remove(); refsBox = null; refs.textContent = "References"; return; }
       refs.disabled = true;
       refs.textContent = "…";
       try {
-        const r = await fetch(`/n/${encodeURIComponent(slug)}/resources/${sha}/refs`);
-        const rd = await r.json();
-        const paths = rd.refs || [];
-        let box = card.querySelector(".attach-refs");
-        if (!box) { box = document.createElement("div"); box.className = "attach-refs"; card.append(box); }
-        box.textContent = paths.length ? "Used in: " : "Used in: none";
-        paths.forEach((p, i) => {
-          if (i > 0) box.append(", ");
+        const { refs: paths = [] } = await notesApi.listResourceRefs(slug, sha);
+        refsBox = document.createElement("div");
+        refsBox.className = "attach-refs-list";
+        const count = document.createElement("div");
+        count.className = "attach-refs-count";
+        count.textContent = paths.length ? `Used in ${paths.length} note${paths.length === 1 ? "" : "s"}:` : "Used in: none";
+        refsBox.append(count);
+        // Every reference is listed — even at 50+ — with no truncation;
+        // the panel itself scrolls instead of growing past a bound, so
+        // one heavily-referenced attachment doesn't dwarf the rest of
+        // the list.
+        for (const p of paths) {
           const a = document.createElement("a");
           a.href = "#";
           a.textContent = p;
           a.onclick = (e) => { e.preventDefault(); closeAttachmentsModal(); closeSettingsModal(); openNote(p, null); };
-          box.append(a);
-        });
-      } catch {
+          refsBox.append(a);
+        }
+        row.append(refsBox);
+        refs.disabled = false;
+        refs.textContent = "Hide references";
+      } catch (err) {
+        console.error(`[attachments] could not load references for ${sha}`, err);
         refs.disabled = false; refs.textContent = "References";
         toast("Could not load references.", true);
       }
     };
+    const replaceBtn = document.createElement("button");
+    replaceBtn.className = "btn small ghost";
+    replaceBtn.textContent = "Replace…";
+    const replaceInput = document.createElement("input");
+    replaceInput.type = "file";
+    replaceInput.hidden = true;
+    replaceInput.addEventListener("change", async () => {
+      const file = replaceInput.files?.[0];
+      replaceInput.value = "";
+      if (!file) return;
+      replaceBtn.disabled = true;
+      replaceBtn.textContent = "Replacing…";
+      try {
+        const { total, failed, unchanged } = await replaceAttachmentEverywhere(sha, file);
+        const { message, isError } = describeReplaceResult(total, failed, unchanged);
+        toast(message, isError);
+      } catch (e) {
+        toast(`Replace failed: ${e.message}`, true);
+      } finally {
+        loadAttachmentsManager();
+      }
+    });
+    replaceBtn.onclick = () => replaceInput.click();
     const del = document.createElement("button");
     del.className = "btn small ghost";
     del.style.color = "var(--danger)";
@@ -5227,10 +7058,104 @@ function renderAttachmentsManager(items) {
         toast(`Delete failed: ${e.message}`, true);
       }
     };
-    acts.append(ins, openBtn, copy, refs, del);
-    card.append(thumb, meta, acts);
-    grid.append(card);
+    acts.append(ins, openBtn, copy, refs, replaceBtn, replaceInput, del);
+    main.append(statusEl, thumb, meta, acts);
+    row.append(main, hint);
+    grid.append(row);
   }
+  // Click an image thumbnail for the same full-size lightbox a note's
+  // own inline images use — this list otherwise had no way to see a
+  // thumbnail at its real size short of the separate "Open" button.
+  attachImgLightbox(grid);
+}
+
+/** Prev/"Page X of Y"/Next controls for the manager's row list (#128);
+ * empty (no controls at all) when everything fits on one page. */
+function renderAttachmentsPager(pager, pageCount) {
+  if (!pager) return;
+  pager.replaceChildren();
+  if (pageCount <= 1) return;
+  const prev = document.createElement("button");
+  prev.type = "button";
+  prev.className = "btn small ghost";
+  prev.textContent = "‹ Prev";
+  prev.dataset.pageAction = "prev";
+  prev.disabled = _attachmentsPage === 0;
+  prev.addEventListener("click", () => {
+    _attachmentsPage -= 1;
+    renderAttachmentsManager(_attachmentsCache);
+  });
+  const info = document.createElement("span");
+  info.className = "attachments-page-info";
+  info.textContent = `Page ${_attachmentsPage + 1} of ${pageCount}`;
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "btn small ghost";
+  next.textContent = "Next ›";
+  next.dataset.pageAction = "next";
+  next.disabled = _attachmentsPage >= pageCount - 1;
+  next.addEventListener("click", () => {
+    _attachmentsPage += 1;
+    renderAttachmentsManager(_attachmentsCache);
+  });
+  pager.append(prev, info, next);
+}
+
+/**
+ * Re-hash every committed attachment in the current notebook against
+ * its recorded sha (server-side; see GET .../resources/{sha}/verify)
+ * and cache the per-sha status, driving the manager's status icons.
+ * Runs sequentially so the progress bar tracks real completions
+ * rather than a guess.
+ */
+async function runVerifyAll() {
+  if (!slug) { toast("Open a notebook first.", true); return; }
+  const btn = $("attachments-verify");
+  const box = $("attachments-verify-progress");
+  const bar = $("attachments-verify-bar");
+  const text = $("attachments-verify-text");
+  let items;
+  try {
+    const data = await notesApi.listResources(slug, "committed");
+    items = Array.isArray(data) ? data : (data?.resources || []);
+  } catch (e) {
+    toast(`Verify failed: ${e.message}`, true);
+    return;
+  }
+  if (items.length === 0) { toast("No attachments to verify."); return; }
+
+  if (btn) btn.disabled = true;
+  if (box) box.hidden = false;
+  const total = items.length;
+  let done = 0;
+  const update = () => {
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    if (bar) bar.style.width = `${pct}%`;
+    if (text) text.textContent = `${done}/${total} (${pct}%)`;
+  };
+  update();
+  let missing = 0, corrupted = 0;
+  for (const res of items) {
+    const sha = res.SHA || res.sha;
+    try {
+      const r = await notesApi.verifyResource(slug, sha);
+      _verifyStatus.set(sha, r.status);
+      if (r.status === "missing") missing += 1;
+      else if (r.status === "corrupted") corrupted += 1;
+    } catch (e) {
+      console.warn(`[attachments] verify request failed for ${sha}`, e);
+      _verifyStatus.set(sha, "error");
+    }
+    done += 1;
+    update();
+  }
+  if (btn) btn.disabled = false;
+  const problems = missing + corrupted;
+  toast(problems
+    ? `Verified ${total} attachment${total === 1 ? "" : "s"}: ${problems} with issues (${missing} missing, ${corrupted} corrupted).`
+    : `Verified ${total} attachment${total === 1 ? "" : "s"}: all OK.`,
+    problems > 0);
+  if (!$("attachments-modal")?.hidden) renderAttachmentsManager(_attachmentsCache);
 }
 
 document.addEventListener("click", (e) => {
@@ -5246,8 +7171,8 @@ function initAttachmentsEvents() {
   $("attachments-close")?.addEventListener("click", closeAttachmentsModal);
   $("attachments-modal")?.querySelector(".modal-backdrop")?.addEventListener("click", closeAttachmentsModal);
   $("attachments-refresh2")?.addEventListener("click", loadAttachmentsManager);
-  $("attachments-search")?.addEventListener("input", () => renderAttachmentsManager(_attachmentsCache));
-  $("attachments-filter")?.addEventListener("change", () => renderAttachmentsManager(_attachmentsCache));
+  $("attachments-search")?.addEventListener("input", () => { _attachmentsPage = 0; renderAttachmentsManager(_attachmentsCache); });
+  $("attachments-filter")?.addEventListener("change", () => { _attachmentsPage = 0; renderAttachmentsManager(_attachmentsCache); });
   $("attachments-upload")?.addEventListener("click", () => $("attachments-upload-file")?.click());
   const uploadFileInput = $("attachments-upload-file");
   if (uploadFileInput) {
@@ -5267,8 +7192,222 @@ function initAttachmentsEvents() {
       loadAttachmentsManager();
     });
   }
+  $("attachments-verify")?.addEventListener("click", runVerifyAll);
 }
 
 // Module loads after DOM in both the browser (type=module defer) and jsdom tests.
 initAttachmentsEvents();
+
+// --- Bookmarks manager (Karakeep) ---
+// There is no separate bookmarks database: this just lists whatever
+// the paste handler's "([archived](...))" marker is still sitting in
+// notes right now, grouped by URL (see internal/httpapi's
+// listKarakeepBookmarks for why that is the right source of truth).
+
+let _bookmarksCache = [];
+
+function openBookmarksModal() {
+  if (!slug) { toast("Open a notebook first.", true); return; }
+  const m = $("bookmarks-modal");
+  if (m) m.hidden = false;
+  const s = $("bookmarks-search"); if (s) s.value = "";
+  loadBookmarksManager();
+}
+
+function closeBookmarksModal() {
+  const m = $("bookmarks-modal");
+  if (m) m.hidden = true;
+}
+
+async function loadBookmarksManager() {
+  const grid = $("bookmarks-grid");
+  const sum = $("bookmarks-summary");
+  if (!grid) return;
+  if (!slug) {
+    grid.innerHTML = '<p class="muted small">Open a notebook to see its bookmarks.</p>';
+    if (sum) sum.textContent = "";
+    return;
+  }
+  grid.innerHTML = '<p class="muted small">Loading…</p>';
+  if (sum) sum.textContent = "Loading…";
+  try {
+    const data = await notesApi.listKarakeepBookmarks(slug);
+    const items = data?.bookmarks || [];
+    _bookmarksCache = items;
+    renderBookmarksManager(items);
+  } catch (e) {
+    grid.innerHTML = `<p class="muted small">Error loading bookmarks: ${esc(e.message)}</p>`;
+    if (sum) sum.textContent = "Error";
+  }
+}
+
+function renderBookmarksManager(items) {
+  const grid = $("bookmarks-grid");
+  const sum = $("bookmarks-summary");
+  if (!grid) return;
+  const qv = ($("bookmarks-search")?.value || "").toLowerCase();
+  const filtered = items.filter((b) => {
+    if (!qv) return true;
+    if (b.url.toLowerCase().includes(qv)) return true;
+    if ((b.archiveUrl || "").toLowerCase().includes(qv)) return true;
+    return (b.paths || []).some((p) => p.toLowerCase().includes(qv));
+  });
+  if (sum) sum.textContent = `${filtered.length} of ${items.length} bookmark${items.length === 1 ? "" : "s"}`;
+  if (filtered.length === 0) {
+    grid.innerHTML = '<p class="muted small attachments-empty">No bookmarks match.</p>';
+    return;
+  }
+  grid.replaceChildren();
+  for (const b of filtered) {
+    const paths = b.paths || [];
+    const card = document.createElement("div");
+    card.className = "attach-card";
+    const meta = document.createElement("div");
+    meta.className = "attach-meta";
+    const nm = document.createElement("div");
+    nm.className = "attach-name";
+    nm.title = b.url;
+    nm.textContent = b.url;
+    const sub = document.createElement("div");
+    sub.className = "attach-sub";
+    sub.textContent = `Archived · ${paths.length} note${paths.length === 1 ? "" : "s"}`;
+    meta.append(nm, sub);
+    const acts = document.createElement("div");
+    acts.className = "attach-actions";
+    const openOrig = document.createElement("button");
+    openOrig.className = "btn small ghost";
+    openOrig.textContent = "Open original";
+    openOrig.onclick = () => window.open(b.url, "_blank", "noopener,noreferrer");
+    const openArchive = document.createElement("button");
+    openArchive.className = "btn small ghost";
+    openArchive.textContent = "Open archive";
+    openArchive.onclick = () => window.open(b.archiveUrl, "_blank", "noopener,noreferrer");
+    const copy = document.createElement("button");
+    copy.className = "btn small ghost";
+    copy.textContent = "Copy archive URL";
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(b.archiveUrl); toast("Copied archive URL."); } catch { toast(b.archiveUrl, false); }
+    };
+    acts.append(openOrig, openArchive, copy);
+    const refsBox = document.createElement("div");
+    refsBox.className = "attach-refs";
+    refsBox.append("Used in: ");
+    paths.forEach((p, i) => {
+      if (i > 0) refsBox.append(", ");
+      const a = document.createElement("a");
+      a.href = "#";
+      a.textContent = p;
+      a.onclick = (e) => { e.preventDefault(); closeBookmarksModal(); closeSettingsModal(); openNote(p, null); };
+      refsBox.append(a);
+    });
+    card.append(meta, acts, refsBox);
+    grid.append(card);
+  }
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target && e.target.id === "bookmarks-manage") {
+    e.preventDefault();
+    closeSettingsModal();
+    openBookmarksModal();
+    return;
+  }
+});
+
+function initBookmarksEvents() {
+  $("bookmarks-close")?.addEventListener("click", closeBookmarksModal);
+  $("bookmarks-modal")?.querySelector(".modal-backdrop")?.addEventListener("click", closeBookmarksModal);
+  $("bookmarks-refresh")?.addEventListener("click", loadBookmarksManager);
+  $("bookmarks-search")?.addEventListener("input", () => renderBookmarksManager(_bookmarksCache));
+}
+
+initBookmarksEvents();
+
+// Warm the integration status cache so paste handlers don't add latency.
+fetchIntegrationStatus().catch((e) => console.warn("[integrations] status check failed", e));
+
+// --- PWA service worker registration ---
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("[sw] service worker registration failed; offline support unavailable", e));
+  });
+}
+
+// --- offline / read-only mode (#118) ---
+//
+// navigator.onLine plus its events are the primary signal; see
+// lib/offline.js for the self-correction layered on top of that.
+// Every mutation is also refused at the data layer (notes-api.js),
+// which is the real guarantee — this list is just the small set of
+// "start something new" controls worth disabling proactively so an
+// attempt doesn't have to fail first to tell the user why.
+const OFFLINE_GATED_IDS = ["editbtn", "new-note", "new-more", "todays-note", "split-edit"];
+
+function updateNetStatus() {
+  const el = $("netstatus");
+  if (!el) return;
+  const online = isOnline();
+  el.hidden = online;
+  el.dataset.state = online ? "online" : "offline";
+  el.textContent = online ? "" : "Offline — read-only";
+  el.title = online ? "" : OFFLINE_WRITE_MESSAGE;
+}
+
+// Persistent green/red connectivity dot by the app title (#119),
+// unlike .net-status above which only ever appears while offline.
+// Colour itself comes from CSS (body.offline, toggled below); this
+// just keeps its accessible name in sync.
+function updateOnlineDot() {
+  const el = $("online-dot");
+  if (!el) return;
+  const online = isOnline();
+  el.setAttribute("aria-label", online ? "Online" : "Offline");
+  el.title = online ? "Online" : OFFLINE_WRITE_MESSAGE;
+}
+
+function applyOfflineUI() {
+  const offline = !isOnline();
+  document.body.classList.toggle("offline", offline);
+  for (const id of OFFLINE_GATED_IDS) {
+    const el = $(id);
+    if (el) el.disabled = offline;
+  }
+  updateNetStatus();
+  updateOnlineDot();
+}
+
+window.addEventListener("online", () => setOnline(true));
+window.addEventListener("offline", () => setOnline(false));
+onOfflineChange(applyOfflineUI);
+applyOfflineUI();
+// A periodic heartbeat (#127) catches what the events above can't: the
+// network interface staying up while the server itself is unreachable.
+startHeartbeat();
+
+// Reload: re-fetch the open note over the network (refreshing its
+// offline copy on success) and re-render it — works offline too,
+// where it just re-confirms what's already cached or, for a note that
+// was never opened before, shows the "You're offline" empty state.
+$("notereloadbtn")?.addEventListener("click", async () => {
+  if (!current) return;
+  const btn = $("notereloadbtn");
+  btn.disabled = true;
+  try {
+    await openNote(current, null);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("clear-offline-cache")?.addEventListener("click", async () => {
+  if (!("caches" in window)) {
+    toast("This browser has no offline cache to clear.", true);
+    return;
+  }
+  const had = await caches.delete(OFFLINE_CACHE_NAME);
+  toast(had ? "Offline cache cleared." : "Offline cache was already empty.");
+  noteCacheTimestamps = new Map();
+  drawTree();
+  updateOfflineCacheSize();
+});
 

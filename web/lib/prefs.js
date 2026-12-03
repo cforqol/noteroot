@@ -1,19 +1,22 @@
 /**
  * Per-browser UI preferences (localStorage): theme, tree placement,
- * user-assigned folder icons/colors, collapsed-folder state, the general
- * settings registry, status-bar fields, first-run help and drafts.
+ * collapsed-folder state, the general settings registry, status-bar
+ * fields, first-run help and drafts.
+ *
+ * Per-folder emoji/color lives server-side (lib/notes-api.js
+ * getFolderPrefs/setFolderPref) so it follows the user across
+ * browsers — only the collapsed-folder set stays here.
  *
  * Storage is injectable and every access is guarded: quota errors,
  * privacy mode and corrupt JSON degrade to defaults, never throw.
  */
 
-export const THEMES = ['auto', 'light', 'dark'];
+export const THEMES = ['auto', 'light', 'dark', 'solarized-light', 'solarized-dark'];
 export const PLACEMENTS = ['left', 'right', 'hidden'];
 
 const K_THEME = 'nr.theme';
 const K_PLACE = 'nr.treePlacement';
 const K_LAST = 'nr.treeLast';
-const K_DECO = 'nr.folderDeco';
 const K_COLLAPSED = 'nr.treeCollapsed';
 
 function defaultStorage() {
@@ -49,6 +52,8 @@ function writeJSON(key, value, storage) {
 function readChoice(key, allowed, fallback, storage) {
   try {
     const v = storage?.getItem(key);
+    if (v == null) return fallback;
+    if (allowed.length === 0) return v || fallback; // free-text: accept any stored value
     return allowed.includes(v) ? v : fallback;
   } catch {
     return fallback;
@@ -79,7 +84,7 @@ export function nextTheme(theme) {
  */
 export function applyTheme(theme, doc = document) {
   const root = doc.documentElement;
-  if (theme === 'light' || theme === 'dark') {
+  if (theme !== 'auto' && THEMES.includes(theme)) {
     root.dataset.theme = theme;
   } else {
     delete root.dataset.theme;
@@ -111,35 +116,12 @@ export function applyPlacement(placement, doc = document) {
   doc.body.dataset.tree = PLACEMENTS.includes(placement) ? placement : 'left';
 }
 
-// --- folder decorations ------------------------------------------------
-
-const COLOR = /^#[0-9a-fA-F]{6}$/;
-const MAX_EMOJI = 16;
-
-function cleanDeco({ emoji = '', color = '' } = {}) {
-  return {
-    emoji: String(emoji).trim().slice(0, MAX_EMOJI),
-    color: COLOR.test(color) ? color.toLowerCase() : '',
-  };
-}
-
-/** {folderPath: {emoji, color}} for one notebook. */
-export function getDecorations(slug, storage = defaultStorage()) {
-  const all = readJSON(K_DECO, storage);
-  return all[slug] && typeof all[slug] === 'object' ? all[slug] : {};
-}
-
-/** Set (or, when both parts are empty, clear) a folder's icon and color. */
-export function setDecoration(slug, folder, deco, storage = defaultStorage()) {
-  const all = readJSON(K_DECO, storage);
-  const mine = { ...(all[slug] || {}) };
-  const d = cleanDeco(deco);
-  if (d.emoji || d.color) mine[folder] = d;
-  else delete mine[folder];
-  all[slug] = mine;
-  writeJSON(K_DECO, all, storage);
-  return d;
-}
+// --- folder tree state (local only) -------------------------------------
+//
+// Folder emoji/color decorations themselves are not here: they are
+// server-side state (lib/notes-api.js), so every browser sees the same
+// value. Only the collapsed-folder set — a per-browser view
+// preference — is rekeyed/dropped here on a folder rename or delete.
 
 /** Re-key `map` so entries at or under `from` move under `to`. */
 function rekey(map, from, to) {
@@ -152,19 +134,8 @@ function rekey(map, from, to) {
   return out;
 }
 
-function drop(map, folder) {
-  const out = {};
-  for (const [k, v] of Object.entries(map)) {
-    if (k !== folder && !k.startsWith(`${folder}/`)) out[k] = v;
-  }
-  return out;
-}
-
-/** A folder was renamed or moved: carry its decorations (and children's) along. */
+/** A folder was renamed or moved: carry its collapsed state along. */
 export function moveFolderPrefs(slug, from, to, storage = defaultStorage()) {
-  const deco = readJSON(K_DECO, storage);
-  if (deco[slug]) deco[slug] = rekey(deco[slug], from, to);
-  writeJSON(K_DECO, deco, storage);
   const col = readJSON(K_COLLAPSED, storage);
   if (Array.isArray(col[slug])) {
     col[slug] = Object.keys(rekey(Object.fromEntries(col[slug].map((p) => [p, 1])), from, to));
@@ -172,11 +143,8 @@ export function moveFolderPrefs(slug, from, to, storage = defaultStorage()) {
   writeJSON(K_COLLAPSED, col, storage);
 }
 
-/** A folder was deleted: forget its decorations and collapsed state. */
+/** A folder was deleted: forget its collapsed state. */
 export function removeFolderPrefs(slug, folder, storage = defaultStorage()) {
-  const deco = readJSON(K_DECO, storage);
-  if (deco[slug]) deco[slug] = drop(deco[slug], folder);
-  writeJSON(K_DECO, deco, storage);
   const col = readJSON(K_COLLAPSED, storage);
   if (Array.isArray(col[slug])) {
     col[slug] = col[slug].filter((p) => p !== folder && !p.startsWith(`${folder}/`));
@@ -245,11 +213,15 @@ export function setHomepage(slug, path, storage = defaultStorage()) {
 export const SETTINGS = {
   fontSize: { key: 'nr.fontSize', choices: ['small', 'medium', 'large'], fallback: 'medium' },
   readingWidth: { key: 'nr.readingWidth', choices: ['narrow', 'normal', 'wide'], fallback: 'normal' },
+  headingArrowSize: { key: 'nr.headingArrowSize', choices: ['small', 'medium', 'large'], fallback: 'medium' },
   autosave: { key: 'nr.autosave', choices: ['1000', '2000', '5000', '10000', '0'], fallback: '2000' },
   tabKey: { key: 'nr.tabKey', choices: ['focus', '2', '4', 'tab'], fallback: '4' },
   spellcheck: { key: 'nr.spellcheck', choices: ['on', 'off'], fallback: 'off' },
   wrap: { key: 'nr.wrap', choices: ['on', 'off'], fallback: 'on' },
   treeCounts: { key: 'nr.treeCounts', choices: ['on', 'off'], fallback: 'on' },
+  // On by default: reordering a sidebar section is an explicit opt-in
+  // (#115), not something a stray drag should trigger.
+  sidebarSectionsLocked: { key: 'nr.sidebarSectionsLocked', choices: ['on', 'off'], fallback: 'on' },
   statusBar: { key: 'nr.statusBar', choices: ['on', 'off'], fallback: 'on' },
   readingSpeed: { key: 'nr.readingSpeed', choices: ['150', '200', '250', '300'], fallback: '200' },
   splitEditSide: { key: 'nr.splitEditSide', choices: ['left', 'right'], fallback: 'left' },
@@ -259,6 +231,39 @@ export const SETTINGS = {
   dailyNotesFolder: { key: 'nr.dailyNotesFolder', choices: [], fallback: 'daily' },
   dailyNotesFormat: { key: 'nr.dailyNotesFormat', choices: ['YYYY-MM-DD', 'YYYY/MM/DD', 'DD-MM-YYYY'], fallback: 'YYYY-MM-DD' },
   dailyNotesTemplate: { key: 'nr.dailyNotesTemplate', choices: [], fallback: '' },
+  // Only consulted when the server reports Slink as configured; this
+  // lets a user opt out of routing their own pastes/drops/attachments
+  // through it even though the notebook's admin has it available.
+  useSlinkForImages: { key: 'nr.useSlinkForImages', choices: ['on', 'off'], fallback: 'on' },
+  // Same shape as useSlinkForImages, for Karakeep's paste-to-archive.
+  useKarakeepForUrls: { key: 'nr.useKarakeepForUrls', choices: ['on', 'off'], fallback: 'on' },
+  // Re-align pipe tables (pad cells, normalize the delimiter row) on
+  // every save, same as the frontmatter stamp already does unconditionally.
+  formatTables: { key: 'nr.formatTables', choices: ['on', 'off'], fallback: 'on' },
+  // Off by default: two trailing spaces are a Markdown hard line break,
+  // so trimming them on every save could silently remove one.
+  trimTrailingSpaces: { key: 'nr.trimTrailingSpaces', choices: ['on', 'off'], fallback: 'off' },
+  // Plain-text editor only (a textarea can't style individual characters
+  // in Vim's canvas-rendered buffer). Independent toggles (#100) — each
+  // marker can be shown on its own, rather than one switch for both.
+  markerEol: { key: 'nr.markerEol', choices: ['on', 'off'], fallback: 'off' },
+  markerSpace: { key: 'nr.markerSpace', choices: ['on', 'off'], fallback: 'off' },
+  eolChar: { key: 'nr.eolChar', choices: [], fallback: '°' },
+  eolColor: { key: 'nr.eolColor', choices: [], fallback: '#9ca3af' },
+  spaceChar: { key: 'nr.spaceChar', choices: [], fallback: '·' },
+  spaceColor: { key: 'nr.spaceColor', choices: [], fallback: '#9ca3af' },
+  // Backspace right after a soft-tab indent (tabKey: "2" or "4") removes
+  // the whole indent instead of one space.
+  backspaceDedent: { key: 'nr.backspaceDedent', choices: ['on', 'off'], fallback: 'on' },
+  // '' = server default (reported once at boot via /healthz); any other
+  // value is an IANA zone name the user picked explicitly. Free-text:
+  // the option list comes from Intl.supportedValuesOf at render time,
+  // not a hardcoded choice list here.
+  timezone: { key: 'nr.timezone', choices: [], fallback: '' },
+  // Infrastructure only for now (issue #104): the setting persists and
+  // sets <html lang>, but no UI strings are translated yet — English is
+  // the only real choice until translations exist.
+  language: { key: 'nr.language', choices: ['en'], fallback: 'en' },
 };
 
 /** Current value of a registered setting (its default when unset or invalid). */
@@ -270,7 +275,11 @@ export function getSetting(name, storage = defaultStorage()) {
 /** Persist a registered setting; invalid values store the default. Returns it. */
 export function setSetting(name, value, storage = defaultStorage()) {
   const s = SETTINGS[name];
-  const v = s.choices.includes(String(value)) ? String(value) : s.fallback;
+  const str = String(value);
+  // choices:[] means free-text — accept any non-empty string
+  const v = s.choices.length === 0
+    ? (str.trim() || s.fallback)
+    : (s.choices.includes(str) ? str : s.fallback);
   writeRaw(s.key, v, storage);
   return v;
 }
@@ -278,6 +287,24 @@ export function setSetting(name, value, storage = defaultStorage()) {
 /** {name: value} for every registered setting. */
 export function getSettings(storage = defaultStorage()) {
   return Object.fromEntries(Object.keys(SETTINGS).map((n) => [n, getSetting(n, storage)]));
+}
+
+// --- timezone-aware display formatting ----------------------------------
+//
+// These wrap the plain toLocaleString()/toLocaleTimeString() calls the UI
+// uses to show git history, lock expiry, trash entries and the like;
+// `timezone` is the effective IANA zone (the user's explicit choice, or
+// the server's reported default) — '' means "no override", which keeps
+// today's behavior of the browser's own zone.
+
+/** Full date+time for display, honoring an explicit IANA timezone. */
+export function formatDateTime(date, timezone = '') {
+  return date.toLocaleString(undefined, timezone ? { timeZone: timezone } : undefined);
+}
+
+/** Time-only for display, honoring an explicit IANA timezone. */
+export function formatTime(date, timezone = '') {
+  return date.toLocaleTimeString(undefined, timezone ? { timeZone: timezone } : undefined);
 }
 
 // --- status-bar fields -------------------------------------------------
@@ -387,6 +414,124 @@ export function setTagsCollapsed(collapsed, storage = defaultStorage()) {
   return Boolean(collapsed);
 }
 
+const K_DAILY_COLLAPSED = 'nr.dailyNotesCollapsed';
+
+/** Whether the sidebar Daily Notes section is folded away (open by default). */
+export function getDailyNotesCollapsed(storage = defaultStorage()) {
+  try {
+    return storage?.getItem(K_DAILY_COLLAPSED) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setDailyNotesCollapsed(collapsed, storage = defaultStorage()) {
+  writeRaw(K_DAILY_COLLAPSED, collapsed ? '1' : '0', storage);
+  return Boolean(collapsed);
+}
+
+const K_TRASH_COLLAPSED = 'nr.trashCollapsed';
+
+/** Whether the sidebar Trash section is folded away (open by default). */
+export function getTrashCollapsed(storage = defaultStorage()) {
+  try {
+    return storage?.getItem(K_TRASH_COLLAPSED) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setTrashCollapsed(collapsed, storage = defaultStorage()) {
+  writeRaw(K_TRASH_COLLAPSED, collapsed ? '1' : '0', storage);
+  return Boolean(collapsed);
+}
+
+// --- sidebar section order & last-opened notebook (#115) -----------------
+
+/** The reorderable sidebar sections. Pins and the notebook tree are
+ * fixed above/around these and excluded from reordering entirely. */
+export const SIDEBAR_SECTIONS = ['daily-notes', 'tags', 'trash'];
+
+const K_SIDEBAR_ORDER = 'nr.sidebarSectionOrder';
+
+/**
+ * Order to render the movable sidebar sections in. Unknown or duplicate
+ * entries are dropped and any section missing from a stored value is
+ * appended in its default position, so a corrupted or stale value can
+ * never hide a section.
+ */
+export function getSidebarSectionOrder(storage = defaultStorage()) {
+  let raw = null;
+  try {
+    const v = storage?.getItem(K_SIDEBAR_ORDER);
+    raw = v ? JSON.parse(v) : null;
+  } catch {
+    raw = null;
+  }
+  return sanitizeSidebarOrder(Array.isArray(raw) ? raw : []);
+}
+
+function sanitizeSidebarOrder(list) {
+  const seen = new Set();
+  const order = [];
+  for (const key of list) {
+    if (SIDEBAR_SECTIONS.includes(key) && !seen.has(key)) {
+      order.push(key);
+      seen.add(key);
+    }
+  }
+  for (const key of SIDEBAR_SECTIONS) {
+    if (!seen.has(key)) order.push(key);
+  }
+  return order;
+}
+
+/** Persist a full reordering of the movable sidebar sections. */
+export function setSidebarSectionOrder(order, storage = defaultStorage()) {
+  const clean = sanitizeSidebarOrder(Array.isArray(order) ? order : []);
+  writeJSON(K_SIDEBAR_ORDER, clean, storage);
+  return clean;
+}
+
+const K_LAST_NOTEBOOK = 'nr.lastNotebook';
+
+/** Slug of the last notebook the user had open, or '' before any pick. */
+export function getLastNotebook(storage = defaultStorage()) {
+  try {
+    return storage?.getItem(K_LAST_NOTEBOOK) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Remember the active notebook so the next visit reopens it instead of
+ * always falling back to the first notebook in the list. */
+export function setLastNotebook(slug, storage = defaultStorage()) {
+  writeRaw(K_LAST_NOTEBOOK, String(slug || ''), storage);
+}
+
+const K_TRASH_SORT_BY = 'nr.trashSortBy';
+const K_TRASH_SORT_DIR = 'nr.trashSortDir';
+const TRASH_SORT_FIELDS = ['title', 'expires'];
+const SORT_DIRS = ['asc', 'desc'];
+
+/** How the Trash section orders its notes; defaults to title, ascending. */
+export function getTrashSort(storage = defaultStorage()) {
+  return {
+    by: readChoice(K_TRASH_SORT_BY, TRASH_SORT_FIELDS, 'title', storage),
+    dir: readChoice(K_TRASH_SORT_DIR, SORT_DIRS, 'asc', storage),
+  };
+}
+
+/** Persist a sort choice; unknown values fall back to the default. Returns it. */
+export function setTrashSort(by, dir, storage = defaultStorage()) {
+  const b = TRASH_SORT_FIELDS.includes(by) ? by : 'title';
+  const d = SORT_DIRS.includes(dir) ? dir : 'asc';
+  writeRaw(K_TRASH_SORT_BY, b, storage);
+  writeRaw(K_TRASH_SORT_DIR, d, storage);
+  return { by: b, dir: d };
+}
+
 const K_VIMRC = 'nr.vimrc';
 
 /** The user's vimrc text (plain text, empty = none). */
@@ -422,21 +567,22 @@ const K_KEYBINDINGS = 'nr.keybindings';
  * `null` means the action is unbound by default (can still be bound by user).
  */
 export const DEFAULT_KEYBINDINGS = {
-  'save':          { key: 's', ctrl: true },
-  'search':        { key: '/' },
-  'search-mod':    { key: 'k', ctrl: true },
-  'help':          { key: '?' },
-  'edit':          { key: 'e' },
-  'new-note':      { key: 'n' },
-  'next-note':     { key: 'j' },
-  'prev-note':     { key: 'k' },
-  'close-note':    { key: 'Escape' },
-  'toggle-split':  { key: 'p', ctrl: true },
-  'new-folder':    { key: 'n', ctrl: true, shift: true },
-  'trash':         { key: 't', ctrl: true, shift: true },
-  'settings':      { key: ',', ctrl: true },
-  'focus-sidebar': { key: 'b', ctrl: true },
-  'toggle-sidebar':{ key: '\\' },
+  'save':           { key: 's', ctrl: true },
+  'search':         { key: '/' },
+  'search-mod':     { key: 'k', ctrl: true },
+  'help':           { key: '?' },
+  'edit':           { key: 'e' },
+  'new-note':       { key: 'n' },
+  'next-note':      { key: 'j' },
+  'prev-note':      { key: 'k' },
+  'close-note':     { key: 'Escape' },
+  'refresh-note':   { key: 'r' },
+  'toggle-split':   { key: 'p', ctrl: true },
+  'new-folder':     { key: 'n', ctrl: true, shift: true },
+  'trash':          { key: 't', ctrl: true, shift: true },
+  'settings':       { key: ',', ctrl: true },
+  'focus-sidebar':  { key: 'b', ctrl: true },
+  'toggle-sidebar': { key: '\\' },
 };
 
 /** Human-readable label for every action (shown in the keybindings table). */
@@ -450,9 +596,10 @@ export const KEYBINDING_LABELS = {
   'next-note':      'Next note (reader)',
   'prev-note':      'Previous note (reader)',
   'close-note':     'Close / back',
+  'refresh-note':   'Refresh open note',
   'toggle-split':   'Toggle split pane',
   'new-folder':     'New folder',
-  'trash':          'Open trash',
+  'trash':          'Reveal trash section',
   'settings':       'Open settings',
   'focus-sidebar':  'Focus sidebar',
   'toggle-sidebar': 'Toggle sidebar',
@@ -650,8 +797,8 @@ export function toggleBookmark(slug, path, storage = defaultStorage()) {
  * write these keys.
  */
 const PREF_KEYS = [
-  K_THEME, K_PLACE, K_LAST, K_DECO, K_COLLAPSED, K_HOMEPAGE, K_STATUS, K_HELP,
-  K_KEYBINDINGS, K_TEMPLATES,
+  K_THEME, K_PLACE, K_LAST, K_COLLAPSED, K_HOMEPAGE, K_STATUS, K_HELP,
+  K_KEYBINDINGS, K_TEMPLATES, K_SIDEBAR_ORDER,
   'nr.editorPref', 'nr.vimMode', 'nr.bookmarks', 'nr.vimrc',
   ...Object.values(SETTINGS).map((s) => s.key),
 ];

@@ -3,22 +3,28 @@ package httpapi
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"html"
+	"regexp"
+	"sort"
 	"strings"
 
 	"noteroot/internal/git"
+	rlog "noteroot/internal/log"
 	"noteroot/internal/markdown"
+	"noteroot/internal/notebooks"
 	"noteroot/internal/resources"
 	"noteroot/internal/vault"
 )
@@ -29,7 +35,11 @@ import (
 const (
 	resourceManifestName = "resources.json"
 	resourceDirPrefix    = "resources/"
+	historyBundleName    = "history.bundle"
 )
+
+// shaPattern matches 64-character lowercase hex strings (SHA-256 digests).
+var shaPattern = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
 
 type resourceMeta struct {
 	SHA      string `json:"sha"`
@@ -38,15 +48,12 @@ type resourceMeta struct {
 	Size     int64  `json:"size"`
 }
 
-// exportResources writes the notebook's committed attachments into tw.
+// exportResourcesTo writes the notebook's committed attachments into tw.
 // Trouble here is logged and skipped: the notes already written must
 // still come out as a valid archive.
-func (s *Server) exportResources(r *http.Request, slug string, tw *tar.Writer) {
-	nb, ok := s.reg.Get(slug)
-	if !ok {
-		return
-	}
-	store, journal, cleanup, err := s.openResources(r.Context(), nb)
+func (s *Server) exportResourcesTo(nb *notebooks.Notebook, tw *tar.Writer) {
+	slug := nb.Manifest.Slug
+	store, journal, cleanup, err := s.openResources(context.Background(), nb)
 	if err != nil {
 		s.log.Warn("export: resources unavailable", "notebook", slug, "err", err)
 		return
@@ -85,7 +92,7 @@ func (s *Server) exportResources(r *http.Request, slug string, tw *tar.Writer) {
 		if gerr != nil {
 			// Listed in the manifest but unreadable: stop rather than
 			// write a short entry that would corrupt the stream.
-			s.log.Warn("export: blob unreadable", "sha", m.SHA, "err", gerr)
+			s.log.Error("export: blob unreadable", "sha", m.SHA, "err", gerr)
 			return
 		}
 		herr := tw.WriteHeader(&tar.Header{Name: resourceDirPrefix + m.SHA, Mode: 0o644, Size: m.Size})
@@ -94,10 +101,484 @@ func (s *Server) exportResources(r *http.Request, slug string, tw *tar.Writer) {
 		}
 		_ = rc.Close()
 		if herr != nil {
-			s.log.Warn("export: blob copy failed", "sha", m.SHA, "err", herr)
+			s.log.Error("export: blob copy failed", "sha", m.SHA, "err", herr)
 			return
 		}
 	}
+}
+
+// noteResourceSHAs returns the set of resource SHAs referenced in content
+// that are present as committed blobs in the store. The scan is a simple
+// substring search: any 64-char hex run that is a known blob is included.
+func noteResourceSHAs(content []byte, store resources.Store, journal *resources.Journal) []resourceMeta {
+	matches := shaPattern.FindAll(content, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var shas []string
+	seen := map[string]bool{}
+	for _, m := range matches {
+		s := string(m)
+		if !seen[s] && store.Has(s) {
+			seen[s] = true
+			shas = append(shas, s)
+		}
+	}
+	if len(shas) == 0 {
+		return nil
+	}
+	mimeMap, err := journal.MIMEBySHA(shas...)
+	if err != nil {
+		mimeMap = map[string]string{}
+	}
+	entries, err := journal.List(resources.StateCommitted, 1<<20)
+	if err != nil {
+		entries = nil
+	}
+	// Build filename lookup from journal entries (newest filename wins).
+	type meta struct{ filename, mime string }
+	filenameBySHA := map[string]meta{}
+	for _, e := range entries {
+		if _, ok := seen[e.SHA]; ok {
+			if _, already := filenameBySHA[e.SHA]; !already {
+				filenameBySHA[e.SHA] = meta{filename: e.Filename, mime: e.MIME}
+			}
+		}
+	}
+	var out []resourceMeta
+	for _, sha := range shas {
+		size, serr := store.Size(sha)
+		if serr != nil {
+			continue
+		}
+		m := filenameBySHA[sha]
+		mime := m.mime
+		if mime == "" {
+			mime = mimeMap[sha]
+		}
+		filename := m.filename
+		if filename == "" {
+			filename = sha
+		}
+		out = append(out, resourceMeta{SHA: sha, Filename: filename, MIME: mime, Size: size})
+	}
+	return out
+}
+
+// exportNoteArchive handles GET /n/{slug}/note/export/archive?path=... —
+// streams a .tar.gz containing the note's markdown plus any attachment blobs
+// it references (same layout as the notebook-level export).
+func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return
+	}
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
+		return
+	}
+	if !s.lockGuard(w, r, slug, path) {
+		return
+	}
+
+	v := vault.Open(nb.Layout.Vault())
+	content, err := v.Read(path)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
+
+	baseName := strings.TrimSuffix(filepath.Base(path), ".md")
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+safeFilename(baseName)+`.tar.gz"`)
+	w.WriteHeader(http.StatusOK)
+
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+
+	// Write the note itself.
+	_ = tw.WriteHeader(&tar.Header{Name: path, Mode: 0o644, Size: int64(len(content))})
+	_, _ = tw.Write(content)
+
+	// Write referenced attachments (best-effort: failures are logged and skipped).
+	store, journal, cleanup, resErr := s.openResources(r.Context(), nb)
+	if resErr == nil {
+		defer cleanup()
+		metas := noteResourceSHAs(content, store, journal)
+		if len(metas) > 0 {
+			mf, _ := json.Marshal(metas)
+			if tw.WriteHeader(&tar.Header{Name: resourceManifestName, Mode: 0o644, Size: int64(len(mf))}) == nil {
+				_, _ = tw.Write(mf)
+			}
+			for _, m := range metas {
+				rc, gerr := store.Get(m.SHA)
+				if gerr != nil {
+					s.log.Error("note export: blob unreadable", "sha", m.SHA, "err", gerr)
+					continue
+				}
+				herr := tw.WriteHeader(&tar.Header{Name: resourceDirPrefix + m.SHA, Mode: 0o644, Size: m.Size})
+				if herr == nil {
+					_, herr = io.CopyN(tw, rc, m.Size)
+				}
+				_ = rc.Close()
+				if herr != nil {
+					s.log.Error("note export: blob copy failed", "sha", m.SHA, "err", herr)
+				}
+			}
+		}
+	}
+
+	_ = tw.Close()
+	_ = gz.Close()
+}
+
+// exportSelection handles GET /n/{slug}/export/selection?path=&path=...
+// — a sidebar multi-select download. Each path is either a note (exact
+// match) or a folder (every note under it, recursively); duplicates and
+// overlaps collapse naturally since the result is a vault walk filtered
+// by prefix, not a per-path lookup. Streams a .zip (not .tar.gz, unlike
+// the other archive exports here) because that is what was asked for —
+// double-clickable on every OS without extra tooling. attachments=1
+// adds every referenced resource blob, deduplicated across the whole
+// selection, in the same resources.json + resources/<sha> layout
+// exportNoteArchive already uses.
+func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return
+	}
+	selected := r.URL.Query()["path"]
+	if len(selected) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least one path required"})
+		return
+	}
+	includeAttachments := r.URL.Query().Get("attachments") == "1"
+
+	ls, ok := s.openLockState(r, slug)
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
+		return
+	}
+	defer ls.close()
+
+	matches := func(notePath string) bool {
+		for _, p := range selected {
+			if notePath == p || strings.HasPrefix(notePath, p+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	v := vault.Open(nb.Layout.Vault())
+	vaultRoot := nb.Layout.Vault()
+	var notePaths []string
+	_ = filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() {
+			return werr
+		}
+		rel, relErr := filepath.Rel(vaultRoot, p)
+		if relErr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if vault.Ignored(rel) || !vault.IsNote(rel) || !matches(rel) {
+			return nil
+		}
+		// A lock on the note or any ancestor this session hasn't opened
+		// excludes it silently — a bulk download must not be a way to
+		// read around a lock the tree already hides the note behind.
+		if allowed, aerr := ls.allows(r, rel); aerr != nil || !allowed {
+			return nil
+		}
+		notePaths = append(notePaths, rel)
+		return nil
+	})
+	if len(notePaths) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "nothing to export"})
+		return
+	}
+	sort.Strings(notePaths)
+
+	archiveName := safeFilename(nb.Manifest.Slug)
+	if len(selected) == 1 {
+		archiveName = safeFilename(strings.TrimSuffix(filepath.Base(strings.TrimSuffix(selected[0], "/")), ".md"))
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+archiveName+`.zip"`)
+	w.WriteHeader(http.StatusOK)
+
+	zw := zip.NewWriter(w)
+	defer func() { _ = zw.Close() }()
+
+	for _, rel := range notePaths {
+		content, rerr := v.Read(rel)
+		if rerr != nil {
+			continue
+		}
+		f, cerr := zw.Create(rel)
+		if cerr != nil {
+			continue
+		}
+		_, _ = f.Write(content)
+	}
+
+	if !includeAttachments {
+		return
+	}
+	store, journal, cleanup, rerr := s.openResources(r.Context(), nb)
+	if rerr != nil {
+		s.log.Warn("selection export: resources unavailable", "notebook", slug, "err", rerr)
+		return
+	}
+	defer cleanup()
+
+	seen := map[string]bool{}
+	var metas []resourceMeta
+	for _, rel := range notePaths {
+		content, rerr := v.Read(rel)
+		if rerr != nil {
+			continue
+		}
+		for _, m := range noteResourceSHAs(content, store, journal) {
+			if seen[m.SHA] {
+				continue
+			}
+			seen[m.SHA] = true
+			metas = append(metas, m)
+		}
+	}
+	if len(metas) == 0 {
+		return
+	}
+	if mf, merr := json.Marshal(metas); merr == nil {
+		if f, cerr := zw.Create(resourceManifestName); cerr == nil {
+			_, _ = f.Write(mf)
+		}
+	}
+	for _, m := range metas {
+		rc, gerr := store.Get(m.SHA)
+		if gerr != nil {
+			s.log.Error("selection export: blob unreadable", "sha", m.SHA, "err", gerr)
+			continue
+		}
+		f, cerr := zw.Create(resourceDirPrefix + m.SHA)
+		if cerr == nil {
+			_, _ = io.Copy(f, rc)
+		}
+		_ = rc.Close()
+	}
+}
+
+// importNoteArchive handles POST /n/{slug}/note/import — accepts a .tar.gz
+// produced by exportNoteArchive and writes the note and its attachments.
+// Supports dry_run=true. Returns the same importEntry slice as importNotebook.
+func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
+	nb, ok := s.reg.Get(r.PathValue("slug"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return
+	}
+	dryRun := r.URL.Query().Get("dry_run") == "true"
+
+	var archiveReader io.Reader
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad multipart"})
+			return
+		}
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing file field"})
+			return
+		}
+		defer func() { _ = f.Close() }()
+		archiveReader = f
+	} else {
+		archiveReader = r.Body
+	}
+
+	gz, err := gzip.NewReader(archiveReader)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "not a gzip archive", err)})
+		return
+	}
+	defer func() { _ = gz.Close() }()
+	tr := tar.NewReader(gz)
+
+	const maxEntrySize = 8 << 20
+
+	type staged struct {
+		path    string
+		content []byte
+		sha     string
+	}
+	var validNote *staged
+	var results []importEntry
+
+	var (
+		resStore   resources.Store
+		resJournal *resources.Journal
+		resOpenErr error
+		resCleanup func()
+		manifest   = map[string]resourceMeta{}
+	)
+	defer func() {
+		if resCleanup != nil {
+			resCleanup()
+		}
+	}()
+	openRes := func() bool {
+		if resStore != nil {
+			return true
+		}
+		if resOpenErr != nil {
+			return false
+		}
+		resStore, resJournal, resCleanup, resOpenErr = s.openResources(r.Context(), nb)
+		if resOpenErr != nil {
+			resStore = nil
+			return false
+		}
+		return true
+	}
+
+	for {
+		hdr, nextErr := tr.Next()
+		if errors.Is(nextErr, io.EOF) {
+			break
+		}
+		if nextErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "corrupt archive", nextErr)})
+			return
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != 0 {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Clean(hdr.Name))
+		if rel == resourceManifestName {
+			var metas []resourceMeta
+			if json.NewDecoder(io.LimitReader(tr, 8<<20)).Decode(&metas) == nil {
+				for _, m := range metas {
+					manifest[m.SHA] = m
+				}
+			}
+			_, _ = io.Copy(io.Discard, tr)
+			continue
+		}
+		if strings.HasPrefix(rel, resourceDirPrefix) {
+			results = append(results, s.importResource(r, tr, hdr, rel, dryRun, manifest, openRes, &resStore, &resJournal))
+			continue
+		}
+
+		entry := importEntry{Path: rel, Size: hdr.Size}
+		cleanRel, pathErr := vault.Rel(rel)
+		if pathErr != nil || !vault.IsNote(cleanRel) {
+			if pathErr != nil {
+				entry.Message = fmt.Sprintf("invalid path: %v", pathErr)
+			} else {
+				entry.Message = "not a note (.md) file"
+			}
+			entry.Status = "error"
+			results = append(results, entry)
+			_, _ = io.Copy(io.Discard, tr)
+			continue
+		}
+		if hdr.Size > maxEntrySize {
+			entry.Status = "error"
+			entry.Message = "file too large"
+			results = append(results, entry)
+			_, _ = io.Copy(io.Discard, tr)
+			continue
+		}
+		content, readErr := io.ReadAll(io.LimitReader(tr, maxEntrySize+1))
+		if readErr != nil {
+			entry.Status = "error"
+			entry.Message = s.archiveFault(r, "read failed", readErr)
+			results = append(results, entry)
+			continue
+		}
+		sum := sha256.Sum256(content)
+		entry.SHA = hex.EncodeToString(sum[:])
+		entry.Size = int64(len(content))
+		validNote = &staged{path: cleanRel, content: content, sha: entry.SHA}
+		results = append(results, entry)
+	}
+
+	if validNote == nil {
+		// No note found; errors from resource entries (if any) are reported.
+		if len(results) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no note file in archive"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"dryRun": dryRun, "entries": results})
+		return
+	}
+
+	v := vault.Open(nb.Layout.Vault())
+	noteIdx := -1
+	for i := range results {
+		if results[i].Kind == "" && results[i].SHA == validNote.sha {
+			noteIdx = i
+			break
+		}
+	}
+
+	if dryRun {
+		for i := range results {
+			if results[i].Status != "" {
+				continue
+			}
+			if i == noteIdx {
+				existing, readErr := v.Read(validNote.path)
+				switch {
+				case readErr == nil && sha256Hex(existing) == validNote.sha:
+					results[i].Status = "skipped"
+					results[i].Message = "identical content"
+				case readErr == nil:
+					results[i].Status = "updated"
+				case errors.Is(readErr, vault.ErrNotFound):
+					results[i].Status = "created"
+				default:
+					results[i].Status = "error"
+					results[i].Message = s.importVaultFailure(r, nb.Manifest.Slug, "read", validNote.path, readErr)
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "entries": results})
+		return
+	}
+
+	// Apply the note.
+	if noteIdx >= 0 {
+		existing, readErr := v.Read(validNote.path)
+		if readErr == nil && sha256Hex(existing) == validNote.sha {
+			results[noteIdx].Status = "skipped"
+			results[noteIdx].Message = "identical content"
+		} else {
+			_, writeErr := v.Write(validNote.path, validNote.content, vault.WriteOpts{})
+			switch {
+			case writeErr != nil:
+				results[noteIdx].Status = "error"
+				results[noteIdx].Message = s.importVaultFailure(r, nb.Manifest.Slug, "write", validNote.path, writeErr)
+			case errors.Is(readErr, vault.ErrNotFound):
+				results[noteIdx].Status = "created"
+			default:
+				results[noteIdx].Status = "updated"
+			}
+		}
+	}
+
+	s.reindex(r.Context(), nb, v)
+	s.markGitDirty(nb, git.Op{Action: "import", Actor: actorFrom(r)})
+	s.emit(r, nb, "notebook.import", validNote.path, map[string]any{"entries": len(results)})
+
+	writeJSON(w, http.StatusOK, map[string]any{"dryRun": false, "entries": results})
 }
 
 // exportNotebook handles GET /n/{slug}/export — streams a .tar.gz of all
@@ -116,14 +597,35 @@ func (s *Server) exportNotebook(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition",
-		`attachment; filename="`+nb.Manifest.Slug+`.tar.gz"`)
+		`attachment; filename="`+safeFilename(nb.Manifest.Slug)+`.tar.gz"`)
 	w.WriteHeader(http.StatusOK)
 
-	gz := gzip.NewWriter(w)
+	includeHistory := r.URL.Query().Get("include_history") != "false"
+	// Headers are already sent, so the client just sees a truncated
+	// archive; the log is the only place the failure surfaces.
+	s.logExportResult(nb.Manifest.Slug, s.buildExportArchive(r.Context(), nb, w, includeHistory))
+}
+
+func (s *Server) logExportResult(slug string, err error) {
+	if err != nil {
+		s.log.Error("streamed export failed (archive truncated)", "notebook", slug, "err", err)
+	}
+}
+
+// buildExportArchive writes the notebook's export .tar.gz (notes,
+// attachments, notebook.toml and, unless suppressed, git history) to out.
+// Shared by the synchronous exportNotebook handler, which streams
+// straight to the response and discards this error (nothing useful to do
+// once bytes are already on the wire), and the export job builder
+// (transfer.go), which streams to a file on disk and reports a write
+// failure — e.g. disk full — as the job's error state instead of
+// silently producing a truncated archive.
+func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook, out io.Writer, includeHistory bool) error {
+	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 
 	vaultRoot := nb.Layout.Vault()
-	_ = filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -146,8 +648,11 @@ func (s *Server) exportNotebook(w http.ResponseWriter, r *http.Request) {
 		_, writeErr := tw.Write(content)
 		return writeErr
 	})
+	if walkErr != nil {
+		return walkErr
+	}
 
-	s.exportResources(r, nb.Manifest.Slug, tw)
+	s.exportResourcesTo(nb, tw)
 
 	// Include notebook.toml.
 	if mf, readErr := os.ReadFile(nb.Layout.Manifest()); readErr == nil {
@@ -157,8 +662,31 @@ func (s *Server) exportNotebook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_ = tw.Close()
-	_ = gz.Close()
+	if includeHistory {
+		s.exportHistoryBundle(ctx, nb.Layout.Vault(), tw)
+	}
+
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
+}
+
+// exportHistoryBundle writes the git history as a bundle entry into tw.
+// Errors are logged and skipped so a missing/empty history never aborts export.
+func (s *Server) exportHistoryBundle(ctx context.Context, vaultDir string, tw *tar.Writer) {
+	var buf bytes.Buffer
+	if err := git.Bundle(ctx, vaultDir, &buf); err != nil {
+		if err != git.ErrNoHistory {
+			s.log.Warn("export: git bundle failed", "err", err)
+		}
+		return
+	}
+	data := buf.Bytes()
+	hdr := &tar.Header{Name: historyBundleName, Mode: 0o644, Size: int64(len(data))}
+	if tw.WriteHeader(hdr) == nil {
+		_, _ = tw.Write(data)
+	}
 }
 
 // importEntry describes the result of processing one archive member.
@@ -202,10 +730,20 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 		archiveReader = r.Body
 	}
 
+	s.importArchiveStream(w, r, nb, archiveReader, dryRun)
+}
+
+// importArchiveStream parses archiveReader as a notebook import .tar.gz and
+// writes the JSON response, applying the same validate-all → (dry run) plan
+// → apply flow as importNotebook's doc comment describes. It reports ok=true
+// when it wrote a 200 (vs an error status), so a caller holding archiveReader
+// open against other state — the import job's staged upload file, in
+// transfer.go — knows whether the archive was actually consumed.
+func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb *notebooks.Notebook, archiveReader io.Reader, dryRun bool) (ok bool) {
 	gz, err := gzip.NewReader(archiveReader)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a gzip archive: " + err.Error()})
-		return
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "not a gzip archive", err)})
+		return false
 	}
 	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
@@ -224,6 +762,8 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 	var validEntries []staged
 	var results []importEntry
 	var totalSize int64
+	var historyBundle []byte
+	const maxHistoryBundleSize = 128 << 20
 
 	// Attachments are streamed straight into the store (never held in
 	// RAM); the store is opened on the first one.
@@ -260,8 +800,8 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if nextErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "corrupt archive: " + nextErr.Error()})
-			return
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "corrupt archive", nextErr)})
+			return false
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != 0 {
 			continue
@@ -269,6 +809,17 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 		rel := filepath.ToSlash(filepath.Clean(hdr.Name))
 		if rel == "notebook.toml" {
 			_, _ = io.Copy(io.Discard, tr)
+			continue
+		}
+		if rel == historyBundleName {
+			if hdr.Size > maxHistoryBundleSize {
+				_, _ = io.Copy(io.Discard, tr)
+				s.log.Warn("import: history bundle too large", "size", hdr.Size)
+				continue
+			}
+			if b, err := io.ReadAll(io.LimitReader(tr, maxHistoryBundleSize)); err == nil {
+				historyBundle = b
+			}
 			continue
 		}
 
@@ -318,7 +869,7 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 		content, readErr := io.ReadAll(io.LimitReader(tr, maxEntrySize+1))
 		if readErr != nil {
 			entry.Status = "error"
-			entry.Message = "read error: " + readErr.Error()
+			entry.Message = s.archiveFault(r, "read failed", readErr)
 			results = append(results, entry)
 			continue
 		}
@@ -354,11 +905,11 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 				results[i].Status = "created"
 			default:
 				results[i].Status = "error"
-				results[i].Message = readErr.Error()
+				results[i].Message = s.importVaultFailure(r, nb.Manifest.Slug, "read", results[i].Path, readErr)
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "entries": results})
-		return
+		return true
 	}
 
 	// Apply.
@@ -380,11 +931,20 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case writeErr != nil:
 			results[i].Status = "error"
-			results[i].Message = "write failed: " + writeErr.Error()
+			results[i].Message = s.importVaultFailure(r, nb.Manifest.Slug, "write", e.path, writeErr)
 		case errors.Is(readErr, vault.ErrNotFound):
 			results[i].Status = "created"
 		default:
 			results[i].Status = "updated"
+		}
+	}
+
+	// Apply the bundled git history after the notes are written so the
+	// working tree matches what the bundle's commits expect. A failure here
+	// is non-fatal: the note writes are truth, history is recovery.
+	if len(historyBundle) > 0 {
+		if err := s.applyHistoryBundle(r.Context(), nb, historyBundle); err != nil {
+			s.log.Warn("import: history bundle apply failed", "notebook", nb.Manifest.Slug, "err", err)
 		}
 	}
 
@@ -393,6 +953,32 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 	s.emit(r, nb, "notebook.import", "", map[string]any{"entries": len(results)})
 
 	writeJSON(w, http.StatusOK, map[string]any{"dryRun": false, "entries": results})
+	return true
+}
+
+// applyHistoryBundle writes a git bundle to a temp file and unbundles it
+// into the notebook's vault git repo, grafting the imported history onto it.
+// The repo is (re)initialised first so unbundle works on a notebook whose
+// git repo was never created.
+func (s *Server) applyHistoryBundle(ctx context.Context, nb *notebooks.Notebook, bundle []byte) error {
+	vaultDir := nb.Layout.Vault()
+	if err := git.Init(ctx, vaultDir); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp("", "noteroot-history-*.bundle")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if _, err := tmp.Write(bundle); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return git.Unbundle(ctx, vaultDir, tmpPath)
 }
 
 func sha256Hex(b []byte) string {
@@ -458,7 +1044,7 @@ func (s *Server) importResource(
 		// been read yet. A dry run must not write to the store.
 		h := sha256.New()
 		if _, err := io.Copy(h, io.LimitReader(tr, maxSize+1)); err != nil {
-			return fail("read failed: " + err.Error())
+			return fail(s.archiveFault(r, "read failed", err))
 		}
 		if hex.EncodeToString(h.Sum(nil)) != sha {
 			return fail("content does not match its name")
@@ -473,25 +1059,27 @@ func (s *Server) importResource(
 	// hashes to its declared name before deciding anything else.
 	got, _, created, err := (*store).Put(io.LimitReader(tr, maxSize+1))
 	if err != nil {
-		return fail("store failed: " + err.Error())
+		s.log.Error("import: store failed", "notebook", r.PathValue("slug"), "sha", sha,
+			"err", rlog.RedactURLs(err), "request_id", requestIDFrom(r.Context()))
+		return fail(withCause("store failed", err))
 	}
 	if got != sha {
 		if created {
-			_ = (*store).Delete(got)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", (*store).Delete(got), "sha", got)
 		}
 		return fail("content does not match its name")
 	}
 	name, err := policy.Validate(filename, hdr.Size, mime)
 	if err != nil {
 		if created {
-			_ = (*store).Delete(got)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", (*store).Delete(got), "sha", got)
 		}
 		return fail(err.Error())
 	}
 	id, err := s.reserveQuota(r.Context(), *journal, name, mime, hdr.Size)
 	if err != nil {
 		if created {
-			_ = (*store).Delete(got)
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", (*store).Delete(got), "sha", got)
 		}
 		if errors.Is(err, ErrQuotaExceeded) {
 			return fail("quota exceeded")
@@ -499,7 +1087,7 @@ func (s *Server) importResource(
 		return fail("journal begin failed")
 	}
 	if err := (*journal).Commit(id, sha); err != nil {
-		s.log.Warn("import: journal commit failed", "sha", sha, "err", err)
+		s.log.Error("import: journal commit failed", "sha", sha, "err", err)
 	}
 	entry.Status = "created"
 	return entry
@@ -527,7 +1115,7 @@ func (s *Server) exportNoteHTML(w http.ResponseWriter, r *http.Request) {
 	v := vault.Open(nb.Layout.Vault())
 	content, err := v.Read(path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -579,7 +1167,7 @@ hr { border: 0; border-top: 1px solid #ddd; margin: 2rem 0; }
 </html>`, html.EscapeString(title), renderedHTML)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.html"`, strings.TrimSuffix(filepath.Base(path), ".md")))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.html"`, safeFilename(strings.TrimSuffix(filepath.Base(path), ".md"))))
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(page))
 }
@@ -597,7 +1185,7 @@ func (s *Server) exportNotebookHTML(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-html.zip"`, nb.Manifest.Slug))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-html.zip"`, safeFilename(nb.Manifest.Slug)))
 	w.WriteHeader(http.StatusOK)
 
 	zw := zip.NewWriter(w)
@@ -674,4 +1262,13 @@ hr { border: 0; border-top: 1px solid #ddd; margin: 2rem 0; }
 	if err != nil {
 		s.log.Warn("export HTML zip failed", "notebook", slug, "err", err)
 	}
+}
+
+// safeFilename removes characters that are invalid in a quoted
+// Content-Disposition filename parameter. A double-quote inside
+// filename="…" terminates the value prematurely; stripping them
+// prevents header corruption without changing anything meaningful
+// because " is not a valid POSIX filename character anyway.
+func safeFilename(name string) string {
+	return strings.ReplaceAll(name, `"`, "")
 }

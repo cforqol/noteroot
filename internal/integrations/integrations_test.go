@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -357,5 +358,49 @@ func TestManager_inboundEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(got, "push received") {
 		t.Errorf("content = %q", got)
+	}
+}
+
+// A webhook URL is a credential (Slack-style hooks carry their token in
+// the path): a failed delivery logs the origin it could not reach, and
+// nothing else of the URL.
+func TestIntegration_deliveryFailureRedactsURL(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	origin := dead.URL
+	dead.Close()
+
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	ev := platform.Event{Type: "note.write", Slug: "work", Count: 1}
+
+	ig := newIntegration(OutboundConfig{
+		Name: "chat", URL: origin + "/services/T0/B0/HOOKSECRET?token=QUERYSECRET", Events: []string{"*"},
+	}, log)
+	ig.setSecret("s")
+	ig.sendTimeout = 2 * time.Second
+	ig.deliver(ev)
+
+	out := buf.String()
+	for _, want := range []string{`"level":"WARN"`, "integration delivery failed", `"integration":"chat"`, origin} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log missing %q: %s", want, out)
+		}
+	}
+
+	// A URL that cannot even be parsed fails while the request is built.
+	bad := newIntegration(OutboundConfig{
+		Name: "typo", URL: "http://host.example/%zz/HOOKSECRET?token=QUERYSECRET", Events: []string{"*"},
+	}, log)
+	bad.setSecret("s")
+	bad.deliver(ev)
+
+	out = buf.String()
+	if !strings.Contains(out, "integration request build failed") || !strings.Contains(out, `"integration":"typo"`) {
+		t.Errorf("log missing the build failure: %s", out)
+	}
+	for _, leak := range []string{"HOOKSECRET", "QUERYSECRET", "/services"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("log leaks %q: %s", leak, out)
+		}
 	}
 }

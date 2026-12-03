@@ -21,12 +21,21 @@ service, `127.0.0.1:8080`, `data/` → `/data`). `git` ships in the image
 because vault autocommit and backup bundles shell out to it — that is why
 the image is Alpine rather than distroless. The compose file publishes
 localhost only and bundles no reverse proxy; a proxy terminates TLS and
-sets `X-Auth-User` outside it (or attach to the compose network).
+sets `X-Auth-User` outside it (or attach to the compose network);
+`NOTEROOT_TRUSTED_PROXIES` should name it (see §2).
 
 ## 2. Auth
 
 Forward-auth sets `X-Auth-User`; Traefik strips client-supplied values.
-`/healthz` and `/readyz` are unauthenticated. CSRF is enforced on mutating
+`NOTEROOT_TRUSTED_PROXIES` (`config.ProxyTrust`, `internal/config/proxytrust.go`;
+comma list of IPs/CIDRs or `none`; unset trusts every peer, the legacy
+behaviour) makes the `TrustProxies` middleware (`internal/httpapi/middleware.go`)
+honour `X-Forwarded-For`/`X-Real-IP`/`X-Auth-User` only from a listed peer; an
+unlisted peer's `X-Auth-User` is not accepted (401). Only `/healthz`,
+`/readyz` and the static shell are unauthenticated; `POST /hooks/{slug}/{name}`
+is open but HMAC-signed; `/api/v1/n/{slug}/...` is bearer-only; everything
+else, `GET /api/v1/notebooks` included (#134), is forward-auth. The split is
+enforced by `route_audit_test.go`, which parses `server.go`. CSRF is enforced on mutating
 routes: form content types rejected, Origin/Referer allowlist checked, no
 CORS granted, no application session cookie. Scoped API tokens on
 `/api/v1`: SHA-256-hashed at rest, plaintext shown once, `resource:action
@@ -98,6 +107,29 @@ hint is planned). One scanner feeds FTS, refs, and identity. Caches:
 per-notebook disk with content-hash keys (transform outputs), ETags on note
 reads; in-process LRU and singleflight are planned.
 
+**Static assets and compression** (#26) — `StaticHandler`
+(`internal/httpapi/static.go`, mounted on `/` in `server.go`) serves the
+embedded web UI. `embed.FS` has a zero modtime, so the stock file server never
+emitted `Last-Modified`/`ETag` and every revalidation was a full download.
+`StaticHandler` instead computes a content-hash ETag per file (SHA-256,
+first 32 hex chars, computed once and memoised — the embedded content is
+immutable for the life of the process) and sends `Cache-Control: no-cache`:
+browsers always revalidate, so a new deploy is picked up at once, while an
+unchanged file costs a `304`. That is what makes the service worker's
+per-load refresh of cached assets (`app.js`, the ~881 KB `vim.wasm`) cheap.
+`If-None-Match` uses weak comparison. `/index.html` (which the file server
+redirects) and directory paths are passed through untagged.
+
+The `Gzip` middleware (same file; innermost wrapper in the chain built in `server.go`, so the
+request-ID, logging and security-header layers see the response around it) compresses
+text types, `+json`/`+xml`, JSON, JavaScript, `application/wasm` and
+`image/svg+xml` for clients sending `Accept-Encoding: gzip`, and always adds
+`Vary: Accept-Encoding`. It leaves alone `HEAD` and `Range` requests, SSE
+(`text/event-stream`), `204`/`304`/`206` and `1xx` statuses, responses that
+already carry a `Content-Encoding`, and binary/already-compressed types. A
+strong ETag on a compressed response is sent as weak (`W/"…"`), since the
+bytes differ from the stored representation.
+
 ## 6. Resources
 
 Pure `Policy` → `Pipeline` → `ResourceStore` / `Transformer`. `LocalStore` in
@@ -106,13 +138,101 @@ v1. Upload journal with resume, verification, dedup, GC with grace.
 interface allows a vips-backed swap later.
 
 **Quota** — `NOTEROOT_QUOTA_BYTES` per notebook (0 = unlimited), enforced at
-every upload entry point (direct and presign) with HTTP 507. Stats expose
-`usedBytes`/`quotaBytes`; usage is dedup-aware (content-addressed bytes
-counted once).
+every upload entry point (direct, chunked, presign, and server-side URL
+fetch) with HTTP 507. Stats expose `usedBytes`/`quotaBytes`; usage is
+dedup-aware (content-addressed bytes counted once).
+
+**Import attachment fetch** — `POST /n/{slug}/resources/fetch` (#107) lets
+plain-markdown note import resolve an attachment that is only an external
+URL in the source, not a bundled file: the server fetches it and runs it
+through the same `Policy.Validate` → quota reserve → `store.Put` → journal
+commit pipeline as a direct upload, rejecting the result on a short read
+or a declared/actual size mismatch rather than storing a truncated blob.
+This is the only outbound request in the codebase whose target comes from
+note content rather than admin config (Karakeep/Slink/S3/webhooks all dial
+addresses an operator typed into config), so it runs through a dedicated
+SSRF guard (`guardedFetchClient`) instead of the shared `transport`: a
+`net.Dialer.Control` hook checks the DNS-resolved IP — not the hostname —
+immediately before `connect(2)`, rejecting loopback/private/link-local
+(including the `169.254.169.254` cloud metadata address)/unspecified/
+multicast ranges, and redirects are never followed. See
+[threat-model.md](threat-model.md).
+
+**Resumable upload** — `/n/{slug}/uploads` (#117) takes one attachment in
+pieces, with the same offset-fenced chunk protocol as the notebook import
+jobs (`/n/{slug}/import/jobs`), so a dropped connection costs a chunk
+rather than the whole file. `POST /n/{slug}/uploads` (`{filename,size,mime}`,
+size required) runs `Policy.Validate` and reserves quota before any byte is
+sent — 413/415/507 up front — and returns the upload id, which is the
+pending upload-journal entry's id. `PATCH .../{id}` appends one chunk (at
+most 16 MiB) at the offset named in `X-Noteroot-Offset`; a stale offset is
+answered 409 with the true one, and `GET .../{id}` reports it. The staged
+bytes live in `.notebook/transfers/upload/{id}/upload.part` and the offset
+is that file's size, never a separate counter; offset check and append run
+under a per-upload lock, so two racing chunks cannot both land.
+`POST .../{id}/complete` hashes the staged bytes, compares them with the
+optional `X-Content-SHA256` (422 on a mismatch — nothing stored, the upload
+discarded), then goes through the same `store.Put` → journal commit as a
+direct upload and answers with the same body; it is retry-safe (a repeat
+after a lost reply returns 200 with `created: false`), and a store failure
+leaves the upload intact to complete again. `DELETE .../{id}` cancels and
+releases the reservation. Each chunk refreshes the journal entry
+(`Journal.Touch`) so the reservation lasts as long as the upload makes
+progress; one that sat idle past the reservation window is re-checked
+against both quotas on the next chunk or complete, 507 if the space has
+gone. Chunk and complete requests get `NOTEROOT_UPLOAD_TIMEOUT`, like the
+single-request upload. The routes work with either store — with S3 the
+server assembles locally and puts the blob in the bucket at complete — but
+the web client only takes them for files over 4 MiB (`UPLOAD_CHUNK_SIZE`)
+that are not going straight to S3 by presigned URL; the single-request
+`POST /n/{slug}/resources`, the 50 MiB size limit and S3 presigned uploads
+are unchanged. Not under `/n/{slug}/resources/`: that would collide with
+the `/n/{slug}/resources/{sha}/...` patterns in `ServeMux`.
+
+**Global quota** — `NOTEROOT_GLOBAL_QUOTA_BYTES` (0 = unlimited) is a
+second ceiling on top of (not instead of) each notebook's own quota: the
+same committed + in-flight-reservation bytes `NOTEROOT_QUOTA_BYTES` tracks
+per notebook, summed across every notebook's own upload journal. Enforced
+at the same two entry points — the atomic reserve-then-begin check (now
+serialized across all notebooks via the shared `uploadMu`, since two
+different notebooks can race against one global ceiling) and the advisory
+presign check — returning the same `ErrQuotaExceeded`/507. A notebook
+whose state DB can't be opened when summing is skipped and logged rather
+than failing the request, same best-effort posture as the per-notebook
+check. Stats expose `globalUsedBytes`/`globalReservedBytes`/
+`globalQuotaBytes` when the global quota is enabled. Scope: this is a
+resource/blob storage budget, not a filesystem total — it does not count
+vault markdown, git history, state/index/platform DB files, or backups.
 
 **GC** — background sweep every `NOTEROOT_GC_INTERVAL` (default 24h) plus a
 manual trigger `POST /n/{slug}/resources/gc`; deletes unreferenced blobs
-past their grace period and returns removal counts.
+past their grace period and returns removal counts. The background sweep
+also removes resumable uploads nobody has sent a chunk to for 48 h (the
+same `transferTTL` as import/export jobs) and aborts their journal entries.
+
+**Verify** — `GET /n/{slug}/resources/{sha}/verify` streams the stored blob
+through SHA-256 and compares the result to `sha` (the content-addressed
+store key), returning `{sha,status,size}` with `status` one of
+`ok`/`missing`/`corrupted`. Catches truncation and bit-rot that a bare
+existence check (the journal, or a 404 on `GET .../{sha}`) would miss. The
+attachment manager calls this once per committed attachment, sequentially,
+rather than trusting the journal alone; it does not run automatically.
+
+**Rebuild reconciliation (S3)** — `state.Open`'s rebuild of a corrupted
+`state.db` (ADR 0002) wipes the upload journal, the only local record of
+which blobs a notebook owns. When the resource store is S3-backed,
+`openResources` detects a rebuild just happened and runs
+`reconcileAfterRebuild`: scan the notebook's own vault markdown for
+`/n/{slug}/resources/{sha}` links (`referencedSHAs`), and for each
+referenced sha not already live in the journal, `HEAD` it against the
+bucket (`S3Store.Size`) and re-adopt it as a committed `upload_journal` row
+(`Journal.AdoptRecovered`) if the bucket still has it — otherwise a blob
+confirmed via presigned upload before the rebuild would look orphaned and
+be swept by the next GC pass despite still being linked from a note.
+Deliberately not a bucket-wide listing: every notebook shares one S3
+bucket via server-wide config, so a listing can't attribute an object to
+one notebook — the vault's own note links are the ownership signal
+instead. Runs at most meaningfully once per `state.db` rebuild.
 
 ## 7. Dedup
 
@@ -137,21 +257,129 @@ is held to 100 % Jest coverage:
 |---|---|
 | `lib/stats.js` | word/char/paragraph/reading-time counts, row:col, human sizes, `describeStatus` |
 | `lib/tree.js` | counts per folder, tree status text, path validation (`cleanRelPath`, `resolveChild`) |
-| `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder |
-| `lib/prefs.js` | browser-local theme, tree placement, folder icon/color, collapsed state |
-| `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types) |
+| `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder; `renderTree` takes an opt-in `ctx.cacheTimestamps` map (#119) that, when given, adds a fresh/stale/uncached offline-cache dot to each note row — omitted entirely otherwise, so existing callers are unaffected |
+| `lib/prefs.js` | browser-local theme, tree placement, collapsed state |
+| `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118); the shared `request()` helper takes an opt-in `offlineCache: true` that mirrors a successful GET into the offline cache itself via `cacheIfUncontrolled` (#125 reopened) — set on `getNote`, `getSource`/`getRaw`, `listTags` and `getFolderPrefs`, deliberately not `getTree` (see the comment on it there) |
+| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure; also (#127) `pingServer` (one `GET /healthz` liveness check, updating `isOnline()` either way and never throwing) and `startHeartbeat`/`stopHeartbeat` (a `setInterval` wrapper around it, `HEARTBEAT_INTERVAL_MS` = 30 s, idempotent — restarting replaces rather than stacks a timer; per #26 ticks are skipped while `document.hidden`, and a `visibilitychange` listener pings once when the tab becomes visible again, so a background tab makes no periodic requests yet the status is current on return — `stopHeartbeat` removes the listener); also (#125 reopened) `cacheIfUncontrolled` (writes a response straight into `noteroot-offline-v1` from the page itself, for the window before the service worker has claimed control of it — a no-op once it has, since the worker's own interception already covers it then) |
+| `lib/frame.js` | `coalesceFrame(fn[, schedule, cancel])` (#26): collapses a burst of calls (one per keystroke) into a single run per animation frame (`requestAnimationFrame`, falling back to a 16 ms timeout), run with the latest call's arguments; the returned function has `flush()` to run a pending call immediately. The plain-text editor uses it so the gutter layout and whitespace-overlay rebuild happen once per frame rather than per input event — the line count itself stays synchronous. Listed in `sw.js` `STATIC_ASSETS` |
+| `lib/error-log.js` | `installGlobalErrorLogging` (#132): logs uncaught errors and unhandled promise rejections to `console.error` tagged `[global]`, rate-limited, and hands each one it prints to an optional `send` callback; `serverReporter` is the callback `app.js` passes — it posts the report to `POST /api/v1/client-errors` (text cut to 2000 characters, at most 20 reports per page load, delivery failures dropped silently; see "Logging", §13–15). Listed in `sw.js` `STATIC_ASSETS` |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
 | `lib/plugins/calendar.js` | Calendar widget plugin: floating draggable monthly calendar toggled from the top bar |
 | `lib/plugins/pomodoro.js` | Pomodoro timer plugin: floating three-row timer (phase buttons / SVG ring countdown / Start-Reset), configurable sound + widget-flash notifications, background running indicator on the top-bar button; lengths and notification flags read from / written to the plugin preference store |
+| `lib/upload.js` | Upload helpers: presigned direct-to-S3 request/confirm flow, the resumable chunked upload for files over `UPLOAD_CHUNK_SIZE` (4 MiB) (#117: `uploadChunked` — sequential offset-fenced chunks, up to 5 retries in a row with backoff that ask the server for its offset before resending, the upload id remembered in `localStorage` under `noteroot_upload_{slug}_{sha}` so re-picking the file resumes — plus `uploadsURL`/`uploadJobURL`/`uploadProgressText`), video-resource extraction from rendered HTML, and recovery of the real filename for images pasted/dragged from a web page (`resolveAttachmentFilename`, from the paste/drop HTML's `<img src>`) when the browser only hands over a generic placeholder name |
+| `lib/import-attachments.js` | Plain-markdown import attachment resolution (#107): finds markdown/`<img>` references in imported note text, classifies each as an already-resolved resource link, an external URL, a local companion-file path, or unresolvable, and rewrites a resolved reference to the new `/n/{slug}/resources/{sha}` link |
 
-Preferences are per browser (`localStorage`), never server state. Layout is
+Most preferences are per browser (`localStorage`), never server state — the
+exception is per-folder emoji/color, which lives in `.notebook/folder-prefs.json`
+(notebook-scoped, not `state.db` — see ADR 0002), so it's consistent across
+browsers. Layout is
 CSS-only: `body[data-tree=left|right|hidden]` selects the grid, and below
 720 px the tree becomes an off-canvas drawer (`body.tree-open`). The status
 bar reads the textarea live; vim.wasm exposes no buffer, cursor or selection
 API, so Vim mode shows the last synced buffer (open and each save) and no
 row:col. See [ui-guide.md](ui-guide.md).
+
+**Service worker and offline mode** — `web/sw.js` (#118) handles same-origin
+GETs only and keeps two Cache Storage buckets. `noteroot-static-v1` is the
+app shell, cache-first: `index.html`, `style.css` and the whole static
+`import` graph of `app.js` are precached at install (`cache.addAll` is
+all-or-nothing, so the list must name every statically imported module).
+`noteroot-offline-v1` is the read-only note cache, network-first: a
+successful `GET` of `/n/{slug}/{note,raw,tree,tags,folder-prefs}`,
+`/n/{slug}/resources/{sha}/{thumb,poster}` or `/api/v1/notebooks` is stored
+(query string included in the key) and served back only when the network
+fails, tagged `X-Noteroot-Served-From: offline-cache`. Every other `/n/` or
+`/api/` GET — originals, exports, backups, search — is network-only, and
+mutations are never intercepted. `/healthz` is also explicitly left
+uncontrolled (no `event.respondWith`) rather than falling into the
+static-shell branch below — it has nothing to do with the app shell, and
+the heartbeat below needs every ping to be a genuine round trip, not the
+first one cached and replayed forever after (#127). The cache write
+(`cache.put`) is `await`ed before `networkFirstOffline` returns the response (#125; previously
+fire-and-forget), so the write has deterministically already landed by the
+time the page's own `fetch()` resolves — the page never has to race the
+worker to read back what it just caused to be cached, which is what lets
+the #119 per-note cache-status dot and the #126 cached-size readout trust a
+read right after a note opens or reloads.
+
+That fix still leaves a gap the service worker alone can never close: a
+page's very first-ever load is never controlled by the worker it registers
+during that same load — the browser only hands control to a worker starting
+with the *next* navigation — so `networkFirstOffline` never runs at all for
+anything fetched before then, regardless of the `await` above. #125,
+reopened, closes that gap from the page's side instead: `lib/notes-api.js`'s
+shared `request()` helper takes an opt-in `offlineCache: true` that, after a
+successful GET, calls `lib/offline.js`'s `cacheIfUncontrolled(url, response)`
+to write the response into `noteroot-offline-v1` directly, bypassing the
+worker. It checks `navigator.serviceWorker.controller` and does nothing once
+a worker is controlling the page, so there's no double-caching once
+`networkFirstOffline` takes over — in practice that's almost always well
+before a human's first click. It's set on `getNote`, `getSource`/`getRaw`,
+`listTags` and `getFolderPrefs`; deliberately not on `getTree`, the hottest,
+most frequently re-fetched endpoint, where mirroring from the page wasn't
+worth the overhead given the worker catches up on its own.
+
+Connectivity lives in `lib/offline.js`. The signal is `navigator.onLine`
+plus the window `online`/`offline` events (wired in `app.js`). It
+self-corrects on reads: `notes-api.js` passes each response to
+`syncOnlineFromResponse`, so a cache-tagged response flips the app offline
+and an untagged one flips it back online. A failed request never flips the
+state by itself. On top of those event-driven heuristics, `app.js` also
+calls `startHeartbeat()` once at boot (#127): `pingServer` does one `GET
+/healthz` — unauthenticated, trivial, and never served from the service
+worker's cache (see above) — every `HEARTBEAT_INTERVAL_MS` (30 s,
+deliberately conservative to avoid meaningful request volume or
+battery/radio impact; paused while the tab is hidden, with one ping on
+return), and calls the same `setOnline` either way. This is
+what catches the case the events and read self-correction can't: the
+network interface staying up while the server itself is unreachable (a
+captive portal, a dead upstream, the server down), with nothing else to
+read until the next request happens to be made.
+
+While offline, `notes-api.js` throws
+`OfflineError` for any non-GET before it reaches the network (resumable
+import chunks, which bypass `request()`, carry the same check), and
+`app.js` shows the top-bar badge, disables the entry points that start a
+write (`OFFLINE_GATED_IDS`) and refuses to open an editor. The few
+mutating calls made with a bare `fetch()` outside `notes-api.js`
+(attachment upload, the advisory edit lock, Lua plugin reload, the
+Karakeep/Slink calls in `lib/services.js`) are not pre-checked; they simply
+fail on the network. The one exception is a chunked upload already under
+way (`uploadChunked`, #117): while the app is offline its retry loop waits
+on `whenOnline()` instead of spending its retries, and carries on from the
+server's offset when the connection returns. Settings → Offline → *Clear
+cache* is `caches.delete('noteroot-offline-v1')` from the page — Cache
+Storage is shared with the worker, so no message round-trip is needed.
+Cross-origin requests (the CDN-loaded highlight.js and Mermaid) are not
+handled by the worker at all. This is a read cache, not a replica: no
+outbox, no offline writes, ADR 0001 unchanged.
+
+**Connectivity and cache-status indicators (#119)** — two read-only UI
+additions on top of the above, no server changes. A persistent dot by the
+app title (`#online-dot`) is CSS-only, off `body.offline` (unlike the
+top-bar badge, it never hides); `app.js`'s `updateOnlineDot` just keeps its
+`aria-label`/`title` in sync. Each note's sidebar row gets its own
+fresh/stale/uncached dot: `cachedNoteTimestamps` reads every cached `GET
+/n/{slug}/note` response's `Last-Modified` header out of
+`noteroot-offline-v1` (best-effort — any Cache Storage error yields an
+empty map, never a throw), and `noteCacheStatus` compares that timestamp
+against the tree node's own `modTime` (already in `GET /n/{slug}/tree`,
+so no backend change was needed) — a tie counts as fresh, since filesystem
+mtime resolution is coarser than the cache's millisecond timestamp.
+`app.js` refreshes the map after the tree loads, after a notebook switch,
+after opening a note (which just cached it), and after *Clear cache*, and
+passes it to `tree-view.js`'s `renderTree` as `ctx.cacheTimestamps`.
+
+**Cached size (#126)** — Settings → Offline also reports the total size of
+`noteroot-offline-v1` next to *Clear cache*, via `lib/offline.js`'s
+`offlineCacheSize` (see the module table above). `app.js`'s
+`syncSettingsForm` — run every time the Settings modal opens — calls
+`updateOfflineCacheSize()`, which renders the total through the same
+`humanBytes` formatter the status bar uses; *Clear cache*'s handler calls
+it again afterward so the readout drops to `0 B` without reopening the
+modal.
 
 ## 9. Extensibility
 
@@ -210,7 +438,15 @@ terminates in a handful of hops.
 Failure matrix with classification. Atomic writes, reconcile on boot,
 quarantine, trash, `state.db` rebuild via the rebuildability guard; the
 editor's circuit breaker falls back to a plain textarea. Server-side
-per-notebook circuit breakers and a global disk budget are planned.
+per-notebook circuit breakers are shipped: `NotebookBreaker` middleware
+wraps every `/n/{slug}/...`, bearer `/api/v1/n/{slug}/...`, and inbound
+`/hooks/{slug}/{name}` route, tripping open after `NOTEROOT_BREAKER_THRESHOLD`
+consecutive 5xx (4xx is neutral; 2xx/3xx closes) and fast-failing with
+503 + `Retry-After` until a half-open probe after `NOTEROOT_BREAKER_COOLDOWN`
+succeeds — the same strikes/cooldown/half-open shape as the per-plugin and
+per-integration breakers (§9), kept as a separate implementation. Notebook
+create/rename/delete stay exempt so a tripped notebook is still reachable
+for repair.
 
 ## 11. Backups
 
@@ -236,7 +472,235 @@ returns `"skipped"`. `?dry_run=true` classifies without writing.
 Strict sanitizer, CSRF enforcement, path/Origin allowlists, and
 COOP/COEP headers for SharedArrayBuffer isolation (ship). Every mutation is recorded in platform.db's audit
 trail (actor, action, resource, detail) — HTTP writes say who, plugin and
-hook writes say which extension. CSP is planned. Structured
+hook writes say which extension. A Content-Security-Policy ships on every
+response (`SecurityHeaders`, `internal/httpapi/middleware.go`):
+`default-src 'none'`; `script-src 'self' 'wasm-unsafe-eval'
+https://cdn.jsdelivr.net`; `style-src 'self'`; `img-src 'self' data: https:
+blob:`; `media-src 'self' blob:`; `connect-src 'self'` plus the configured
+S3/Slink origins; `font-src 'self'`; `worker-src`, `object-src` and
+`frame-src` `'self' blob:`; `frame-ancestors 'self'`; `base-uri 'self'`;
+`form-action 'self'` — alongside `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: SAMEORIGIN` and `Referrer-Policy:
+strict-origin-when-cross-origin`. `'wasm-unsafe-eval'` exists only so the
+browser may compile vim.wasm (without it the Vim editor never starts); it
+does not permit JavaScript `eval`, and inline scripts stay blocked.
+Because `style-src` has no `'unsafe-inline'`, `web/index.html` must not carry
+inline `style=` attributes (the browser blocks them and logs a CSP violation):
+put the rule in `web/style.css` as a class instead (e.g.
+`.settings-subheading--spaced`, `.setting--spaced`). The integration test
+`web/__tests__/integration/csp-inline-style.test.js` guards this (GH #130).
+`frame-ancestors`/`X-Frame-Options` allow same-origin framing only — a
+note's own PDF embed (`<iframe class="embed-pdf">`, rewritten from a PDF
+resource link by `embedMedia` in `internal/httpapi/media.go`) relies on
+this to render in Firefox's built-in PDF viewer; a third-party site
+embedding noteroot in an iframe is still blocked (#121). The iframe is
+followed by an "Open in new tab" fallback link
+(`div.embed-pdf-fallback`) so the document is still reachable if framing
+is ever blocked again. Structured
 logs and forward-only migrations ship. Stage 9 shipped: plugin substrate,
-scoped API tokens, integrations. Also planned: diagnostics bundle,
-health page, alerts, remote backup targets.
+scoped API tokens, integrations. Diagnostics and health visibility shipped
+(#49): `POST /n/{slug}/diagnostics` returns a zip (version/runtime info,
+per-notebook DB file sizes, vault row count, quota usage, circuit breaker
+state — §6, §10 — a full goroutine dump, and recent warn/error log lines
+with their attributes, see "Logging" below),
+gated by the same per-notebook circuit breaker as other mutating routes; a
+notebook whose state DB can't currently be opened still gets a 200 with a
+degraded report rather than failing. `GET /admin/health` is a
+session-authenticated, not notebook-scoped, HTML page listing every
+notebook's breaker status (open/closed plus strike/trip counts — half-open
+is a transient one-probe window entered only by an actual request, not a
+readable third state) and quota usage, plus a global quota summary line
+(§6) when enabled. Also planned: alerts, remote backup targets.
+
+**Logging** (#132) — structured JSON via `log/slog`, one line per record on
+stdout; `NOTEROOT_LOG_LEVEL` (`debug`/`info`/`warn`/`error`) sets the
+threshold, and an invalid value logs a Warn and falls back to `info` rather
+than doing so silently. The error that ends the process (configuration that
+won't load, a listener that won't start, a failed shutdown) is written the
+same way — one JSON line on stdout, level `ERROR`, msg `fatal`, attr `err`
+(`fatal`, `cmd/noteroot/main.go`) — rather than as plain text on stderr; the
+exit status is still 1.
+
+*Request log* (`internal/httpapi/middleware.go`) — every `req` line carries
+`request_id` and `bytes`. The level follows the status: 5xx Error, 4xx Warn,
+anything else Info; `/healthz`, `/readyz` and static-asset hits are Debug so
+probes and asset loads don't drown the log. A 5xx line also carries a
+`response` field with the first 256 bytes of the client-facing error body.
+The line is emitted from a `defer`, so a handler panic still produces a 500
+`req` line; the separate `panic` line carries `method`, `request_id` and the
+stack. `request_id` is also sent back as the `X-Request-Id` response header.
+
+Who and where: `user` is present only when an authenticating middleware
+accepted an identity — the forward-auth `X-Auth-User` once `Auth` has let the
+request through (auth mode `forward`), or `token:<name>` once the bearer
+middleware on `/api/v1/n/{slug}/...` has accepted the token and its scope.
+The raw `X-Auth-User` header is never logged on its own: not on routes
+nothing authenticates (`/healthz`, `/readyz`, the static shell,
+`/hooks/...`) and not in auth mode `none`, where any
+client can set it. `ip` is the client the forwarding headers claim. With
+`NOTEROOT_TRUSTED_PROXIES` unset every peer is trusted: first
+`X-Forwarded-For` entry, else `X-Real-IP`, else the peer — unverified. When
+set, the headers count only if the connecting peer is listed;
+`X-Forwarded-For` is then read right to left skipping trusted hops (the first
+untrusted hop is the client), and an unlisted peer's headers are ignored, so
+`ip` is the peer and a forwarded `X-Auth-User` is rejected with 401 (request
+line Warn, `forwarded_identity_ignored=true`). `remote_addr` is the peer that
+actually connected, which behind a reverse proxy is the proxy. The `started`
+line reports `trusted_proxies`. All three are clipped
+to 128 characters before they are logged.
+
+Warn volume (`internal/httpapi/warn_limit.go`): 4xx lines (429 included) are
+limited per connecting peer to 20 Warn lines per minute. The excess is logged
+at Debug, one Warn `request warnings rate limited` (`peer`, `limit`,
+`window`) marks the first drop, and the next window's first line carries
+`suppressed=N`. 401, 403 and 5xx are never limited; the peer table is bounded
+at 1024.
+
+*Error responses* (`internal/httpapi/errors.go`) — a server-side failure
+answers with a fixed message and keeps the detail in the log, because an
+arbitrary Go error's text carries filesystem paths and upstream URLs.
+`serverError` writes `{"error": "<msg>"}` and logs the full error at Error
+under the same msg with `err`, `method`, `path` and `request_id` (plus
+`notebook` and, where it applies, `upload`, `job` or `sha`), so the
+`X-Request-Id` header of a failed response leads to its line. It covers
+`backup failed`, `store failed` (direct upload, resumable-upload complete,
+URL fetch), `write failed` (a resumable-upload or import-job chunk),
+`presign failed` and `transform failed` (thumb/poster). `publicCause` appends
+the only two causes a client can act on: `: no space left on device`
+(`ENOSPC`) and `: timed out` (deadline exceeded). The same rule holds where
+the failure is not the HTTP status: a notebook or note import reports a
+per-entry `write failed` / `read failed` / `store failed` (plus public cause)
+and logs the detail at Error as `import: note failed` / `import: store
+failed`; and the export-job error marker — the text
+`GET /n/{slug}/export/jobs/{id}` answers with — is `export failed` (plus
+public cause), the detail being in the `export job failed` line. A failed
+plugin command answers a fixed `plugin command failed` (plus public cause:
+`timed out` / `no space`); the full Lua error is logged at Error with
+`plugin`, `command`, `notebook` and `request_id` — plugin error text is not
+part of the API contract (`internal/httpapi/pluginapi.go`). Import archive
+read errors: format errors (gzip, tar, flate, unexpected EOF, body too large)
+keep the library text; I/O errors answer `read failed` (plus public cause)
+and the detail is logged at Warn as `import: archive read failed` with
+`request_id`; an import-job chunk read failure answers 500 `read failed` and
+logs Error. Unchanged on purpose: 4xx validation messages and the vault
+sentinels behind `publicError`.
+
+*URL redaction* (`internal/log/redact.go`) — `net/http` wraps every client
+failure in a `*url.Error` whose text is the whole request URL. `RedactURLs`
+cuts that URL to `scheme://host` (`[redacted url]` if it has no host) while
+still unwrapping to the original error. It is applied to every S3 request
+(`S3Store.do` — a presigned URL's query holds `X-Amz-Signature` and
+`X-Amz-Credential` with the access key id, which used to reach the log and
+`store failed: …` responses); to the import attachment fetch (§6: logged at
+Warn as `fetch resource: upstream error`, and the 502 `fetch failed: …` body
+names only the origin); to the Karakeep and Slink proxies (`… proxy: upstream
+error`, with `request_id`) and the S3/Slink/Karakeep `test` endpoints; and to
+outbound integration deliveries (`integration delivery failed`,
+`integration request build failed`), whose hook URL is itself a credential.
+
+*Recent errors* — the ring behind `recent-errors.log` in the diagnostics
+bundle, and `log.Entry`, keep each record's attrs (typically `err`,
+`notebook`, `path`, `request_id`), flattened with group prefixes
+(`group.key=value`) and with values capped at 1024 characters.
+
+*What gets logged where*
+- `vaultError` (`internal/httpapi/notes.go`): an unexpected (non-sentinel)
+  vault failure is logged at Warn with `notebook`, `path` and `request_id`;
+  the client still gets only the generic `publicError`.
+- `state.SetLogger`: a corrupt `state.db`/`index.db` that is quarantined and
+  rebuilt (ADR 0002) logs at Error with `db` and `quarantined_to`.
+- `openResources` failures log at Error with `notebook`. A failed streamed
+  export, a failed write of the export-job error marker (whose own text is
+  the generic `export failed`, see "Error responses" above), and a failed GC
+  journal sweep are logged rather than dropped.
+- Error level is used for failures that lose or risk data: git autocommit
+  failed, backup sweep partial error, index update failed, journal commit
+  failed (3 sites), export job failed, export blob unreadable/copy failed
+  (4 sites), import journal commit failed, trash retention save/empty failed,
+  GC store failed. A successful `git autocommit` is Debug.
+- `undo` (`internal/httpapi/errors.go`): a best-effort follow-up step whose
+  own failure used to vanish — aborting a journal entry or deleting a
+  just-written blob after a failed or cancelled upload, import or URL fetch,
+  aborting the entry of a swept idle upload, soft-marking the journal after
+  a resource delete — is logged at Warn as `resource cleanup failed` with
+  `step` (`journal abort`, `blob delete`, `journal mark deleted`),
+  `notebook`, `entry` or `sha`, `err` and, inside a request, `request_id`.
+  An entry left pending holds quota and a blob left behind is an orphan,
+  both until GC. An abort that finds the entry already settled or gone
+  (`ErrBadState`, `ErrEntryNotFound`) is expected and not logged.
+- `vault.SetLogger` / `notebooks.SetLogger` (installed by `httpapi.New`,
+  like `state.SetLogger`) report best-effort steps that have no error to
+  return. Warn `vault: directory sync failed` (`dir`): the parent-directory
+  fsync after a write, rename, mkdir or folder removal. Error `vault:
+  rollback failed` (`after`, `stranded_at`, `belongs_at`): a note moved into
+  the trash could not be moved back after its sidecar write failed. Warn
+  `trash: sidecar not removed` (`sidecar`) and `trash: unreadable sidecar`
+  (`name`). Error `notebook rename rollback failed; directory and manifest
+  disagree` (`notebook`, `renamed_to`, `stranded_at`, `belongs_at`): the
+  notebook directory could not be renamed back after its manifest rewrite
+  failed.
+- Plugin `print` (`internal/plugins/capabilities.go`) logs at Info, msg
+  `print`, with the output in attr `text` (not `msg`, which is slog's own
+  message key) beside the plugin logger's `plugin` and `notebook`. It is
+  bounded both ways: one call is cut at 4096 bytes (`truncated_bytes` says
+  by how much), and a plugin gets at most 50 prints per second — the rest
+  are dropped, with one Warn `print output dropped: rate limit reached` per
+  window.
+
+*Debug tracing* — at `NOTEROOT_LOG_LEVEL=debug`, the package loggers
+`httpapi.New` installs (`index.SetLogger`, `git.SetLogger`,
+`resources.SetLogger`) and the plugin runtime add one line per operation,
+each with `dur_ms` and, on failure, `err`:
+- `index: build` / `index: update` — `vault` (its root path), `files`,
+  `updated`, `deleted`, `skipped`.
+- `index: search` — `query_len` and `hits`; never the query text.
+- `git` — one line per git command: `dir`, `args` (without `-C` and the
+  identity flags; clipped at 512 bytes, since a commit message is an
+  argument) and `exit` (-1 when git never ran).
+- `s3 request` — `method`, `host`, `key` (the URL path) and `status` or
+  `err`; never the query string, which on a presigned request is the
+  signature and the access key id.
+- `plugin invocation` — `what` (`command <name>` or `hook <event>`), beside
+  the plugin logger's `plugin` and `notebook`.
+
+*Request id propagation* (`internal/log/reqid.go`, #135) — the request id
+travels in the context: `WithRequestID`/`RequestIDFrom`, and the
+`WithRequestIDs` slog handler adds `request_id` from the context to any record
+that does not set it explicitly (and none when the context has none). So the
+Debug traces above carry it: index passes, git (`Init`, `LogFile`, `DiffFile`,
+`GetCommit`, `Bundle`, `Unbundle` take a `ctx`), S3 (`resources.BindRequest(store,
+ctx)`), and plugin invocations (command and hook; `platform.Event` has a
+`RequestID`, and a coalesced burst keeps the first). The id is carried as a
+value only (`context.WithoutCancel`/`bounded()`): git, S3 and plugin
+invocations do not inherit request cancellation, as before. Background work —
+the git autocommit flusher, GC, backups, startup — has no `request_id`.
+
+*Client error reports* (`internal/httpapi/client_errors.go`) —
+`POST /api/v1/client-errors` lets the browser leave a trace of an uncaught
+error on the server, so a page that "just stopped working" can be diagnosed
+from the server side. Access is that of any mutation (`Auth` + `CSRF`: the
+forward-auth user in auth mode `forward`, a non-form content type and a
+matching `Origin`/`Referer`); it is not on the bearer-token surface. The body
+is `{"kind": "error" | "unhandledrejection", "message": "…", "page": "…"}`:
+unknown fields, trailing data, any other `kind` or an empty `message` are
+400, a body over 8 KiB is 413. An accepted report is answered 204 and logged
+at Warn as `client error` with `kind`, `message` (clipped to 2048 bytes),
+`page` (256), `user_agent` (128), `request_id` and, when authenticated,
+`user` — and, being Warn, it also lands in the recent-errors ring and so in
+the diagnostics bundle. Everything in a report is the browser's word, so the
+volume is bounded as well: 30 requests per minute for the whole server, the
+rest answered 429 without their text being logged, with one Warn `client
+error reports dropped: rate limit reached` per window.
+
+*Frontend* — `web/lib/error-log.js` `installGlobalErrorLogging` writes
+uncaught errors and unhandled promise rejections to `console.error`, tagged
+`[global]`, with rate limiting (an identical report is printed five times,
+then suppressed) so a render loop can't flood the console. `app.js` installs
+it with `serverReporter()` as its `send` callback, so every report that is
+printed is also posted to `POST /api/v1/client-errors` (above) with `page`
+set to `location.pathname`: the text is cut to 2000 characters, one page
+load sends at most 20 reports, and a report that cannot be delivered is
+dropped silently — reporting that failure would loop.
+Failures that were previously swallowed (mermaid load, split-pane refresh,
+integration status, service-worker registration) now emit `console.warn`.
+The module is listed in `sw.js` `STATIC_ASSETS`.

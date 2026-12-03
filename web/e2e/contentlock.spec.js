@@ -188,5 +188,10 @@ test('notebook-level lock from Settings covers the whole notebook', async ({ pag
   await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
   await page.selectOption('#notebooks', SLUG);
   await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
-  await expect(page.locator('#tree .tree-empty')).toBeVisible();
+  // The sidebar swaps the tree for the locked placeholder, and the
+  // server hands out none of the notebook's notes.
+  await expect(page.locator('#tree-locked')).toBeVisible();
+  await expect(page.locator('#tree-unlock-btn')).toBeVisible();
+  await expect(page.locator('#tree')).toBeHidden();
+  await expect(page.locator('#tree [data-path]')).toHaveCount(0);
 });

@@ -1,0 +1,102 @@
+package httpapi
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"noteroot/internal/config"
+)
+
+// openRoutes are the only routes that answer without forward-auth or a
+// bearer token (#134). Adding to this list is a security decision: it
+// must also be reflected in the route table in README.md and
+// docs/threat-model.md.
+//
+//	GET /healthz, GET /readyz  open probes
+//	/                          static shell (web/ assets, no note data)
+//	POST /hooks/{slug}/{name}  HMAC-signed inbound webhook
+var openRoutes = map[string]bool{
+	"GET /healthz": true,
+	"GET /readyz":  true,
+	"/":            true,
+}
+
+const hookRoute = "POST /hooks/{slug}/{name}"
+
+var routeRE = regexp.MustCompile(`mux\.Handle(?:Func)?\("([^"]+)"`)
+var pathVarRE = regexp.MustCompile(`\{[a-z]+\}`)
+
+// Every route registered in server.go, hit with no credentials in
+// forward-auth mode, must be refused unless it is on the openRoutes
+// list. A new route that forgets its auth wrapper fails here.
+func TestRoutes_everyRouteRequiresCredentialsExceptTheOpenList(t *testing.T) {
+	src, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := routeRE.FindAllStringSubmatch(string(src), -1)
+	if len(matches) < 80 {
+		t.Fatalf("parsed only %d routes from server.go; the pattern is stale", len(matches))
+	}
+	srv := newTestServer(t, config.AuthForward, openTestRegistry(t, "work"))
+
+	seen := map[string]bool{}
+	for _, m := range matches {
+		pattern := m[1]
+		seen[pattern] = true
+		method, path := http.MethodGet, pattern
+		if i := strings.IndexByte(pattern, ' '); i >= 0 {
+			method, path = pattern[:i], pattern[i+1:]
+		}
+		path = pathVarRE.ReplaceAllString(path, "work")
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		srv.http.Handler.ServeHTTP(rec, req)
+
+		switch {
+		case openRoutes[pattern]:
+			if rec.Code == http.StatusUnauthorized {
+				t.Errorf("%s is listed open but answered 401", pattern)
+			}
+		case pattern == hookRoute:
+			// Open to the network, closed to anyone without the hook's
+			// HMAC secret: an unsigned call is never a success.
+			if rec.Code < 400 {
+				t.Errorf("%s accepted an unsigned request: %d", pattern, rec.Code)
+			}
+		default:
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s without credentials = %d, want 401", pattern, rec.Code)
+			}
+		}
+	}
+	for p := range openRoutes {
+		if !seen[p] {
+			t.Errorf("openRoutes lists %q, which server.go no longer registers", p)
+		}
+	}
+	if !seen[hookRoute] {
+		t.Errorf("%s is not registered", hookRoute)
+	}
+}
+
+// The hook route stays closed to a missing or wrong signature even when
+// the notebook exists and no forward-auth is involved.
+func TestWebhook_rejectsMissingAndBadSignature(t *testing.T) {
+	srv := newTestServer(t, config.AuthForward, openTestRegistry(t, "work"))
+	for _, sig := range []string{"", "sha256=deadbeef"} {
+		req := httptest.NewRequest(http.MethodPost, "/hooks/work/nohook", strings.NewReader("{}"))
+		if sig != "" {
+			req.Header.Set("X-Noteroot-Signature", sig)
+		}
+		rec := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(rec, req)
+		if rec.Code < 400 {
+			t.Errorf("signature %q accepted: %d", sig, rec.Code)
+		}
+	}
+}

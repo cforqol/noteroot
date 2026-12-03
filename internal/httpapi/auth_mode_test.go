@@ -30,9 +30,9 @@ var endpointCases = []endpointCase{
 	{name: "readyz/forward/no-header", method: http.MethodGet, path: "/readyz", authMode: config.AuthForward, sendHeader: false, wantStatus: http.StatusOK},
 	{name: "readyz/forward/with-header", method: http.MethodGet, path: "/readyz", authMode: config.AuthForward, sendHeader: true, wantStatus: http.StatusOK},
 
-	// /api/v1/notebooks — intentionally unauthenticated (first-run wizard detection)
+	// /api/v1/notebooks — authenticated like every note route (#134)
 	{name: "notebooks/none", method: http.MethodGet, path: "/api/v1/notebooks", authMode: config.AuthNone, sendHeader: false, wantStatus: http.StatusOK},
-	{name: "notebooks/forward/no-header", method: http.MethodGet, path: "/api/v1/notebooks", authMode: config.AuthForward, sendHeader: false, wantStatus: http.StatusOK},
+	{name: "notebooks/forward/no-header", method: http.MethodGet, path: "/api/v1/notebooks", authMode: config.AuthForward, sendHeader: false, wantStatus: http.StatusUnauthorized},
 	{name: "notebooks/forward/with-header", method: http.MethodGet, path: "/api/v1/notebooks", authMode: config.AuthForward, sendHeader: true, wantStatus: http.StatusOK},
 
 	// /n/{slug}/ — protected, known slug

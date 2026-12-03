@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"noteroot/internal/config"
+	"noteroot/internal/state"
 )
 
 // lockClient drives the content-lock endpoints with a persistent cookie
@@ -139,6 +142,48 @@ func TestContentLock_notebookCoversAll(t *testing.T) {
 	}
 	if !tree.Locked || len(tree.Children) != 0 {
 		t.Errorf("tree = %+v", tree)
+	}
+}
+
+// TestListNotebooks_marksLockedNotebook guards against the notebook
+// selector showing no lock indicator for an already-locked notebook
+// until the user actually switches into it: GET /api/v1/notebooks must
+// report locked:true for every session that has not opened it, and
+// locked:false again once it has (same cookie as every other
+// content-lock check).
+func TestListNotebooks_marksLockedNotebook(t *testing.T) {
+	c := newLockClient(t, map[string]string{"a.md": "a\n"})
+	listLocked := func() bool {
+		rec := c.do(http.MethodGet, "/api/v1/notebooks", "", nil)
+		var resp struct {
+			Notebooks []struct {
+				Slug   string `json:"slug"`
+				Locked bool   `json:"locked"`
+			} `json:"notebooks"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Notebooks) != 1 || resp.Notebooks[0].Slug != "work" {
+			t.Fatalf("notebooks = %+v", resp.Notebooks)
+		}
+		return resp.Notebooks[0].Locked
+	}
+	if listLocked() {
+		t.Fatal("unlocked notebook reported as locked")
+	}
+	if rec := c.do(http.MethodPut, "/n/work/contentlock",
+		`{"path":"","kind":"notebook","password":"pw12"}`, nil); rec.Code != http.StatusOK {
+		t.Fatalf("set notebook lock = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !listLocked() {
+		t.Error("newly locked notebook not reported as locked")
+	}
+	if rec := c.unlock("", "pw12"); rec.Code != http.StatusOK {
+		t.Fatalf("unlock = %d", rec.Code)
+	}
+	if listLocked() {
+		t.Error("session that opened the lock should no longer see it in the listing")
 	}
 }
 
@@ -305,5 +350,81 @@ func TestContentLock_badKind(t *testing.T) {
 	c := newLockClient(t, map[string]string{"a.md": "a\n"})
 	if rec := c.setLock("a.md", "bogus", "pw12"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad kind status = %d, want 400", rec.Code)
+	}
+}
+
+// Content a lock covers must never be kept by the browser's offline
+// cache (#118): the service worker would go on serving it after the lock
+// is re-engaged. The server says so on every response it hands out from
+// behind a lock.
+func TestContentLock_unlockedReadsDenyOfflineCache(t *testing.T) {
+	c := newLockClient(t, map[string]string{"secret.md": "# hi\n", "open.md": "x\n", "dir/in.md": "y\n"})
+	deny := func(rec *httptest.ResponseRecorder) string { return rec.Header().Get("X-Noteroot-Offline-Cache") }
+
+	// No lock anywhere: nothing is denied.
+	if rec := c.note("secret.md"); rec.Code != http.StatusOK || deny(rec) != "" {
+		t.Fatalf("unlocked notebook: status %d, header %q; want 200 and no header", rec.Code, deny(rec))
+	}
+	if rec := c.do(http.MethodGet, "/n/work/tree", "", nil); deny(rec) != "" {
+		t.Fatalf("tree without locks carries %q", deny(rec))
+	}
+
+	c.setLock("secret.md", "note", "opensesame")
+	c.unlock("secret.md", "opensesame")
+	for _, target := range []string{"/n/work/note?path=secret.md", "/n/work/raw?path=secret.md"} {
+		if rec := c.do(http.MethodGet, target, "", nil); rec.Code != http.StatusOK || deny(rec) != "deny" {
+			t.Fatalf("%s: status %d, header %q; want 200 and deny", target, rec.Code, deny(rec))
+		}
+	}
+	// A note outside the lock stays cacheable, and so does the tree: a
+	// note lock hides nothing in it (the note's row is always listed).
+	if rec := c.note("open.md"); deny(rec) != "" {
+		t.Fatalf("note outside the lock carries %q", deny(rec))
+	}
+	if rec := c.do(http.MethodGet, "/n/work/tree", "", nil); deny(rec) != "" {
+		t.Fatalf("tree with only a note lock carries %q", deny(rec))
+	}
+}
+
+// An opened folder lock makes the tree list what the folder holds, so
+// that tree must not be cached either. While the folder is still locked
+// the tree hides its children and is safe to keep.
+func TestContentLock_treeDeniesOfflineCacheOnlyWhileRevealing(t *testing.T) {
+	c := newLockClient(t, map[string]string{"dir/in.md": "y\n", "open.md": "x\n"})
+	tree := func() string {
+		return c.do(http.MethodGet, "/n/work/tree", "", nil).Header().Get("X-Noteroot-Offline-Cache")
+	}
+
+	c.setLock("dir", "folder", "opensesame")
+	if got := tree(); got != "" {
+		t.Fatalf("tree with the folder still locked carries %q", got)
+	}
+	c.unlock("dir", "opensesame")
+	if got := tree(); got != "deny" {
+		t.Fatalf("tree with the folder opened carries %q, want deny", got)
+	}
+	if rec := c.note("dir/in.md"); rec.Header().Get("X-Noteroot-Offline-Cache") != "deny" {
+		t.Fatalf("note inside the opened folder is cacheable")
+	}
+}
+
+// With the state database unreadable neither question can be answered:
+// check reports the error (lockGuard then fails open, as documented) and
+// the tree is not reported as revealing anything.
+func TestLockState_unreadableDatabase(t *testing.T) {
+	db, _, err := state.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ls := &lockState{db: db}
+	r := httptest.NewRequest(http.MethodGet, "/n/demo/note?path=a.md", nil)
+	if protected, allowed, err := ls.check(r, "a.md"); err == nil || protected || allowed {
+		t.Fatalf("check on a closed database = (%v, %v, %v), want an error", protected, allowed, err)
+	}
+	if ls.revealsLockedTree(r) {
+		t.Fatal("revealsLockedTree on a closed database = true, want false")
 	}
 }

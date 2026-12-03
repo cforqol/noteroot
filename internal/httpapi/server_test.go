@@ -95,6 +95,44 @@ func TestHealthAndReady_reportVersion(t *testing.T) {
 	}
 }
 
+// The client's timezone preference offers "server default" as a named
+// option, read once from /healthz at boot.
+func TestHealthz_reportsTimezone(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, nil)
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var resp map[string]any
+	decodeJSON(t, rec, &resp)
+	tz, _ := resp["timezone"].(string)
+	if tz == "" {
+		t.Error("timezone missing or empty")
+	}
+	if tz == "Local" {
+		t.Error(`timezone must never be the unresolvable "Local" placeholder`)
+	}
+}
+
+func TestServerTimezone_prefersTZEnvVar(t *testing.T) {
+	old, hadOld := os.LookupEnv("TZ")
+	t.Cleanup(func() {
+		if hadOld {
+			_ = os.Setenv("TZ", old)
+		} else {
+			_ = os.Unsetenv("TZ")
+		}
+	})
+
+	_ = os.Setenv("TZ", "America/New_York")
+	if got := serverTimezone(); got != "America/New_York" {
+		t.Errorf("serverTimezone() = %q, want %q", got, "America/New_York")
+	}
+
+	_ = os.Unsetenv("TZ")
+	if got := serverTimezone(); got == "" || got == "Local" {
+		t.Errorf("serverTimezone() with no TZ = %q, want a real zone name (e.g. UTC)", got)
+	}
+}
+
 // --- /readyz ---
 
 func TestReady_returnsOK(t *testing.T) {
@@ -160,15 +198,18 @@ func TestListNotebooks_withNotebook(t *testing.T) {
 	}
 }
 
-func TestListNotebooks_unauthenticated_in_forward_mode(t *testing.T) {
-	// GET /api/v1/notebooks is intentionally unauthenticated so the first-run
-	// wizard can detect an empty install without a proxy in place.
-	srv := newTestServer(t, config.AuthForward, nil)
+// Notebook slugs, names and lock state are metadata about the user's
+// notes, so the listing needs the same access as everything else (#134).
+func TestListNotebooks_requiresAuth_in_forward_mode(t *testing.T) {
+	srv := newTestServer(t, config.AuthForward, openTestRegistry(t, "work"))
 	rec := httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/notebooks", nil))
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200", rec.Code)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "work") {
+		t.Errorf("401 body leaks a notebook: %s", rec.Body)
 	}
 }
 
@@ -234,6 +275,41 @@ func TestListenAndServe_afterShutdown(t *testing.T) {
 	}
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		t.Errorf("ListenAndServe = %v, want ErrServerClosed", err)
+	}
+}
+
+// --- timeouts (#114) ---
+
+func TestNew_uploadTimeoutDefault(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, nil) // cfg.UploadTimeout unset
+	if srv.uploadTimeout != 5*time.Minute {
+		t.Errorf("uploadTimeout = %v, want 5m default", srv.uploadTimeout)
+	}
+}
+
+func TestNew_uploadTimeoutOverride(t *testing.T) {
+	cfg := config.Config{
+		DataDir:       filepath.Join(t.TempDir(), "data"),
+		ListenAddr:    ":0",
+		AuthMode:      config.AuthNone,
+		UploadTimeout: "15m",
+	}
+	srv := New(cfg, newTestLogger(), openTestRegistry(t))
+	if srv.uploadTimeout != 15*time.Minute {
+		t.Errorf("uploadTimeout = %v, want 15m", srv.uploadTimeout)
+	}
+}
+
+func TestNew_uploadTimeoutInvalidFallsBackToDefault(t *testing.T) {
+	cfg := config.Config{
+		DataDir:       filepath.Join(t.TempDir(), "data"),
+		ListenAddr:    ":0",
+		AuthMode:      config.AuthNone,
+		UploadTimeout: "not a duration",
+	}
+	srv := New(cfg, newTestLogger(), openTestRegistry(t))
+	if srv.uploadTimeout != 5*time.Minute {
+		t.Errorf("uploadTimeout = %v, want 5m fallback", srv.uploadTimeout)
 	}
 }
 

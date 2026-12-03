@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	rlog "noteroot/internal/log"
 	"noteroot/internal/platform"
 )
 
@@ -155,7 +156,8 @@ func (ig *Integration) deliver(ev platform.Event) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ig.cfg.URL, bytes.NewReader(body))
 	if err != nil {
-		ig.log.Warn("integration request build failed", "integration", ig.cfg.Name, "err", err)
+		// The hook URL is a credential: only its origin is logged.
+		ig.log.Warn("integration request build failed", "integration", ig.cfg.Name, "err", rlog.RedactURLs(err))
 		ig.strike()
 		return
 	}
@@ -168,7 +170,7 @@ func (ig *Integration) deliver(ev platform.Event) {
 
 	resp, err := ig.client().Do(req)
 	if err != nil {
-		ig.log.Warn("integration delivery failed", "integration", ig.cfg.Name, "err", err)
+		ig.log.Warn("integration delivery failed", "integration", ig.cfg.Name, "err", rlog.RedactURLs(err))
 		ig.strike()
 		return
 	}

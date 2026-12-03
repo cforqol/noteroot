@@ -112,10 +112,7 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 	if err := os.Rename(tmpName, target); err != nil {
 		return WriteResult{}, err
 	}
-	if dir, err := os.Open(parent); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
-	}
+	syncDir(parent)
 
 	fi, err := os.Stat(target)
 	if err != nil {
@@ -201,16 +198,10 @@ func (v *Vault) Rename(src, dst string) error {
 	}
 	// Sync the parent dirs on both sides so the change is visible after a
 	// crash (best-effort, errors are non-fatal).
-	if dir, err := os.Open(dstParent); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
-	}
+	syncDir(dstParent)
 	srcParent := filepath.Dir(srcAbs)
 	if srcParent != dstParent {
-		if dir, err := os.Open(srcParent); err == nil {
-			_ = dir.Sync()
-			_ = dir.Close()
-		}
+		syncDir(srcParent)
 	}
 	return nil
 }

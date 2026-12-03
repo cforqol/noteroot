@@ -6,8 +6,6 @@ Plain markdown notes on your own server. Real vim. Nothing you can't `grep`.
 
 `noteroot` is a self-hosted notebook for one person who wants their notes to be *files* — readable, portable, versioned, and never locked inside a database you can't open.
 
-> **Status:** stage 9 complete — plugins and integrations on a Lua sandbox (scoped tokens, signed webhooks, depth-limited bus, three proof plugins). Built-in UI plugin system ships three first-party widgets (HTML renderer, calendar, Pomodoro timer). Stages 0–8 before it: vault, search, write path, vim mode, resources, transforms, S3, dedup/quota/backups/import-export.
-
 ---
 
 ## Table of contents
@@ -15,7 +13,6 @@ Plain markdown notes on your own server. Real vim. Nothing you can't `grep`.
 - [What it is](#what-it-is)
 - [What it is not](#what-it-is-not)
 - [Design principles](#design-principles)
-- [Status](#status)
 - [Features](#features)
 - [Architecture](#architecture)
 - [Data layout](#data-layout)
@@ -58,84 +55,88 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 5. Isolation is enforced by boundaries, not convention.
 6. No database holds primary data. Every row is reconstructible from disk, git, or object storage.
 
-## Status
-
-| Stage | Scope | State |
-|-------|-------|-------|
-| 0 | Skeleton, layout, registry, health, auth | ✓ done |
-| 1 | Vault read path, markdown rendering, read-only UI | ✓ done |
-| 2 | Full-text index, search | ✓ done |
-| 3 | Write path, buffer/lock, crash pad, phone editor | ✓ done |
-| 4 | Vim mode (vim.wasm running in-page) | ✓ done |
-| 5 | Resources: policy, local store, upload journal | ✓ done |
-| 6 | Transforms: image resize, video posters | ✓ done |
-| 7 | Remote object storage (S3-compatible, presigned URLs) | ✓ done |
-| 8 | Dedup, bulk ops, quota, backups, import/export | ✓ done |
-| 9 | Plugins and integrations | ✓ done |
-| UI | Workspace UI: note/folder CRUD, collapsible sidebar, status bar, themes, responsive layout | ✓ done |
-| UI+ | Interactive checkboxes, drag-drop to folder, icon categories, editor switch, UI plugin system (HTML/calendar/pomodoro) | ✓ done |
-
 ## Features
 
-### Working today
+### Core infrastructure
 
 - Notebook registry discovered from disk; **one broken notebook never takes down the app**
-- `/healthz` (unauthenticated) and `/readyz` (unauthenticated, returns notebook count)
+- `/healthz` (unauthenticated) and `/readyz` (unauthenticated, returns notebook count); `GET /api/v1/notebooks` is authenticated like every other API route (see the route table under Authentication)
 - Forward-auth integration via Traefik
-- Structured JSON logging, request IDs, panic recovery
-- Safe path validation: traversal guards, NFC normalization, reserved-name and control-character checks, cross-platform filename rules
-- Vault read path: tree walk, note read with frontmatter parse, raw markdown, strict sanitized HTML rendering
-- Web UI: notebook picker, sidebar, rendered note view
-- Workspace UI ([guide](docs/ui-guide.md)): create, rename/move and delete notes **and folders** from the sidebar (right-click or the ⋯ button), a trash panel with restore, collapsible folders with `[note count]` badges and a notes/folders total at the foot of the sidebar, per-folder emoji and name color (kept in the browser), sidebar on the left, right or hidden, dark/light/auto theme, a status bar (mode, line:column, total and selected words, characters, paragraphs, reading time, file size), and a phone layout with a slide-in sidebar drawer
-- Folders: `POST` / `PATCH` / `DELETE /n/{slug}/folder` create an empty folder, rename or move a folder with everything in it (identity map follows), or move its notes to the trash and remove it. Session surface only — not exposed on the token API
-- Per-notebook FTS5 search index with incremental updates, ranked snippets, and a search box in the UI
-- Write path: atomic `PUT` with `If-Match`/`If-None-Match` (412 + force flow), soft-delete trash with restore, advisory TTL locks, coalesced git autocommit, CSRF-gated mutations, phone editor with autosave and crash pad
+- Structured JSON logging on stdout, panic recovery; every `req` line has `request_id` (also returned as the `X-Request-Id` response header) and `bytes`, with level by status (5xx Error, 4xx Warn, otherwise Info; health probes and static assets Debug), a `response` excerpt on 5xx, and a 500 line plus stack even when a handler panics; `user` is only an identity that was actually authenticated (the forward-auth user, or `token:<name>` on the token API), `ip` is the client claimed by `X-Forwarded-For`/`X-Real-IP` (honoured only from peers listed in `NOTEROOT_TRUSTED_PROXIES`; otherwise it is the peer address) and `remote_addr` the peer that connected; 4xx lines (429 included) are limited to 20 Warn lines per minute per connecting peer, the excess dropping to Debug with one `request warnings rate limited` Warn and a `suppressed=N` count on the next window's first line (401, 403 and 5xx are never limited); data-risking failures (autocommit, journal commit, export, GC, DB quarantine, a rollback that itself failed) log at Error, and failed best-effort cleanup steps at Warn; a fatal startup error is one JSON line (`msg` `fatal`) with exit status 1; `NOTEROOT_LOG_LEVEL=debug` traces index passes, searches (length only), git commands, S3 requests and plugin invocations, each carrying the `request_id` of the request that caused it (background work such as autocommit flushes, GC and backups has none); the browser logs uncaught errors and unhandled rejections to the console tagged `[global]` and reports them to the server log through `POST /api/v1/client-errors` (size-bounded and rate-limited), so they also show up in the diagnostics bundle — see "Logging" in [architecture.md](docs/architecture.md)
+- Server-side failures answer with a generic message (`store failed`, `backup failed`, …, plus `: no space left on device` or `: timed out` when that is the cause) instead of the raw error; the detail is in the log line carrying the response's `X-Request-Id`. URLs inside errors — presigned S3 links, webhook and fetch targets — are cut to `scheme://host` in both logs and responses
 - Embedded, forward-only, idempotent migrations, run automatically at open
 - Corrupt databases quarantined rather than repaired
 - Graceful shutdown with a drain timeout
+
+### Safe path handling
+
+- Safe path validation: traversal guards, NFC normalization, reserved-name and control-character checks, cross-platform filename rules
+
+### Vault and notes
+
+- Vault read path: tree walk, note read with frontmatter parse, raw markdown, strict sanitized HTML rendering
+- Write path: atomic `PUT` with `If-Match`/`If-None-Match` (412 + force flow), soft-delete trash with restore, advisory TTL locks, coalesced git autocommit, CSRF-gated mutations, phone editor with autosave and crash pad
+- Note rename/move: `PATCH /n/{slug}/note` moves the file atomically; the ULID identity travels so links never break
+- Wikilinks with backlinks: `[[target|label]]` resolves through the identity map (aliases, titles, renames); the note view shows outgoing and backlink panels; clicking a wikilink navigates to the target note (not a raw JSON endpoint)
+- **Interactive task-list checkboxes** in read mode: toggling a checkbox immediately patches the underlying markdown source and saves, no editor required
+
+### Organisation
+
+- Folders: `POST` / `PATCH` / `DELETE /n/{slug}/folder` create an empty folder, rename or move a folder with everything in it (identity map follows), or move its notes to the trash and remove it. Session surface only — not exposed on the token API
+- **Drag-and-drop notes and folders** in the sidebar: grab any note or folder row (click-and-hold on touch/mouse works the same way) and drop it onto another folder, or the root zone, to move it — dropping a folder takes everything under it along in one atomic server-side rename
+- **New folder** lets you pick the destination folder right in the dialog, same as New note, instead of only defaulting to whatever was selected
+- **Folder icon picker** with 10 named categories (Files, Docs, Work, Tech, Creative, Life, Fitness, Travel, Nature, Symbols — ~300 icons) and a filter input above the grid
+- **Source URL**: a note's `url:` frontmatter field shows as a clickable "Source" link in the note panel. "New note from URL…" (+ menu / a folder's ⋯ menu) creates one from a URL and a name, optionally archiving it via Karakeep when configured; a note's own ⋯ menu can set, change or clear the field on any existing note afterward
+
+### Search
+
+- Per-notebook FTS5 search index with incremental updates, ranked snippets, and a search box in the UI
+
+### Editor
+
 - Vim mode: real Vim (WASM) running in-page, with circuit-breaker fallback to a plain textarea; buffer model with draft autosave and swap files (desktop)
+- **Editor mode switch** visible whenever a note is open for editing; switches between Vim and the plain textarea; disabled with an explanatory tooltip when Vim is not yet enabled in Settings
+
+### Resources and storage
+
 - Resources: drag-and-drop upload into content-addressed storage, upload journal with verification and crash recovery, dedup by SHA-256, strict size policy
 - Transforms: automatic image resize and video poster frames
 - S3-compatible object storage: presigned direct-to-S3 upload URLs (AWS SigV4, stdlib-only — no SDK dependency) with journal confirm, plus authenticated presigned read URLs
 - Per-notebook quota (`NOTEROOT_QUOTA_BYTES`, HTTP 507 on exceed) and background GC (`NOTEROOT_GC_INTERVAL`) with a manual `POST /n/{slug}/resources/gc` trigger
-- Note rename/move: `PATCH /n/{slug}/note` moves the file atomically; the ULID identity travels so links never break
-- Wikilinks with backlinks: `[[target|label]]` resolves through the identity map (aliases, titles, renames); the note view shows outgoing and backlink panels; clicking backlinks in the side panel navigates correctly (not to a raw JSON endpoint)
-- **Interactive task-list checkboxes** in read mode: toggling a checkbox immediately patches the underlying markdown source and saves, no editor required
-- **Drag-and-drop notes to folders** in the sidebar: grab any note row and drop it onto a folder to move it
-- **Folder icon picker** with 10 named categories (Files, Docs, Work, Tech, Creative, Life, Fitness, Travel, Nature, Symbols — ~300 icons) and a filter input above the grid
-- **Editor mode switch** visible whenever a note is open for editing; switches between Vim and the plain textarea; disabled with an explanatory tooltip when Vim is not yet enabled in Settings
+- S3 reconciliation after a `state.db` rebuild: when a corrupted `state.db` is rebuilt (ADR 0002) and the resource store is S3-backed, the notebook's vault is scanned for `/n/{slug}/resources/{sha}` links and each referenced blob still present in the bucket is re-adopted into the upload journal as committed, rather than left to look orphaned and later get swept by GC. Ownership is established via the vault's own note links, not a bucket-wide listing — every notebook shares one S3 bucket, so a raw listing can't attribute an object to one notebook
+- Global quota (`NOTEROOT_GLOBAL_QUOTA_BYTES`, HTTP 507 on exceed): a ceiling on resource storage — committed plus in-flight-reservation bytes, the same thing `NOTEROOT_QUOTA_BYTES` tracks per notebook — summed across every notebook, on top of each notebook's own quota; `GET /n/{slug}/resources/stats` reports `globalUsedBytes`/`globalReservedBytes`/`globalQuotaBytes` when enabled
+- Resumable uploads for large files: a file over 4 MiB that isn't going straight to S3 goes up in sequential 4 MiB chunks (`/n/{slug}/uploads`, each chunk fenced by the offset it starts at) instead of one request, so a dropped connection costs a chunk rather than the whole file. Policy and quota are checked — and the size reserved — before the first byte is sent, and the assembled file is checked against its SHA-256 before it is stored. The web client retries with backoff, asks the server how much it holds before resending, waits out an offline spell, and — when it could hash the file (a secure origin) — continues the same upload if the file is picked again after a reload; the editor shows *Uploading name… NN%* meanwhile. Uploads left idle for 48 h are swept by GC. The 50 MiB size limit, the single-request `POST /n/{slug}/resources` (still used up to 4 MiB) and S3 presigned direct uploads are unchanged
+- Integrity check: `GET /n/{slug}/resources/{sha}/verify` re-hashes a stored blob against its sha, reporting `ok`/`missing`/`corrupted`; Settings → Attachments → **Verify…** runs it across every attachment with a live progress bar and feeds the manager's per-row status icons (unverified/ok/missing-or-corrupted/check-failed)
+- Attachment manager ([guide](docs/ui-guide.md)): a full-width, scrollable row list (Insert/Open/Copy URL/References/**Replace…**/Delete per row), deduplicated to one row per sha even though the upload journal it's read from can record more than one row for the same attachment (a re-upload of identical bytes), paginated 50 rows at a time with Prev/**Page X of Y**/Next controls below the list (nothing renders there when everything fits on one page) so a vault with hundreds of committed attachments doesn't build hundreds of rows' worth of thumbnails, buttons and listeners in one render; the page resets to 1 on search/filter change or reopening the manager, and is clamped back into range — rather than reset — if a filter or a row deletion leaves it past the new last page; **References** expands every linking note as its own link with no truncation; **Replace…** uploads a new file, repoints every note across the vault that links to the old sha (via `GET /n/{slug}/resources/{sha}/refs`), and deletes the old attachment once every referencing note was rewritten — a note whose save conflicts (edited elsewhere, 412) is skipped and reported in the summary toast instead of clobbered, which also leaves the old attachment undeleted since it's still referenced; the new file need not be the same type (an image can be swapped for a non-image or vice versa, since the embed markup is rewritten to match); uploading a replacement that hashes to the same sha as the original (e.g. re-uploading it to repair a missing/corrupted blob) is reported as a no-op, not a failure, and still restores the blob; a rendered note's broken `<img>` (missing/corrupted resource) gets an inline recovery card offering the manager (pre-filtered to that sha) or its own **Replace…**, which shares the same vault-wide rewrite (and no-op/conflict handling) as the manager's button above — resources are content-addressed, so there's no in-place replace at the old URL
+- Import attachment resolution: importing a plain `.md`/`.txt` note resolves any attachment it references (markdown image/link syntax or a raw `<img src>`) that isn't already one of this notebook's own resource links — a same-named file dropped alongside the note is uploaded automatically, an external `http(s)` URL is fetched server-side (`POST /n/{slug}/resources/fetch`, through the same policy/quota/journal pipeline as a direct upload, SSRF-guarded and redirect-refusing — see [threat model](docs/threat-model.md)), and anything else prompts for a URL or a file to upload, or can be left untouched
+
+### Workspace UI
+
+- Web UI: notebook picker, sidebar, rendered note view
+- Workspace UI ([guide](docs/ui-guide.md)): create, rename/move and delete notes **and folders** from the sidebar (right-click or the ⋯ button), an always-visible **Trash section** in the sidebar (sibling of Daily Notes and Tags) listing every trashed note as a flat row with its days-until-delete, sortable by title (numeric-aware) or days left, with restore/delete-forever per row and a one-click empty-trash, collapsible folders with `[note count]` badges and a notes/folders total at the foot of the sidebar, per-folder emoji and name color stored server-side per notebook (`GET`/`PUT /n/{slug}/folder-prefs`, in `.notebook/folder-prefs.json`; follows a folder's rename/move, dropped on delete — session surface only, same as folder CRUD), sidebar on the left, right or hidden, dark/light/auto theme, a status bar (mode, line:column, total and selected words, characters, paragraphs, reading time, file size), and a phone layout with a slide-in sidebar drawer
+- Settings → Localization: a timezone override (any IANA zone, defaulting to the server's own, reported once over `/healthz`) applied to every date/time the UI displays; a language preference (English today, saved like every other setting, ready for translations later)
+- Settings → Plugins lists both built-in UI plugins (with per-notebook toggles) and the notebook's Lua plugins (with status and a Reload button)
+- **Offline reading** ([guide](docs/ui-guide.md#offline-mode)): a service worker keeps the app shell plus every note, folder tree and resized image (never the original file) you have opened in this browser, so they still open without a connection — **read-only**. While offline the top bar shows an *Offline — read-only* badge and every write is refused until the connection is back; nothing is edited or queued offline, so this is not a local replica (ADR `0001` stands). A note's **⟳ Reload** button refreshes its saved copy and Settings → Offline → **Clear cache** deletes them all; the service worker's cache write is awaited before a note's `fetch()` resolves, so the page is never racing its own write when it reads the cache right back. A persistent dot by the app title shows connectivity at a glance (green/red — unlike the badge above, it's always visible, not just while offline, and is backed by a small heartbeat pinging the server every 30s — paused in background tabs, with one ping on return — on top of the browser's own online/offline events), and each note's sidebar row carries its own cache-status dot — fresh (cached and at least as new as the server), stale (cached, but the server's copy has changed since) or uncached (never opened in this browser) — in the same fresh/stale/missing spirit as the attachment manager's own status icons above, though tracking the note's offline copy rather than an attachment's integrity. Settings → Offline also reports the offline cache's total size next to **Clear cache**
+
+### Plugins and integrations
+
 - **Built-in UI plugin system**: enable/disable per notebook from Settings → Plugins; three first-party plugins:
   - **HTML renderer** — `\`\`\`html` fenced blocks render as sandboxed `<iframe>` previews with a source/rendered toggle
   - **Calendar widget** — floating draggable monthly calendar, toggled from the top bar (📅)
   - **Pomodoro timer** — floating three-row timer (Work/Short/Long buttons, SVG ring, Start/Reset) with a session count (🍅); phase lengths (1–180 min each) and the sound / widget-flash notifications are configurable (⚙ in the widget) and saved to your plugin preferences, so they survive a restart. The countdown keeps running when the widget is hidden — the 🍅 button shows a running indicator and pops a "Time is up" dialog if a phase ends unseen
-- Settings → Plugins lists both built-in UI plugins (with per-notebook toggles) and the notebook's Lua plugins (with status and a Reload button)
-- Backups: `POST /n/{slug}/backup` writes a git bundle (`<stamp>-vault.bundle`) and a `VACUUM INTO` state snapshot (`<stamp>-state.db`) into `.notebook/backups/`; the run manifest (paths, SHAs, partial-failure notes) is the HTTP response body
-- Import/export: streaming tar.gz export; staged import with dry-run, per-item isolation, and SHA-256 idempotency
-- Scoped API tokens: hashed at rest, `resource:action[:qualifier]` grants, minted over the forward-auth surface, used against the bearer-authenticated `/api/v1` machine API (no CSRF — Authorization can't ride a cross-site request)
 - Sandboxed Lua plugins (gopher-lua): per-notebook `.notebook/plugins/<dir>/{plugin.toml,plugin.lua}`; commands, event hooks, kv, panels, frontmatter helpers; permission-checked capabilities, per-plugin VM behind one mutex, context timeouts, panic recovery, circuit breaker; a slow plugin delays itself and nothing else
 - Per-notebook event bus: coalesced bursts, actor/origin self-suppression, depth-limited chains — plugin and integration writes can never loop the app
 - Integrations: outbound signed webhooks from `.notebook/integrations/<name>.toml` (HMAC-SHA256, breaker, redirects refused); inbound HMAC-authenticated webhooks to `/hooks/{slug}/{name}` writing notes with `hook:` attribution; secrets in platform.db, rotation without reload; delivery depth carried across the HTTP round trip so an echo terminates
+- Per-notebook server-side circuit breaker: every `/n/{slug}/...` route, bearer-token `/api/v1/n/{slug}/...` route, and inbound `/hooks/{slug}/{name}` webhook trips after `NOTEROOT_BREAKER_THRESHOLD` consecutive 5xx responses, fails fast with `503` + `Retry-After` while open, half-opens for one probe after `NOTEROOT_BREAKER_COOLDOWN`, and closes on success; notebook create/rename/delete stay exempt so a tripped notebook can still be fixed or removed
+- Scoped API tokens: hashed at rest, `resource:action[:qualifier]` grants, minted over the forward-auth surface, used against the bearer-authenticated `/api/v1` machine API (no CSRF — Authorization can't ride a cross-site request); see [docs/api.md](docs/api.md) for the route/scope reference, locked-notebook behaviour and credential handling
 - Proof plugins in `plugins/` (copy into the notebook, hit reload): frontmatter tagger, status-bar word count, theme preference — rendered by the UI's plugin panel strip
 
-### Planned
+### Operations
 
-**Notes**
-- Virtual collections (folders already work)
-- Folder icons/colors synced through the server instead of per-browser storage
-
-**Search**
-- Optional semantic search via embeddings
-- Near-duplicate detection for notes (SimHash)
-
-**Safety**
-- Per-notebook circuit breakers (server-side)
-- `state.db` rebuild that also consults object storage
-
-**Operations**
-- Encrypted offsite backups with verification and scheduled restore drills
-- A global disk budget
-- Resumable import/export for very large notebooks
-- Diagnostics bundle and health page
+- Backups: `POST /n/{slug}/backup` writes a git bundle (`<stamp>-vault.bundle`) and a `VACUUM INTO` state snapshot (`<stamp>-state.db`) into `.notebook/backups/`; the run manifest (paths, SHAs, partial-failure notes) is the HTTP response body
+- Import/export: streaming tar.gz export; staged import with dry-run, per-item isolation, and SHA-256 idempotency
+- Diagnostics bundle: `POST /n/{slug}/diagnostics` returns a zip (`<slug>-diagnostics.zip`) with version/runtime info, per-notebook DB file sizes, vault row count, quota usage, circuit breaker state, a full goroutine dump, and recent warn/error log lines (`recent-errors.log`, with each line's attrs such as `err`, `notebook`, `path`, `request_id`; values capped at 1024 chars) — gated by the same per-notebook circuit breaker as other mutating routes, so a tripped notebook's request also fails fast with 503; a notebook whose state DB can't currently be opened still gets a 200 with a degraded report instead
+- Health page: `GET /admin/health` is a session-authenticated (not notebook-scoped) HTML page listing every notebook's breaker status (open/closed + strike/trip counts) and resource usage against its quota, plus a global quota summary line when `NOTEROOT_GLOBAL_QUOTA_BYTES` is enabled
 
 ## Architecture
 
@@ -276,7 +277,7 @@ Then:
 
 ```bash
 curl localhost:8080/healthz
-curl localhost:8080/api/v1/notebooks
+curl localhost:8080/readyz
 ```
 
 ### Container
@@ -293,7 +294,7 @@ Open `http://localhost:8080` in a browser. On the first visit with no data, a **
 
 The image is Alpine with `git` (vault autocommits and backup bundles shell out to it) and `ffmpeg`/`ffprobe` (image, video and audio transforms), runs as non-root uid 1000, and publishes `127.0.0.1:8080` only. `data/` is bind-mounted to `/data` — create it with `mkdir -p data` before the first start so Docker doesn't create it root-owned. Every variable in [Configuration](#configuration) is declared as an `ENV` with its documented default, so `docker inspect` shows the whole surface; the health check follows `NOTEROOT_LISTEN` rather than a hardcoded port.
 
-Auth defaults to `forward`: everything except `/healthz`, `/readyz`, and the static shell returns 401 until a proxy sets `X-Auth-User`. For a local look without a proxy, set `NOTEROOT_AUTH_MODE=none`. A containerized reverse proxy should attach to the `noteroot_default` network instead of going through the published port; TLS stays your proxy's job.
+Auth defaults to `forward`: everything except `/healthz`, `/readyz`, the static shell and the HMAC-signed `/hooks/...` receiver returns 401 until a proxy sets `X-Auth-User` (that includes `GET /api/v1/notebooks`). Set `NOTEROOT_TRUSTED_PROXIES` to your proxy's address so a client that reaches the port directly cannot supply that header itself. For a local look without a proxy, set `NOTEROOT_AUTH_MODE=none`. A containerized reverse proxy should attach to the `noteroot_default` network instead of going through the published port; TLS stays your proxy's job.
 
 #### Docker Compose examples
 
@@ -336,7 +337,7 @@ services:
       - "traefik.http.routers.noteroot.middlewares=my-forward-auth@file"
 ```
 
-CI (`.github/workflows/ci.yml`) runs the Go and web suites, lints the Dockerfile, smoke-tests the image — anonymous calls must 401 under `forward`, `/healthz`, `/api/v1/notebooks` and the shell must answer under `none` — then publishes to `ghcr.io/cforqol/noteroot`, tagged by branch, semver and sha.
+CI (`.github/workflows/ci.yml`) runs the Go and web suites, lints the Dockerfile, smoke-tests the image — anonymous calls must 401 under `forward`, `/healthz`, `/readyz` and the shell must answer under `forward` and `none` alike, and `/api/v1/notebooks` must answer under `none` — then publishes to `ghcr.io/cforqol/noteroot`, tagged by branch, semver and sha.
 
 ## Development
 
@@ -358,9 +359,10 @@ All configuration is environment variables.
 |---|---|---|
 | `NOTEROOT_DATA_DIR` | `$XDG_DATA_HOME/noteroot` | Absolute path. Holds all notebooks. |
 | `NOTEROOT_LISTEN` | `:8080` | Listen address. |
-| `NOTEROOT_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
+| `NOTEROOT_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. An invalid value logs a warning and falls back to `info`. `debug` adds one trace line per index build/update/search, git command, S3 request and plugin invocation, plus the request lines for health probes and static assets. |
 | `NOTEROOT_AUTH_MODE` | `forward` | Authentication mode. `forward` — a reverse proxy (e.g. Traefik) authenticates the user and sets the `X-Auth-User` request header; noteroot trusts that header. This is the right mode for Traefik/step-ca and similar setups — **you do not need to set this explicitly**, the default is already correct. `none` — no authentication at all; use only on localhost or behind a firewall you control. |
-| `NOTEROOT_PUBLIC_ORIGIN` | `` (same host) | The exact `scheme://host[:port]` that the browser uses to reach noteroot, e.g. `https://notes.example.com`. Used to validate the `Origin`/`Referer` header on every mutating request (CSRF protection). **With standard Traefik settings (`passHostHeader: true`, the default) you do not need to set this** — Traefik forwards the original `Host` header unchanged, so noteroot derives the allowed origin from the request itself. Only set it if your proxy rewrites or strips the `Host` header to an internal value (e.g. `noteroot:8080`); in that case the browser's `Origin: https://notes.example.com` would no longer match, and every save/create/delete would return 403 until you set this variable. See [docs/traefik-auth.md](docs/traefik-auth.md) for proxy setups and symptoms.|
+| `NOTEROOT_TRUSTED_PROXIES` | `` (unset: every peer trusted) | Comma-separated IPs/CIDRs (IPv4 or IPv6), or `none`, naming the peers allowed to supply `X-Forwarded-For`, `X-Real-IP` and `X-Auth-User`. **Unset keeps the legacy behaviour: every connecting peer is trusted.** When set, those headers are honoured only when the connecting peer (`remote_addr`) is listed; from any other peer they are ignored — `ip` falls back to the peer address, and an `X-Auth-User` identity is not accepted (401, the request line is Warn with `forwarded_identity_ignored=true`). `X-Forwarded-For` is then read right to left, skipping trusted hops; the first untrusted hop is the client. `none` trusts no peer. A malformed value fails startup; the `started` log line reports `trusted_proxies`. **Recommended in `forward` mode**, set to the proxy's address or network. |
+| `NOTEROOT_PUBLIC_ORIGIN` | `` (same host) | The exact `scheme://host[:port]` that the browser uses to reach noteroot, e.g. `https://notes.example.com`. Used to validate the `Origin`/`Referer` header on every mutating request (CSRF protection). **With standard Traefik settings (`passHostHeader: true`, the default) you do not need to set this** — Traefik forwards the original `Host` header unchanged, so noteroot derives the allowed origin from the request itself. Only set it if your proxy rewrites or strips the `Host` header to an internal value (e.g. `noteroot:8080`); in that case the browser's `Origin: https://notes.example.com` would no longer match, and every save/create/delete would return 403 until you set this variable. |
 | `NOTEROOT_S3_ENDPOINT` | `` (disabled) | S3-compatible endpoint URL. S3 config is all-or-nothing: all five `NOTEROOT_S3_*` required together. |
 | `NOTEROOT_S3_BUCKET` | `` | Bucket name. |
 | `NOTEROOT_S3_REGION` | `` | Region (part of the SigV4 scope; any value works for MinIO). |
@@ -369,11 +371,26 @@ All configuration is environment variables.
 | `NOTEROOT_S3_PATH_STYLE` | `false` | `true` = path-style URLs (MinIO), `false` = virtual-hosted (AWS). |
 | `NOTEROOT_S3_PRESIGN_TTL` | `` (empty = 15m) | Presigned upload/read URL lifetime (Go duration, capped at 168h). |
 | `NOTEROOT_QUOTA_BYTES` | `0` (unlimited) | Per-notebook storage quota in bytes; uploads past the quota fail with 507. |
+| `NOTEROOT_GLOBAL_QUOTA_BYTES` | `0` (unlimited) | Ceiling on resource storage (committed + in-flight reservations) summed across every notebook, on top of each notebook's own `NOTEROOT_QUOTA_BYTES`; uploads past it fail with 507. Covers the same resource/blob bytes `NOTEROOT_QUOTA_BYTES` already tracks — not a filesystem total of `NOTEROOT_DATA_DIR` (vault markdown, git history, and database files aren't counted). Must be >= 0. |
 | `NOTEROOT_GC_INTERVAL` | `24h` | How often the background resource GC sweep runs (Go duration). |
+| `NOTEROOT_BREAKER_THRESHOLD` | `5` | Consecutive 5xx responses on a notebook's routes before its circuit breaker trips open. Must be >= 1. |
+| `NOTEROOT_BREAKER_COOLDOWN` | `30s` | How long a tripped notebook circuit breaker stays open before half-opening for one probe request (Go duration). Must be positive. |
+| `NOTEROOT_TLS_CA_FILE` | `` (disabled) | Path to a PEM file of extra CA certificate(s) to trust for every outbound request this server makes to another service (Karakeep, Slink, S3-compatible storage). Added to the system trust pool, not a replacement for it — only needed behind a private/internal CA. |
+| `NOTEROOT_TLS_CLIENT_CERT_FILE` | `` (disabled) | Path to a PEM client certificate presented for mTLS on the same outbound requests. Must be set together with `NOTEROOT_TLS_CLIENT_KEY_FILE`. |
+| `NOTEROOT_TLS_CLIENT_KEY_FILE` | `` (disabled) | Path to the PEM private key matching `NOTEROOT_TLS_CLIENT_CERT_FILE`. |
 | `PUID` | `1000` | *(Docker only)* uid the server process runs as inside the container. Set to your host user's uid (`id -u`) so the container can write to a bind-mounted data directory. |
 | `PGID` | `1000` | *(Docker only)* gid the server process runs as inside the container. Set to your host user's gid (`id -g`). |
 
-**Authentication.** noteroot does not implement a login page or manage user passwords. It relies on an external reverse proxy (e.g. Traefik, Caddy, nginx) to perform authentication and set the `X-Auth-User` request header on success; noteroot trusts that header and strips any client-supplied value. Set `NOTEROOT_AUTH_MODE=none` for local development or trusted-LAN deployments where no proxy is involved. Mutations are CSRF-gated server-side (content-type gate + Origin/Referer allowlist; no CORS is ever granted, no application session cookie exists). `/healthz`, `/readyz`, and `GET /api/v1/notebooks` are deliberately **unauthenticated** so orchestrators and the first-run setup wizard can reach them directly.
+**Authentication.** noteroot does not implement a login page or manage user passwords. It relies on an external reverse proxy (e.g. Traefik, Caddy, nginx) to perform authentication and set the `X-Auth-User` request header on success; noteroot trusts that header as it arrives — it does not strip a client-supplied value itself, so the proxy must — and with `NOTEROOT_TRUSTED_PROXIES` set to the proxy's address, noteroot also refuses the header from any other peer, so a client that bypasses the proxy gets 401 instead of choosing its own identity (unset, every peer is trusted, as before). Set `NOTEROOT_AUTH_MODE=none` for local development or trusted-LAN deployments where no proxy is involved. Mutations are CSRF-gated server-side (content-type gate + Origin/Referer allowlist; no CORS is ever granted, no application session cookie exists). Only `/healthz`, `/readyz` and the static shell are deliberately **unauthenticated**, so orchestrators can reach them. `GET /api/v1/notebooks` requires authentication like every other API route (slugs, names and lock state are metadata about notes; behind forward-auth the browser request carries the identity anyway), so unauthenticated callers such as monitoring get 401 — probe `/readyz` instead. The route table is enforced by `internal/httpapi/route_audit_test.go`, which parses `server.go`:
+
+| Routes | Access |
+|---|---|
+| `GET /healthz`, `GET /readyz`, static shell `/` | open |
+| `POST /hooks/{slug}/{name}` | open to the network, HMAC-signed: a bad or missing signature is rejected, an unknown hook is 404 |
+| `/api/v1/n/{slug}/...` | bearer token with scopes (no forward-auth, no CSRF) |
+| everything else, including `GET /api/v1/notebooks` | forward-auth `X-Auth-User` (plus CSRF checks on mutations) |
+
+A browser that loads the shell without an authenticated identity shows "Could not start".
 
 **With Traefik (and most standard reverse proxies), you typically need zero noteroot-specific configuration** — `AUTH_MODE=forward` is the default, and `PUBLIC_ORIGIN` can be left unset as long as Traefik forwards the original `Host` header (`passHostHeader: true`, which is Traefik's default). noteroot then derives the CSRF allowlist from the request's own `Host` header, which already matches what the browser sends as `Origin`.
 
@@ -439,11 +456,7 @@ Full reference: `docs/architecture.md`. Also `docs/threat-model.md` and `docs/sc
 
 ## Contributing
 
-Single-maintainer project, but issues and patches are welcome. Before opening a PR:
-
-```bash
-make check
-```
+Single-maintainer project.
 
 Expect strict review on two things in particular: **atomic writes** and **failure containment**. Those are the properties the whole design rests on.
 

@@ -203,6 +203,35 @@ test.describe('drag-and-drop upload (local mode)', () => {
     const loaded = await img.evaluate((el) => el.complete && el.naturalWidth > 0);
     expect(loaded).toBe(true);
   });
+
+  test('clicking the rendered image opens a lightbox with the full-resolution image', async ({ page }) => {
+    await openEditor(page);
+    await dropFile(page, 'pic2.png', '', 'image/png');
+    await expect(page.locator('#editbody')).toHaveValue(
+      /\[pic2\.png\]\(\/n\/upnote\/resources\/[a-f0-9]{64}\)|!\[pic2\.png\]\(\/n\/upnote\/resources\/[a-f0-9]{64}\)/,
+      { timeout: 15000 },
+    );
+    await expect(page.locator('#savestate')).toHaveText('Saved.', { timeout: 15000 });
+
+    await page.reload();
+    await page.waitForFunction(() => {
+      const sel = document.getElementById('notebooks');
+      return sel && sel.options.length > 0;
+    }, { timeout: 10000 });
+    await page.selectOption('#notebooks', 'upnote');
+    await page.waitForSelector('.node', { timeout: 10000 });
+    await page.click('.node');
+
+    const img = page.locator('#note img[alt="pic2.png"]');
+    await expect(img).toBeVisible({ timeout: 10000 });
+    await img.click();
+
+    const lbImg = page.locator('#img-lightbox-img');
+    await expect(page.locator('#img-lightbox')).toBeVisible();
+    await expect(lbImg).toHaveAttribute('src', /\/n\/upnote\/resources\/[a-f0-9]{64}$/, { timeout: 10000 });
+    const loaded = await lbImg.evaluate((el) => el.complete && el.naturalWidth > 0);
+    expect(loaded).toBe(true);
+  });
 });
 
 test.describe('presign API (local mode)', () => {
@@ -268,5 +297,167 @@ test.describe('presign API (local mode)', () => {
     });
     expect(result.status).toBe(413);
     expect(result.body.error).toBeTruthy();
+  });
+});
+
+// Resumable chunked upload (#117): anything larger than one 4 MiB chunk
+// goes up through /n/{slug}/uploads in offset-fenced pieces, so a
+// dropped connection costs one chunk, not the whole transfer.
+test.describe('chunked upload of a large file (#117)', () => {
+  const MIB = 1024 * 1024;
+
+  // dropLargeFile builds a file of `size` bytes in the page and drops
+  // it on the editor. The bytes follow from size + salt alone, so the
+  // same salt is "the same file picked again", while the default gives
+  // every drop content the store has never seen (no dedup shortcut).
+  // Resolves to the file's sha256.
+  async function dropLargeFile(page, name, size, salt = Date.now()) {
+    return page.evaluate(async ({ name, size, salt }) => {
+      const bytes = new Uint8Array(size);
+      let x = (size ^ salt) >>> 0;
+      for (let i = 0; i < size; i++) {
+        x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+        bytes[i] = 32 + ((x >>> 16) % 95); // printable ASCII
+      }
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const sha = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], name, { type: 'text/plain' }));
+      const ev = new Event('drop', { bubbles: true, cancelable: true });
+      ev.dataTransfer = dt;
+      document.getElementById('editor').dispatchEvent(ev);
+      return sha;
+    }, { name, size, salt });
+  }
+
+  // watchUploads records every request to the chunked-upload routes as
+  // "METHOD path[@offset]" and lets a test decide the fate of each one
+  // that changes something. Recording listens to the page rather than
+  // the route: the status GET is answered through the service worker,
+  // which page.route() does not see.
+  async function watchUploads(page, decide = () => 'pass') {
+    const describe = (req) => {
+      const offset = req.headers()['x-noteroot-offset'];
+      const path = new URL(req.url()).pathname.replace(/\/uploads\/[A-Za-z0-9_-]+/, '/uploads/ID');
+      return `${req.method()} ${path}${offset === undefined ? '' : `@${Number(offset) / MIB}M`}`;
+    };
+    const seen = [];
+    const record = (req) => {
+      if (/\/n\/upnote\/uploads(\/|$)/.test(new URL(req.url()).pathname)) seen.push(describe(req));
+    };
+    page.on('request', record);
+    const counts = new Map();
+    await page.route('**/n/upnote/uploads**', async (route) => {
+      const entry = describe(route.request());
+      counts.set(entry, (counts.get(entry) || 0) + 1);
+      const verdict = decide(entry, counts.get(entry));
+      if (verdict === 'drop') {
+        // The connection dies before the request reaches the server.
+        await route.abort('connectionreset');
+      } else if (verdict === 'lose-answer') {
+        // The server gets and stores the chunk; the answer never arrives.
+        await route.fetch();
+        await route.abort('connectionreset');
+      } else if (verdict !== 'hang') {
+        // ('hang' is never answered: the page goes away mid-request.)
+        await route.continue();
+      }
+    });
+    return seen;
+  }
+
+  async function storedSha(page, sha) {
+    const res = await page.request.get(`${BASE}/n/upnote/resources/${sha}`);
+    expect(res.status()).toBe(200);
+    const { createHash } = await import('node:crypto');
+    return createHash('sha256').update(await res.body()).digest('hex');
+  }
+
+  test('survives dropped connections without resending what already arrived', async ({ page }) => {
+    await openEditor(page);
+    const seen = await watchUploads(page, (entry, nth) => {
+      if (entry === 'PATCH /n/upnote/uploads/ID@4M' && nth === 1) return 'drop';
+      if (entry === 'PATCH /n/upnote/uploads/ID@8M' && nth === 1) return 'lose-answer';
+      return 'pass';
+    });
+
+    // Every text the save-state line goes through.
+    await page.evaluate(() => {
+      window.__states = [];
+      const el = document.getElementById('savestate');
+      new MutationObserver(() => window.__states.push(el.textContent))
+        .observe(el, { childList: true, characterData: true, subtree: true });
+    });
+
+    const sha = await dropLargeFile(page, 'big.txt', 13 * MIB);
+
+    await expect(page.locator('#savestate')).toContainText('Uploaded big.txt', { timeout: 60000 });
+    // Progress was shown as the chunks went up: 4, 8, 12 and 13 of 13 MiB.
+    const states = await page.evaluate(() => window.__states);
+    for (const pct of [0, 30, 61, 92, 100]) expect(states).toContain(`Uploading big.txt… ${pct}%`);
+    await expect(page.locator('#editbody')).toHaveValue(new RegExp(`\\[big\\.txt\\]\\(/n/upnote/resources/${sha}\\)`));
+
+    expect(seen).toEqual([
+      'POST /n/upnote/uploads',
+      'PATCH /n/upnote/uploads/ID@0M',
+      'PATCH /n/upnote/uploads/ID@4M', // dropped before it was sent
+      'GET /n/upnote/uploads/ID', // "how much do you have?" -> 4M
+      'PATCH /n/upnote/uploads/ID@4M',
+      'PATCH /n/upnote/uploads/ID@8M', // stored, answer lost
+      'GET /n/upnote/uploads/ID', // -> 12M: the chunk is not sent again
+      'PATCH /n/upnote/uploads/ID@12M',
+      'POST /n/upnote/uploads/ID/complete',
+    ]);
+    // What landed in the store is byte-for-byte the file that was dropped.
+    expect(await storedSha(page, sha)).toBe(sha);
+  });
+
+  test('picking the same file after a reload continues where the upload stopped', async ({ page }) => {
+    await openEditor(page);
+    const salt = Date.now();
+    let firstVisit = true;
+    let reached;
+    const stuck = new Promise((resolve) => { reached = resolve; });
+    const seen = await watchUploads(page, (entry) => {
+      if (!firstVisit || entry !== 'PATCH /n/upnote/uploads/ID@4M') return 'pass';
+      reached();
+      return 'hang';
+    });
+    await dropLargeFile(page, 'resume.txt', 9 * MIB, salt);
+    await stuck;
+    expect(seen).toEqual([
+      'POST /n/upnote/uploads',
+      'PATCH /n/upnote/uploads/ID@0M',
+      'PATCH /n/upnote/uploads/ID@4M',
+    ]);
+
+    // The tab is reloaded with the second chunk still in flight: that
+    // request dies with the page and never reaches the server.
+    firstVisit = false;
+    await openEditor(page);
+    seen.length = 0;
+    const sha = await dropLargeFile(page, 'resume.txt', 9 * MIB, salt);
+
+    await expect(page.locator('#savestate')).toContainText('Uploaded resume.txt', { timeout: 60000 });
+    // No new upload was begun and the first 4 MiB were not sent again.
+    expect(seen).toEqual([
+      'GET /n/upnote/uploads/ID',
+      'PATCH /n/upnote/uploads/ID@4M',
+      'PATCH /n/upnote/uploads/ID@8M',
+      'POST /n/upnote/uploads/ID/complete',
+    ]);
+    expect(await storedSha(page, sha)).toBe(sha);
+  });
+
+  test('a file that fits in one chunk still goes up in a single request', async ({ page }) => {
+    await openEditor(page);
+    const seen = await watchUploads(page);
+    const single = page.waitForRequest((req) => req.method() === 'POST' && req.url().includes('/n/upnote/resources?filename=small.txt'));
+
+    await dropLargeFile(page, 'small.txt', 1 * MIB);
+
+    await single;
+    await expect(page.locator('#savestate')).toContainText('Uploaded small.txt', { timeout: 30000 });
+    expect(seen).toEqual([]);
   });
 });

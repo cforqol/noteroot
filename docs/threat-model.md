@@ -17,8 +17,11 @@ consequences for design decisions elsewhere.
 ## Adversaries
 
 1. **Network attacker** — mitigated by Traefik TLS. Assumes a valid cert chain.
-2. **Unauthenticated internet** — mitigated by forward-auth. Only `/healthz` and
-   `/readyz` are open, and they expose nothing sensitive.
+2. **Unauthenticated internet** — mitigated by forward-auth. Only `/healthz`,
+   `/readyz` and the static shell are open, and they expose nothing sensitive;
+   `POST /hooks/{slug}/{name}` is reachable but HMAC-signed. See "Route
+   access" below. A client that reaches noteroot without going through the
+   proxy can forge `X-Auth-User`; `NOTEROOT_TRUSTED_PROXIES` closes that.
 3. **Disk theft / decommissioned hardware** — partially mitigated. LUKS at
    rest is the operator's job; backups are plaintext local files
    (encrypted offsite backup is deferred), so anyone holding the disk
@@ -29,7 +32,18 @@ consequences for design decisions elsewhere.
 5. **Accidental user error** — trash instead of unlink, git history, conflict
    copies, no destructive merges, dry-run imports.
 6. **Bugs in our own code** — atomic writes, bounded failure domains,
-   per-notebook isolation, quarantine over repair.
+   per-notebook isolation (server-side circuit breaker after repeated
+   5xx failures), quarantine over repair.
+7. **Malicious imported note content** — a plain-markdown note import can
+   reference an attachment by an external URL, making its fetch
+   (`POST /n/{slug}/resources/fetch`, #107) the only outbound request in
+   the codebase whose target comes from content rather than admin config
+   (Karakeep/Slink/S3/webhooks all dial addresses an operator typed into
+   config). Mitigated by a dedicated SSRF guard: the dial is checked
+   against the DNS-resolved IP, not the hostname, immediately before
+   `connect(2)` (defeats DNS rebinding), rejecting loopback/private/
+   link-local (including the `169.254.169.254` cloud metadata address)/
+   unspecified/multicast ranges; redirects are never followed.
 
 ## Explicitly out of scope
 
@@ -60,5 +74,94 @@ consequences for design decisions elsewhere.
   token API where a path-qualified scope cannot describe a whole subtree. The
   UI renders every server- and user-supplied string with `textContent`;
   folder colors are validated as `#rrggbb` before they reach a style.
+- Every response carries a Content-Security-Policy (`default-src 'none'`,
+  `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`,
+  `style-src 'self'`, `frame-ancestors 'self'`; full header in
+  [architecture.md](architecture.md) §13–15). `'wasm-unsafe-eval'` is a
+  deliberate, narrow allowance: the browser cannot compile vim.wasm without
+  it, and it permits WebAssembly compilation only — JavaScript `eval` and
+  inline scripts stay blocked, so the sanitizer is still backed by a policy
+  that refuses injected script. `frame-ancestors 'self'`/
+  `X-Frame-Options: SAMEORIGIN` (not `'none'`/`DENY`) are a deliberate,
+  narrow allowance too: a note's PDF embed is a same-origin `<iframe>` and
+  Firefox's built-in PDF viewer refuses to render inside a frame that
+  disallows all framing, even same-origin (#121); a third-party page can
+  still not embed noteroot.
+- Offline reading (#118) leaves plaintext copies of every note, tree and
+  resized image opened in a browser in that browser's Cache Storage. They
+  are served by the service worker without contacting the server, so
+  forward-auth is not consulted for them, and they outlive the session
+  until Settings → Offline → *Clear cache* or the browser's own site-data
+  clearing removes them. Content behind a content lock is the exception: the
+  server marks every response it serves from behind an opened lock
+  (`X-Noteroot-Offline-Cache: deny`, also on a tree that lists an opened
+  folder's contents) and the worker never keeps those, a `423` evicts what
+  that request cached earlier, and engaging or re-engaging a lock purges the
+  whole notebook's copies — so locked content is not readable offline at
+  all. Otherwise the posture is that of
+  adversary 3: whoever holds the device's browser profile holds what was
+  read on it. Originals, exports and backups are never cached, and offline
+  is read-only — nothing is written or queued locally.
+- Error bodies and log lines are treated as a disclosure channel (#132). A
+  server-side failure answers with a fixed message (`store failed`,
+  `backup failed`, …, plus `no space left on device` or `timed out` when that
+  is the cause) and the full error goes to the log, tied to the response by
+  `X-Request-Id` — an arbitrary error's text carries filesystem paths.
+  Request URLs inside errors are cut to `scheme://host` before they are
+  logged or returned, because the URL is often the credential: a presigned
+  S3 link (signature, access key id), an integration's hook URL, an import
+  attachment's fetch target. The Debug traces follow the same rule — an S3
+  trace never carries the query string, a search trace only the query's
+  length. A failed plugin command answers a fixed `plugin command failed`
+  (plus `timed out` / `no space left on device` when that is the cause); the
+  Lua error text is logged at Error with `plugin`, `command`, `notebook` and
+  `request_id`, and is not part of the API contract. Archive read errors on
+  import follow the same rule: format errors (gzip, tar, flate, unexpected
+  EOF, body too large) keep the library's text, I/O errors answer `read
+  failed`. See [architecture.md](architecture.md),
+  "Logging".
+- The log is also somewhere untrusted text lands, so what reaches it is
+  bounded and attributed honestly. The request log's `user` is only an
+  identity forward-auth or a bearer token established, never a raw
+  `X-Auth-User` header on a route nothing authenticates or in auth mode
+  `none`; `ip` is what `X-Forwarded-For`/`X-Real-IP` claim and is a claim unless
+  `NOTEROOT_TRUSTED_PROXIES` is set: then the headers count only from a
+  listed peer, `X-Forwarded-For` is read right to left skipping trusted hops
+  (the first untrusted hop is the client), and any other peer's headers are
+  ignored, `ip` falling back to the peer. `remote_addr` is the peer that
+  actually connected. `POST /api/v1/client-errors` writes
+  browser-supplied text into the server log and, through the recent-errors
+  ring, into the diagnostics bundle: it requires the same access as any
+  mutation (forward-auth, CSRF checks), accepts one small fixed JSON shape
+  (8 KiB body; message clipped to 2048 bytes, page to 256), is limited to 30
+  requests per minute server-wide, and its text is JSON-escaped in the log
+  and quoted in `recent-errors.log`, so a report can neither forge a log
+  line nor flood the log. 4xx request lines (429 included) are limited to 20
+  Warn lines per minute per connecting peer (table bounded at 1024 peers), so
+  a client cannot flood the log with failed requests; the excess drops to
+  Debug, 401, 403 and 5xx are never limited, and the drop is announced once. A Lua plugin's `print` is bounded the same way
+  (4096 bytes per call, 50 lines per second per plugin).
+- Trusted proxies (#133). `NOTEROOT_TRUSTED_PROXIES` unset trusts every
+  peer — the legacy behaviour, kept so existing deployments do not break; it
+  is recommended to set it in forward mode. Set, an `X-Auth-User` from an
+  unlisted peer is not an identity: the request answers 401 and is logged at
+  Warn with `forwarded_identity_ignored=true`. `none` trusts no peer.
+
+## Route access
+
+Audited by `internal/httpapi/route_audit_test.go`, which parses `server.go`
+(#134):
+
+| Routes | Access |
+|---|---|
+| `GET /healthz`, `GET /readyz`, static shell `/` | open |
+| `POST /hooks/{slug}/{name}` | open to the network, HMAC-signed (bad/missing signature rejected, unknown hook 404) |
+| `/api/v1/n/{slug}/...` | bearer token with scopes |
+| everything else, including `GET /api/v1/notebooks` | forward-auth (+ CSRF checks on mutations) |
+
+`GET /api/v1/notebooks` requires auth because slugs, names and lock state are
+metadata about notes, and behind forward-auth the browser carries the identity
+anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
+
 - `/healthz` stays unauthenticated, accepting that it reveals that the service
   is running.

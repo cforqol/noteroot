@@ -19,6 +19,19 @@ export function exportFileName(slug, date = new Date()) {
 }
 
 /**
+ * File name for a sidebar multi-selection download. A single item uses
+ * its own name (matching the single-note "Download .md" naming); more
+ * than one falls back to the notebook slug and date, same shape as
+ * exportFileName.
+ */
+export function selectionFileName(slug, paths, date = new Date()) {
+  if (paths.length === 1) {
+    return `${baseName(paths[0].replace(/\/$/, '')).replace(/\.md$/, '')}.zip`;
+  }
+  return `${slug}-selection-${localDate(date)}.zip`;
+}
+
+/**
  * Counts per import status: {created, updated, skipped, error, files,
  * total}. Attachments (kind "resource") are counted apart as `files`
  * (new ones) so the note counts stay about notes; their failures still
@@ -75,4 +88,22 @@ export function downloadBlob(blob, filename, doc = document) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Trigger the browser's native download of a server URL through a
+ * temporary link, same as downloadBlob but for a URL rather than a
+ * Blob already in memory. Used for finished export jobs: a multi-GB
+ * archive streams straight to disk through the browser's own download
+ * manager (which resumes over Range on its own) instead of ever living
+ * in a JS Blob.
+ */
+export function downloadUrl(url, filename, doc = document) {
+  const a = doc.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.hidden = true;
+  doc.body.append(a);
+  a.click();
+  a.remove();
 }

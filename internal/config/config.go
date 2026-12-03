@@ -1,7 +1,10 @@
 package config
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -21,6 +24,10 @@ type Config struct {
 	LogLevel     string
 	AuthMode     AuthMode
 	PublicOrigin string
+	// TrustedProxies (NOTEROOT_TRUSTED_PROXIES) limits which connecting
+	// peers may supply X-Forwarded-For, X-Real-IP and X-Auth-User. Unset
+	// trusts every peer; see ProxyTrust.
+	TrustedProxies ProxyTrust
 
 	// Object storage (stage 7). When S3Endpoint is set, blobs are stored
 	// in S3-compatible storage instead of the local filesystem.
@@ -33,11 +40,44 @@ type Config struct {
 	// S3PresignTTL is how long presigned upload/read URLs live.
 	// 0 = default (15 minutes).
 	S3PresignTTL string
+	// S3SSE is the server-side encryption mode: "" (none), "AES256", or "aws:kms".
+	S3SSE string
+	// S3SSEKeyID is the KMS key ID used when S3SSE is "aws:kms". Empty = AWS-managed key.
+	S3SSEKeyID string
+
+	// Karakeep integration. When KarakeepURL and KarakeepKey are both set,
+	// the proxy endpoint is active and the editor archives pasted URLs automatically.
+	KarakeepURL string
+	KarakeepKey string
+
+	// Slink integration. When SlinkURL and SlinkKey are both set, image pastes
+	// and drops are uploaded to Slink instead of the local/S3 resource store.
+	SlinkURL string
+	SlinkKey string
+
+	// BackupSchedule is the interval between automatic backups (e.g. "24h").
+	// Empty or "0" disables scheduled backups.
+	BackupSchedule string
+
+	// TLS trust and mTLS for outbound requests this server makes to other
+	// services (Karakeep, Slink, S3-compatible storage): most deployments
+	// need none of this, it only matters behind a private CA or an
+	// mTLS-gated endpoint. TLSCAFile's certs are added to the system pool,
+	// not used in place of it. TLSClientCertFile/TLSClientKeyFile are a
+	// PEM certificate/key pair presented as the client identity; both or
+	// neither must be set.
+	TLSCAFile         string
+	TLSClientCertFile string
+	TLSClientKeyFile  string
 
 	// Stage 8: housekeeping and limits.
 
 	// QuotaBytes is the per-notebook storage limit in bytes. 0 = unlimited.
 	QuotaBytes int64
+	// GlobalQuotaBytes is a ceiling on total resource storage across every
+	// notebook combined (committed + in-flight reservations), on top of
+	// each notebook's own QuotaBytes. 0 = unlimited.
+	GlobalQuotaBytes int64
 	// GCInterval is how often the background GC sweep runs (e.g. "24h").
 	GCInterval string
 	// ReadTimeout is the maximum duration for reading the entire request, including the body.
@@ -49,9 +89,65 @@ type Config struct {
 	// IdleTimeout is the maximum amount of time to wait for the next request when keep-alive is enabled.
 	// Defaults to "60s" if not set.
 	IdleTimeout string
+	// UploadTimeout overrides ReadTimeout/WriteTimeout for the resource
+	// upload route only, where a large attachment on a slow connection
+	// can easily exceed the short general-purpose timeout above and get
+	// cut off mid-transfer (surfacing as a 504 to the client — #114).
+	// Defaults to "5m" if not set.
+	UploadTimeout string
 	// MaxHeaderBytes is the maximum size of the request headers.
 	// Defaults to 1 << 16 (65536) if not set.
 	MaxHeaderBytes int
+
+	// BreakerThreshold is the number of consecutive request failures
+	// (5xx) against one notebook before its circuit opens and further
+	// requests fail fast. Defaults to 5 if not set.
+	BreakerThreshold int
+	// BreakerCooldown is how long a tripped notebook breaker stays
+	// open before a single probe request is let through. Defaults to
+	// "30s" if not set.
+	BreakerCooldown string
+}
+
+// BuildTransport returns the http.RoundTripper outbound requests to
+// other services (Karakeep, Slink, S3-compatible storage) should use:
+// nil (meaning "use http.DefaultTransport") when neither TLSCAFile nor
+// TLSClientCertFile is set, otherwise a Transport cloned from the
+// default with TLSCAFile's certs added to the system trust pool and/or
+// TLSClientCertFile+TLSClientKeyFile presented as the client identity.
+// Called once at startup by the caller that validates Load()'s result
+// and again by whoever wires up the actual HTTP clients — cheap, and
+// keeps Config a plain, loggable data struct rather than one carrying
+// a live *http.Transport.
+func (c Config) BuildTransport() (http.RoundTripper, error) {
+	if c.TLSCAFile == "" && c.TLSClientCertFile == "" {
+		return nil, nil
+	}
+	tlsCfg := &tls.Config{}
+	if c.TLSCAFile != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		pem, err := os.ReadFile(c.TLSCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("NOTEROOT_TLS_CA_FILE: %w", err)
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("NOTEROOT_TLS_CA_FILE %q: no certificates found", c.TLSCAFile)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	if c.TLSClientCertFile != "" {
+		cert, err := tls.LoadX509KeyPair(c.TLSClientCertFile, c.TLSClientKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("NOTEROOT_TLS_CLIENT_CERT_FILE/NOTEROOT_TLS_CLIENT_KEY_FILE: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = tlsCfg
+	return tr, nil
 }
 
 // S3Enabled reports whether object storage is configured.
@@ -75,14 +171,33 @@ func Load() (Config, error) {
 		S3SecretKey:  env("NOTEROOT_S3_SECRET_KEY", ""),
 		S3PathStyle:  envBool("NOTEROOT_S3_PATH_STYLE", false),
 		S3PresignTTL: env("NOTEROOT_S3_PRESIGN_TTL", ""),
+		S3SSE:        env("NOTEROOT_S3_SSE", ""),
+		S3SSEKeyID:   env("NOTEROOT_S3_SSE_KEY_ID", ""),
 
-		QuotaBytes: envInt64("NOTEROOT_QUOTA_BYTES", 0),
-		GCInterval: env("NOTEROOT_GC_INTERVAL", "24h"),
+		KarakeepURL: env("NOTEROOT_KARAKEEP_URL", ""),
+		KarakeepKey: env("NOTEROOT_KARAKEEP_KEY", ""),
+
+		SlinkURL: env("NOTEROOT_SLINK_URL", ""),
+		SlinkKey: env("NOTEROOT_SLINK_KEY", ""),
+
+		BackupSchedule: env("NOTEROOT_BACKUP_SCHEDULE", ""),
+
+		TLSCAFile:         env("NOTEROOT_TLS_CA_FILE", ""),
+		TLSClientCertFile: env("NOTEROOT_TLS_CLIENT_CERT_FILE", ""),
+		TLSClientKeyFile:  env("NOTEROOT_TLS_CLIENT_KEY_FILE", ""),
+
+		QuotaBytes:       envInt64("NOTEROOT_QUOTA_BYTES", 0),
+		GlobalQuotaBytes: envInt64("NOTEROOT_GLOBAL_QUOTA_BYTES", 0),
+		GCInterval:       env("NOTEROOT_GC_INTERVAL", "24h"),
 
 		ReadTimeout:    env("NOTEROOT_READ_TIMEOUT", "10s"),
 		WriteTimeout:   env("NOTEROOT_WRITE_TIMEOUT", "10s"),
 		IdleTimeout:    env("NOTEROOT_IDLE_TIMEOUT", "60s"),
+		UploadTimeout:  env("NOTEROOT_UPLOAD_TIMEOUT", "5m"),
 		MaxHeaderBytes: envInt("NOTEROOT_MAX_HEADER_BYTES", 1<<16),
+
+		BreakerThreshold: envInt("NOTEROOT_BREAKER_THRESHOLD", 5),
+		BreakerCooldown:  env("NOTEROOT_BREAKER_COOLDOWN", "30s"),
 	}
 	if !strings.HasPrefix(c.DataDir, "/") {
 		return c, fmt.Errorf("NOTEROOT_DATA_DIR must be absolute, got %q", c.DataDir)
@@ -92,8 +207,16 @@ func Load() (Config, error) {
 	default:
 		return c, fmt.Errorf("unknown NOTEROOT_AUTH_MODE %q", c.AuthMode)
 	}
+	tp, err := ParseProxyTrust(os.Getenv("NOTEROOT_TRUSTED_PROXIES"))
+	if err != nil {
+		return c, err
+	}
+	c.TrustedProxies = tp
 	if c.QuotaBytes < 0 {
 		return c, fmt.Errorf("NOTEROOT_QUOTA_BYTES must be >= 0, got %d", c.QuotaBytes)
+	}
+	if c.GlobalQuotaBytes < 0 {
+		return c, fmt.Errorf("NOTEROOT_GLOBAL_QUOTA_BYTES must be >= 0, got %d", c.GlobalQuotaBytes)
 	}
 	if c.GCInterval != "" {
 		if _, err := time.ParseDuration(c.GCInterval); err != nil {
@@ -108,6 +231,38 @@ func Load() (Config, error) {
 		if d <= 0 {
 			return c, fmt.Errorf("NOTEROOT_S3_PRESIGN_TTL must be positive, got %q", c.S3PresignTTL)
 		}
+	}
+	switch c.S3SSE {
+	case "", "AES256", "aws:kms":
+	default:
+		return c, fmt.Errorf("NOTEROOT_S3_SSE must be AES256 or aws:kms, got %q", c.S3SSE)
+	}
+	if c.BackupSchedule != "" && c.BackupSchedule != "0" {
+		if _, err := time.ParseDuration(c.BackupSchedule); err != nil {
+			return c, fmt.Errorf("bad NOTEROOT_BACKUP_SCHEDULE %q: %w", c.BackupSchedule, err)
+		}
+	}
+	if c.BreakerThreshold < 1 {
+		return c, fmt.Errorf("NOTEROOT_BREAKER_THRESHOLD must be >= 1, got %d", c.BreakerThreshold)
+	}
+	if c.BreakerCooldown != "" {
+		if d, err := time.ParseDuration(c.BreakerCooldown); err != nil {
+			return c, fmt.Errorf("bad NOTEROOT_BREAKER_COOLDOWN %q: %w", c.BreakerCooldown, err)
+		} else if d <= 0 {
+			return c, fmt.Errorf("NOTEROOT_BREAKER_COOLDOWN must be positive, got %q", c.BreakerCooldown)
+		}
+	}
+	if (c.KarakeepURL == "") != (c.KarakeepKey == "") {
+		return c, fmt.Errorf("NOTEROOT_KARAKEEP_URL and NOTEROOT_KARAKEEP_KEY must be set together")
+	}
+	if (c.SlinkURL == "") != (c.SlinkKey == "") {
+		return c, fmt.Errorf("NOTEROOT_SLINK_URL and NOTEROOT_SLINK_KEY must be set together")
+	}
+	if (c.TLSClientCertFile == "") != (c.TLSClientKeyFile == "") {
+		return c, fmt.Errorf("NOTEROOT_TLS_CLIENT_CERT_FILE and NOTEROOT_TLS_CLIENT_KEY_FILE must be set together")
+	}
+	if _, err := c.BuildTransport(); err != nil {
+		return c, err
 	}
 	// S3 config must be all-or-nothing.
 	s3Fields := map[string]string{

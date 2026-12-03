@@ -3,14 +3,24 @@ package state
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
 
 const dsnSuffix = "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+
+var pkgLog atomic.Pointer[slog.Logger]
+
+// SetLogger installs the logger OpenDB reports a corrupt-database
+// quarantine through. It is package-level because most callers throw
+// away Open's `rebuilt` flag, which made losing identities, locks and
+// journal data a completely silent event. nil disables reporting.
+func SetLogger(l *slog.Logger) { pkgLog.Store(l) }
 
 // openLocks serializes Open per database path. Two concurrent opens of
 // the same file race the migration transactions: a deferred read
@@ -69,6 +79,10 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 		}
 		out = &DB{raw}
 		rebuilt = true
+		if l := pkgLog.Load(); l != nil {
+			l.Error("database failed its integrity check; quarantined and rebuilt empty",
+				"db", path, "quarantined_to", path+".corrupt")
+		}
 	}
 	if err := migrate(ctx, out.DB); err != nil {
 		_ = out.Close()

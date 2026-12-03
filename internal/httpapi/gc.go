@@ -37,7 +37,7 @@ func (s *Server) sweepBlobs(nb *notebooks.Notebook, store resources.Store, journ
 	}
 	n, err := store.GC(gcGrace, live)
 	if err != nil {
-		s.log.Warn("gc: store failed", "notebook", nb.Manifest.Slug, "err", err)
+		s.log.Error("gc: store failed", "notebook", nb.Manifest.Slug, "err", err)
 		return 0
 	}
 	return n
@@ -104,14 +104,20 @@ func (s *Server) runGCSweep() {
 			s.log.Warn("gc sweep: open failed", "notebook", nb.Manifest.Slug, "err", err)
 			continue
 		}
-		journalN, _ := journal.GC(gcGrace)
+		journalN, jerr := journal.GC(gcGrace)
+		if jerr != nil {
+			s.log.Warn("gc: journal sweep failed", "notebook", nb.Manifest.Slug, "err", jerr)
+		}
 		blobN := s.sweepBlobs(nb, store, journal)
+		uploadsN := s.sweepUploads(nb, journal)
 		cleanup()
-		if journalN > 0 || blobN > 0 {
+		transfersN := s.sweepTransfers(nb) + uploadsN
+		if journalN > 0 || blobN > 0 || transfersN > 0 {
 			s.log.Info("gc sweep",
 				"notebook", nb.Manifest.Slug,
 				"journal_entries_removed", journalN,
 				"blobs_removed", blobN,
+				"transfer_jobs_removed", transfersN,
 			)
 		}
 	}

@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +37,19 @@ func (s *Server) resourcePolicy() resources.Policy {
 func (s *Server) openResources(ctx context.Context, nb *notebooks.Notebook) (
 	resources.Store, *resources.Journal, func(), error,
 ) {
+	store, journal, cleanup, err := s.openResourcesRaw(ctx, nb)
+	if err != nil {
+		// Handlers turn this into a bare "resources unavailable" 500;
+		// this is where an unreachable S3 or an unopenable state DB
+		// leaves its only server-side trace.
+		s.log.Error("open resources failed", "notebook", nb.Manifest.Slug, "err", err)
+	}
+	return store, journal, cleanup, err
+}
+
+func (s *Server) openResourcesRaw(ctx context.Context, nb *notebooks.Notebook) (
+	resources.Store, *resources.Journal, func(), error,
+) {
 	s3Cfg := resources.S3Config{
 		Endpoint:  s.cfg.S3Endpoint,
 		Bucket:    s.cfg.S3Bucket,
@@ -42,16 +57,23 @@ func (s *Server) openResources(ctx context.Context, nb *notebooks.Notebook) (
 		AccessKey: s.cfg.S3AccessKey,
 		SecretKey: s.cfg.S3SecretKey,
 		PathStyle: s.cfg.S3PathStyle,
+		SSE:       s.cfg.S3SSE,
+		SSEKeyID:  s.cfg.S3SSEKeyID,
+		Transport: s.transport,
 	}
 	store, err := resources.NewStore(nb.Layout.Resources(), s3Cfg)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open store: %w", err)
 	}
-	db, _, err := state.Open(ctx, nb.Layout.StateDB())
+	store = resources.BindRequest(store, ctx)
+	db, rebuilt, err := state.Open(ctx, nb.Layout.StateDB())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open state: %w", err)
 	}
 	journal := resources.NewJournal(db.DB)
+	if rebuilt {
+		s.reconcileAfterRebuild(ctx, nb, journal, store)
+	}
 	cleanup := func() { _ = db.Close() }
 	return store, journal, cleanup, nil
 }
@@ -91,14 +113,16 @@ func (s *Server) fitsQuota(ctx context.Context, journal *resources.Journal, size
 	return nil
 }
 
-// reserveQuota atomically checks the quota and journals a pending
-// reservation of checkSize. The mutex makes check+Begin one
-// reservation window across every upload path, so two racing requests
-// can never both pass the same free-space check. Returns
+// reserveQuota atomically checks both the per-notebook and global
+// quotas and journals a pending reservation of checkSize. The mutex
+// makes check+Begin one reservation window across every upload path
+// for every notebook — not just this one — so two racing requests,
+// even against different notebooks, can never both pass the same
+// free-space check against the global ceiling. Returns
 // ErrQuotaExceeded when it does not fit; the entry ID is valid only on
 // success.
 func (s *Server) reserveQuota(ctx context.Context, journal *resources.Journal, filename, mime string, checkSize int64) (string, error) {
-	if s.cfg.QuotaBytes <= 0 {
+	if s.cfg.QuotaBytes <= 0 && s.cfg.GlobalQuotaBytes <= 0 {
 		return journal.Begin(filename, checkSize, mime)
 	}
 	s.uploadMu.Lock()
@@ -106,12 +130,63 @@ func (s *Server) reserveQuota(ctx context.Context, journal *resources.Journal, f
 	if err := s.fitsQuota(ctx, journal, checkSize); err != nil {
 		return "", err
 	}
+	if err := s.fitsGlobalQuota(ctx, checkSize); err != nil {
+		return "", err
+	}
 	return journal.Begin(filename, checkSize, mime)
 }
 
 // ErrQuotaExceeded is returned by reserveQuota when the upload would
-// not fit; the HTTP layer maps it to 507.
+// not fit a notebook's own quota or the global one; the HTTP layer
+// maps it to 507.
 var ErrQuotaExceeded = errors.New("quota exceeded")
+
+// fitsGlobalQuota reports ErrQuotaExceeded when size more bytes would
+// pass NOTEROOT_GLOBAL_QUOTA_BYTES: committed + reserved bytes summed
+// across every notebook's own resource journal, on top of (not
+// instead of) each notebook's individual QuotaBytes. Same best-effort
+// posture as fitsQuota: a storage error is logged and treated as
+// "fits" rather than failing the request. Callers must hold uploadMu
+// when the answer feeds a reservation.
+func (s *Server) fitsGlobalQuota(ctx context.Context, size int64) error {
+	if s.cfg.GlobalQuotaBytes <= 0 {
+		return nil
+	}
+	used, reserved := s.globalUsedAndReserved(ctx)
+	if used+reserved+size > s.cfg.GlobalQuotaBytes {
+		return fmt.Errorf("%w: %d of %d bytes used globally", ErrQuotaExceeded, used+reserved, s.cfg.GlobalQuotaBytes)
+	}
+	return nil
+}
+
+// globalUsedAndReserved sums committed and in-flight resource bytes
+// across every notebook's own journal — the basis for the global
+// disk budget. A notebook whose state DB cannot be opened right now
+// is skipped and logged rather than failing the caller: availability
+// wins over precise accounting, same as fitsQuota degrades under DB
+// trouble. Each notebook's journal is opened and closed fresh, even
+// the caller's own notebook (already open elsewhere in the request):
+// that's a redundant but harmless extra connection, and far simpler
+// than threading the caller's already-open journal through here.
+func (s *Server) globalUsedAndReserved(ctx context.Context) (used, reserved int64) {
+	cutoff := s.quotaCutoff()
+	for _, nb := range s.reg.List() {
+		db, _, err := state.Open(ctx, nb.Layout.StateDB())
+		if err != nil {
+			s.log.Warn("global quota: state open failed", "notebook", nb.Manifest.Slug, "err", err)
+			continue
+		}
+		u, r, err := resources.NewJournal(db.DB).QuotaSnapshot(ctx, cutoff)
+		_ = db.Close()
+		if err != nil {
+			s.log.Warn("global quota: snapshot failed", "notebook", nb.Manifest.Slug, "err", err)
+			continue
+		}
+		used += u
+		reserved += r
+	}
+	return used, reserved
+}
 
 // uploadResource handles POST /n/{slug}/resources.
 //
@@ -122,6 +197,8 @@ var ErrQuotaExceeded = errors.New("quota exceeded")
 // The flow is: policy → journal.Begin → store.Put → journal.Commit.
 // Any failure aborts the journal entry and returns a structured error.
 func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
+	s.extendUploadDeadline(w)
+
 	nb, ok := s.reg.Get(r.PathValue("slug"))
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
@@ -176,7 +253,14 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 		}
 		size = r.ContentLength
 		mime = r.Header.Get("Content-Type")
-		if mime == "" {
+		// The client sends file.type verbatim, which browsers leave ""
+		// (not "application/octet-stream") when they don't recognize an
+		// extension — but app.js's uploadResource() substitutes
+		// "application/octet-stream" client-side for that empty case,
+		// so both must fall back to sniffing by extension here, same as
+		// the multipart branch above, or audio/video files land with no
+		// MIME a player (or the image lightbox) can recognize.
+		if mime == "" || mime == "application/octet-stream" {
 			mime = resources.SniffMIME(filename)
 		}
 		maxSize := policy.MaxSize
@@ -190,14 +274,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	// Policy check.
 	sanitizedName, err := policy.Validate(filename, size, mime)
 	if err != nil {
-		status := http.StatusBadRequest
-		switch {
-		case errors.Is(err, resources.ErrTooLarge):
-			status = http.StatusRequestEntityTooLarge
-		case errors.Is(err, resources.ErrBadMIME), errors.Is(err, resources.ErrBadName):
-			status = http.StatusUnsupportedMediaType
-		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -225,22 +302,40 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	// Store the blob.
 	sha, storedSize, created, err := store.Put(src)
 	if err != nil {
-		_ = journal.Abort(entryID)
-		status := http.StatusInternalServerError
-		if strings.Contains(err.Error(), "write:") || strings.Contains(err.Error(), "hash:") {
-			status = http.StatusBadGateway
-		}
-		writeJSON(w, status, map[string]string{"error": "store failed: " + err.Error()})
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
+		s.serverError(w, r, storeErrorStatus(err), "store failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
 
 	// Verify size matches what policy allowed (guards against a lying
 	// Content-Length that snuck past MaxBytesReader).
 	if size > 0 && storedSize != size {
-		_ = store.Delete(sha)
-		_ = journal.Abort(entryID)
+		if created {
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", store.Delete(sha), "sha", sha)
+		}
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": fmt.Sprintf("size mismatch: declared %d, stored %d", size, storedSize),
+		})
+		return
+	}
+
+	// Corruption check (#114): the client may already have computed a
+	// sha256 of the file locally (app.js's presignUpload() does this to
+	// probe for dedup/S3 even when the eventual upload is a direct
+	// server-side one) and declares it here. store.Put's sha is derived
+	// from the bytes actually received, so comparing the two catches a
+	// transfer mangled in flight that a size check alone would miss.
+	// Only delete the just-written blob (created) — never a dedup hit,
+	// which is unrelated pre-existing content that happens to share the
+	// (wrong) hash the corrupted bytes landed on.
+	if want := strings.ToLower(r.Header.Get("X-Content-SHA256")); want != "" && want != sha {
+		if created {
+			s.undo(r.Context(), r.PathValue("slug"), "blob delete", store.Delete(sha), "sha", sha)
+		}
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "upload corrupted in transit: checksum mismatch, please retry",
 		})
 		return
 	}
@@ -255,7 +350,7 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := journal.Commit(entryID, sha); err != nil {
 		// The blob is stored; commit failure is a DB issue, not a user error.
-		s.log.Warn("journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
+		s.log.Error("journal commit failed", "notebook", nb.Manifest.Slug, "sha", sha, "err", err)
 	}
 
 	s.emit(r, nb, "resource.upload", sanitizedName, map[string]any{"sha": sha, "size": storedSize, "created": created})
@@ -396,12 +491,19 @@ func (s *Server) resourceStats(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.S3Enabled() {
 		backend = "s3"
 	}
+	var globalUsed, globalReserved int64
+	if s.cfg.GlobalQuotaBytes > 0 {
+		globalUsed, globalReserved = s.globalUsedAndReserved(r.Context())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"backend":       backend,
-		"journal":       counts,
-		"usedBytes":     used,
-		"reservedBytes": reserved,
-		"quotaBytes":    s.cfg.QuotaBytes,
+		"backend":             backend,
+		"journal":             counts,
+		"usedBytes":           used,
+		"reservedBytes":       reserved,
+		"quotaBytes":          s.cfg.QuotaBytes,
+		"globalUsedBytes":     globalUsed,
+		"globalReservedBytes": globalReserved,
+		"globalQuotaBytes":    s.cfg.GlobalQuotaBytes,
 	})
 }
 
@@ -429,7 +531,7 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Soft-mark in the journal so the audit trail is preserved.
-	_ = journal.MarkDeleted(sha)
+	s.undo(r.Context(), r.PathValue("slug"), "journal mark deleted", journal.MarkDeleted(sha), "sha", sha)
 	s.emit(r, nb, "resource.delete", sha, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": sha})
 }
@@ -481,14 +583,7 @@ func (s *Server) presignUpload(w http.ResponseWriter, r *http.Request) {
 	policy := s.resourcePolicy()
 	_, err := policy.Validate(req.Filename, req.Size, req.MIME)
 	if err != nil {
-		status := http.StatusBadRequest
-		switch {
-		case errors.Is(err, resources.ErrTooLarge):
-			status = http.StatusRequestEntityTooLarge
-		case errors.Is(err, resources.ErrBadMIME), errors.Is(err, resources.ErrBadName):
-			status = http.StatusUnsupportedMediaType
-		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -509,6 +604,10 @@ func (s *Server) presignUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.fitsQuota(r.Context(), journal, checkSize); err != nil {
+		writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.fitsGlobalQuota(r.Context(), checkSize); err != nil {
 		writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": err.Error()})
 		return
 	}
@@ -551,8 +650,8 @@ func (s *Server) presignUpload(w http.ResponseWriter, r *http.Request) {
 
 	uploadURL, err := s3Store.Presign(http.MethodPut, req.SHA, ttl)
 	if err != nil {
-		_ = journal.Abort(entryID)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "presign failed: " + err.Error()})
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
+		s.serverError(w, r, http.StatusInternalServerError, "presign failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
 
@@ -597,7 +696,7 @@ func (s *Server) confirmUpload(w http.ResponseWriter, r *http.Request) {
 	defer cleanup()
 
 	if !store.Has(req.SHA) {
-		_ = journal.Abort(req.EntryID)
+		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(req.EntryID), "entry", req.EntryID)
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "blob not found in store"})
 		return
 	}
@@ -654,6 +753,60 @@ func (s *Server) presignRead(w http.ResponseWriter, r *http.Request) {
 		"url":       readURL,
 		"expiresIn": int(ttl.Seconds()),
 	})
+}
+
+// verifyResource serves GET /n/{slug}/resources/{sha}/verify — recomputes
+// the blob's sha256 by streaming it from the store and compares it to the
+// requested sha (which is also the content key), so a bit-rotted or
+// truncated blob is caught even though Has/Size alone would not notice.
+//
+// Response (200):
+//
+//	{"sha":"...", "status":"ok"|"missing"|"corrupted", "size":1234}
+//
+// size is the number of bytes actually read; for "missing" it is 0, and
+// for "corrupted" it is however many bytes were there (which may differ
+// from what the journal recorded).
+func (s *Server) verifyResource(w http.ResponseWriter, r *http.Request) {
+	nb, ok := s.reg.Get(r.PathValue("slug"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return
+	}
+	sha := strings.ToLower(r.PathValue("sha"))
+	if !resources.ValidSHA(sha) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sha"})
+		return
+	}
+	store, _, cleanup, err := s.openResources(r.Context(), nb)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resources unavailable"})
+		return
+	}
+	defer cleanup()
+
+	rc, err := store.Get(sha)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			writeJSON(w, http.StatusOK, map[string]any{"sha": sha, "status": "missing", "size": 0})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read failed"})
+		return
+	}
+	defer func() { _ = rc.Close() }()
+
+	h := sha256.New()
+	n, err := io.Copy(h, rc)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read failed"})
+		return
+	}
+	status := "ok"
+	if hex.EncodeToString(h.Sum(nil)) != sha {
+		status = "corrupted"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sha": sha, "status": status, "size": n})
 }
 
 // listResourceRefs serves GET /n/{slug}/resources/{sha}/refs.

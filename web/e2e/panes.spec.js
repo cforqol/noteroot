@@ -90,7 +90,7 @@ test('the caret next to + opens New note / New folder / Import file', async ({ p
   await expect(page.locator('#new-folder')).toBeHidden();
   await page.click('#new-more');
   await expect(page.locator('#new-more')).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('.ctx-menu .ctx-item')).toHaveText(['New note', 'New note from template…', 'New folder', 'Import file…']);
+  await expect(page.locator('.ctx-menu .ctx-item')).toHaveText(['New note', 'New note from template…', 'New note from URL…', 'New folder', 'Import file…']);
   await page.keyboard.press('Escape');
   await expect(page.locator('.ctx-menu')).toHaveCount(0);
 });
@@ -99,6 +99,9 @@ test('Esc in the plain-text editor saves and closes it', async ({ page }) => {
   await openApp(page);
   await row(page, 'a.md').click();
   await page.click('#editbtn');
+  // press() does not wait for the editor to be on screen: keys sent while
+  // it is still opening land on the page instead, and Esc closes the note.
+  await expect(page.locator('#editbody')).toBeVisible();
   await page.locator('#editbody').press('Control+End');
   await page.locator('#editbody').pressSequentially('added by esc');
   await page.keyboard.press('Escape');
@@ -213,19 +216,66 @@ test('the attachments manager lists, filters, uploads and closes on Esc', async 
     { name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') },
   ]);
-  await expect(page.locator('.attach-card')).toHaveCount(2);
+  await expect(page.locator('.attach-row')).toHaveCount(2);
   await expect(page.locator('#attachments-summary')).toHaveText('2 of 2 files');
 
   await page.fill('#attachments-search', 'notes');
-  await expect(page.locator('.attach-card')).toHaveCount(1);
+  await expect(page.locator('.attach-row')).toHaveCount(1);
   await expect(page.locator('.attach-name')).toHaveText('notes.txt');
   await page.fill('#attachments-search', '');
   await page.selectOption('#attachments-filter', 'image');
   await expect(page.locator('.attach-name')).toHaveText('pixel.png');
 
-  await page.locator('.attach-card .btn', { hasText: 'References' }).click();
-  await expect(page.locator('.attach-refs')).toHaveText('Used in: none');
+  await page.locator('.attach-row .btn', { hasText: 'References' }).click();
+  await expect(page.locator('.attach-refs-count')).toHaveText('Used in: none');
 
   await page.keyboard.press('Escape');
   await expect(page.locator('#attachments-modal')).toBeHidden();
+});
+
+test('a large picture pasted into the second pane uploads in chunks and shows its progress there (#117)', async ({ page }) => {
+  await openApp(page);
+  await row(page, 'a.md').click();
+  await expect(page.locator('#note')).toContainText('first note');
+  await row(page, 'c.md').click({ button: 'right' });
+  await page.locator('.ctx-menu .ctx-item', { hasText: 'Open in split pane' }).click();
+  await page.click('#split-edit');
+  await expect(page.locator('#split-body')).toBeVisible();
+
+  const chunks = [];
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH' && req.url().includes(`/n/${SLUG}/uploads/`)) {
+      chunks.push(Number(req.headers()['x-noteroot-offset']));
+    }
+  });
+  // Every text the second pane's save-state line goes through.
+  await page.evaluate(() => {
+    window.__splitStates = [];
+    const el = document.getElementById('split-savestate');
+    new MutationObserver(() => window.__splitStates.push(el.textContent))
+      .observe(el, { childList: true, characterData: true, subtree: true });
+  });
+
+  // A 5 MiB picture: a real 1x1 PNG padded out past one 4 MiB chunk,
+  // ending in fresh random bytes so the store has never seen it before.
+  await page.evaluate(() => {
+    const png = Uint8Array.from(atob(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+    const bytes = new Uint8Array(5 * 1024 * 1024);
+    bytes.set(png);
+    crypto.getRandomValues(bytes.subarray(bytes.length - 16));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], 'diagram.png', { type: 'image/png' }));
+    document.getElementById('split-body').dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+
+  await expect(page.locator('#split-savestate')).toContainText('Uploaded diagram.png', { timeout: 30000 });
+  await expect(page.locator('#split-body')).toHaveValue(
+    new RegExp(`!\\[diagram\\.png\\]\\(/n/${SLUG}/resources/[a-f0-9]{64}\\)`));
+  expect(chunks).toEqual([0, 4 * 1024 * 1024]);
+  const states = await page.evaluate(() => window.__splitStates);
+  expect(states).toContain('Uploading diagram.png… 0%');
+  expect(states).toContain('Uploading diagram.png… 80%');
+  expect(states).toContain('Uploading diagram.png… 100%');
 });

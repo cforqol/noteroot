@@ -1,17 +1,21 @@
 import {
   THEMES, PLACEMENTS, getTheme, setTheme, nextTheme, applyTheme,
   getPlacement, setPlacement, togglePlacement, applyPlacement,
-  getDecorations, setDecoration, moveFolderPrefs, removeFolderPrefs,
+  moveFolderPrefs, removeFolderPrefs,
   getCollapsed, setCollapsed, replaceCollapsed,
   getHomepage, setHomepage,
   SETTINGS, getSetting, setSetting, getSettings,
   STATUS_FIELDS, getStatusFields, setStatusField,
   isHelpSeen, markHelpSeen, resetPreferences, listDrafts, clearDrafts,
   exportPreferences, importPreferences,
-  getTagsCollapsed, setTagsCollapsed, getVimrc, setVimrc,
+  getTagsCollapsed, setTagsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
+  getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getBookmarks, addBookmark, removeBookmark, toggleBookmark,
+  SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
+  getLastNotebook, setLastNotebook,
   DEFAULT_KEYBINDINGS, KEYBINDING_LABELS, getKeybindings, setKeybinding,
   resetKeybindings, matchesBinding,
+  formatDateTime, formatTime,
 } from '../../lib/prefs.js';
 
 const broken = {
@@ -29,8 +33,10 @@ describe('theme', () => {
     localStorage.setItem('nr.theme', 'garbage');
     expect(getTheme()).toBe('auto');
   });
-  test('nextTheme cycles auto > light > dark', () => {
-    expect(THEMES.map((t) => nextTheme(t))).toEqual(['light', 'dark', 'auto']);
+  test('nextTheme cycles auto > light > dark > solarized-light > solarized-dark > auto', () => {
+    expect(THEMES.map((t) => nextTheme(t))).toEqual([
+      'light', 'dark', 'solarized-light', 'solarized-dark', 'auto',
+    ]);
     expect(nextTheme('bogus')).toBe('auto');
   });
   test('applyTheme sets/removes data-theme', () => {
@@ -39,6 +45,10 @@ describe('theme', () => {
     expect(document.documentElement.dataset.userTheme).toBe('dark');
     applyTheme('light');
     expect(document.documentElement.dataset.theme).toBe('light');
+    applyTheme('solarized-light');
+    expect(document.documentElement.dataset.theme).toBe('solarized-light');
+    applyTheme('solarized-dark');
+    expect(document.documentElement.dataset.theme).toBe('solarized-dark');
     applyTheme('auto');
     expect(document.documentElement.dataset.theme).toBeUndefined();
     expect(document.documentElement.dataset.userTheme).toBe('auto');
@@ -76,41 +86,12 @@ describe('tree placement', () => {
   });
 });
 
-describe('folder decorations', () => {
-  test('set / get / sanitise / clear', () => {
-    expect(getDecorations('nb')).toEqual({});
-    expect(setDecoration('nb', 'work', { emoji: ' 💼 ', color: '#AABBCC' })).toEqual({ emoji: '💼', color: '#aabbcc' });
-    expect(getDecorations('nb')).toEqual({ work: { emoji: '💼', color: '#aabbcc' } });
-    expect(setDecoration('nb', 'work', { emoji: 'x'.repeat(40), color: 'red; background:url(x)' }).emoji).toHaveLength(16);
-    expect(getDecorations('nb').work.color).toBe('');
-    setDecoration('nb', 'work', {});
-    expect(getDecorations('nb')).toEqual({});
-    setDecoration('nb', 'other', undefined);
-    expect(getDecorations('nb')).toEqual({});
-  });
-  test('notebooks are independent; corrupt storage is tolerated', () => {
-    setDecoration('a', 'f', { emoji: '1' });
-    expect(getDecorations('b')).toEqual({});
-    localStorage.setItem('nr.folderDeco', '{not json');
-    expect(getDecorations('a')).toEqual({});
-    localStorage.setItem('nr.folderDeco', '[1,2]');
-    expect(getDecorations('a')).toEqual({});
-    localStorage.setItem('nr.folderDeco', JSON.stringify({ a: 'oops' }));
-    expect(getDecorations('a')).toEqual({});
-  });
+describe('folder tree state (collapsed set follows rename/delete)', () => {
   test('moveFolderPrefs carries a folder and its children', () => {
-    setDecoration('nb', 'old', { emoji: 'O' });
-    setDecoration('nb', 'old/sub', { emoji: 'S' });
-    setDecoration('nb', 'older', { emoji: 'X' });
     setCollapsed('nb', 'old', true);
     setCollapsed('nb', 'old/sub', true);
     setCollapsed('nb', 'keep', true);
     moveFolderPrefs('nb', 'old', 'new/place');
-    expect(getDecorations('nb')).toEqual({
-      'new/place': { emoji: 'O', color: '' },
-      'new/place/sub': { emoji: 'S', color: '' },
-      older: { emoji: 'X', color: '' },
-    });
     expect([...getCollapsed('nb')].sort()).toEqual(['keep', 'new/place', 'new/place/sub']);
   });
   test('moveFolderPrefs / removeFolderPrefs on a notebook with no data', () => {
@@ -118,14 +99,10 @@ describe('folder decorations', () => {
     expect(() => removeFolderPrefs('none', 'a')).not.toThrow();
   });
   test('removeFolderPrefs drops a folder subtree only', () => {
-    setDecoration('nb', 'gone', { emoji: 'G' });
-    setDecoration('nb', 'gone/child', { emoji: 'C' });
-    setDecoration('nb', 'gone2', { emoji: 'K' });
     setCollapsed('nb', 'gone', true);
     setCollapsed('nb', 'gone/child', true);
     setCollapsed('nb', 'gone2', true);
     removeFolderPrefs('nb', 'gone');
-    expect(Object.keys(getDecorations('nb'))).toEqual(['gone2']);
     expect([...getCollapsed('nb')]).toEqual(['gone2']);
   });
 });
@@ -174,7 +151,6 @@ test('inaccessible localStorage falls back to defaults without throwing', () => 
     });
     expect(getTheme()).toBe('auto');
     expect(getPlacement()).toBe('left');
-    expect(getDecorations('nb')).toEqual({});
     expect(getCollapsed('nb').size).toBe(0);
     expect(() => setTheme('dark')).not.toThrow();
   } finally {
@@ -207,10 +183,41 @@ describe('settings registry', () => {
     expect(all.fontSize).toBe(getSetting('fontSize'));
   });
 
+  test('timezone is free-text with "" (server default) as its own fallback', () => {
+    expect(getSetting('timezone')).toBe('');
+    setSetting('timezone', 'America/New_York');
+    expect(getSetting('timezone')).toBe('America/New_York');
+    setSetting('timezone', ''); // explicitly back to "server default"
+    expect(getSetting('timezone')).toBe('');
+  });
+
+  test('language only accepts its registered choices (just "en" for now)', () => {
+    expect(getSetting('language')).toBe('en');
+    setSetting('language', 'fr'); // not translated yet: rejected, falls back
+    expect(getSetting('language')).toBe('en');
+  });
+
   test('a throwing storage degrades to defaults', () => {
     expect(getSetting('fontSize', broken)).toBe('medium');
     expect(setSetting('fontSize', 'large', broken)).toBe('large');
     expect(getSettings(broken)).toEqual(getSettings(null));
+  });
+});
+
+describe('formatDateTime / formatTime', () => {
+  const d = new Date('2026-06-15T12:34:56Z');
+
+  test('without a timezone, defers to the environment default (no timeZone option)', () => {
+    expect(formatDateTime(d)).toBe(d.toLocaleString());
+    expect(formatTime(d)).toBe(d.toLocaleTimeString());
+  });
+
+  test('an explicit IANA zone is passed through and changes the output', () => {
+    const utc = formatDateTime(d, 'UTC');
+    const tokyo = formatDateTime(d, 'Asia/Tokyo'); // UTC+9: a different hour
+    expect(utc).toBe(d.toLocaleString(undefined, { timeZone: 'UTC' }));
+    expect(utc).not.toBe(tokyo);
+    expect(formatTime(d, 'UTC')).toBe(d.toLocaleTimeString(undefined, { timeZone: 'UTC' }));
   });
 });
 
@@ -246,13 +253,12 @@ describe('first-run help flag', () => {
 });
 
 describe('resetPreferences', () => {
-  test('drops appearance/editor/status prefs but keeps decorations, collapsed, drafts and help', () => {
+  test('drops appearance/editor/status prefs but keeps collapsed, drafts and help', () => {
     setTheme('dark');
     setPlacement('right');
     setStatusField('words', false);
     setSetting('fontSize', 'large');
     setCollapsed('nb', 'a', true);
-    setDecoration('nb', 'f', { emoji: 'E' });
     markHelpSeen();
     localStorage.setItem('nr.pad.s.nb.a.md', JSON.stringify({ savedAt: 1, content: 'x' }));
 
@@ -263,7 +269,6 @@ describe('resetPreferences', () => {
     expect(getStatusFields().words).toBe(true);
     expect(getSetting('fontSize')).toBe('medium');
     expect(isHelpSeen()).toBe(true);
-    expect(getDecorations('nb').f).toEqual({ emoji: 'E', color: '' });
     expect([...getCollapsed('nb')]).toEqual(['a']);
     expect(listDrafts()).toHaveLength(1);
   });
@@ -467,6 +472,112 @@ describe('tags section state', () => {
     const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
     expect(getTagsCollapsed(broken)).toBe(false);
     expect(setTagsCollapsed(true, broken)).toBe(true);
+  });
+});
+
+describe('daily notes section state (#96: same behaviour as Tags, not just the same look)', () => {
+  test('open by default; the fold is remembered', () => {
+    expect(getDailyNotesCollapsed()).toBe(false);
+    expect(setDailyNotesCollapsed(true)).toBe(true);
+    expect(getDailyNotesCollapsed()).toBe(true);
+    setDailyNotesCollapsed(false);
+    expect(getDailyNotesCollapsed()).toBe(false);
+  });
+  test('inaccessible storage reads as open', () => {
+    const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+    expect(getDailyNotesCollapsed(broken)).toBe(false);
+    expect(setDailyNotesCollapsed(true, broken)).toBe(true);
+  });
+});
+
+describe('trash section state (#109: same fold behaviour as Tags/Daily Notes)', () => {
+  test('open by default; the fold is remembered', () => {
+    expect(getTrashCollapsed()).toBe(false);
+    expect(setTrashCollapsed(true)).toBe(true);
+    expect(getTrashCollapsed()).toBe(true);
+    setTrashCollapsed(false);
+    expect(getTrashCollapsed()).toBe(false);
+  });
+  test('inaccessible storage reads as open', () => {
+    const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+    expect(getTrashCollapsed(broken)).toBe(false);
+    expect(setTrashCollapsed(true, broken)).toBe(true);
+  });
+});
+
+describe('sidebar section order (#115)', () => {
+  test('defaults to daily-notes, tags, trash', () => {
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+  });
+
+  test('persists a full reordering', () => {
+    expect(setSidebarSectionOrder(['trash', 'daily-notes', 'tags']))
+      .toEqual(['trash', 'daily-notes', 'tags']);
+    expect(getSidebarSectionOrder()).toEqual(['trash', 'daily-notes', 'tags']);
+    setSidebarSectionOrder(SIDEBAR_SECTIONS);
+  });
+
+  test('unknown or duplicate entries are dropped; a missing section is appended', () => {
+    expect(setSidebarSectionOrder(['trash', 'bogus', 'trash'])).toEqual(['trash', 'daily-notes', 'tags']);
+  });
+
+  test('a corrupted stored value falls back to the default', () => {
+    window.localStorage.setItem('nr.sidebarSectionOrder', 'not json');
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    window.localStorage.setItem('nr.sidebarSectionOrder', JSON.stringify({ not: 'an array' }));
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    window.localStorage.removeItem('nr.sidebarSectionOrder');
+  });
+
+  test('inaccessible storage reads and writes as the default', () => {
+    expect(getSidebarSectionOrder(broken)).toEqual(['daily-notes', 'tags', 'trash']);
+    expect(setSidebarSectionOrder(['trash'], broken)).toEqual(['trash', 'daily-notes', 'tags']);
+  });
+});
+
+describe('last-opened notebook (#115)', () => {
+  test('empty until a notebook is remembered', () => {
+    expect(getLastNotebook()).toBe('');
+    setLastNotebook('work');
+    expect(getLastNotebook()).toBe('work');
+    setLastNotebook('');
+    expect(getLastNotebook()).toBe('');
+  });
+
+  test('inaccessible storage reads as empty', () => {
+    expect(getLastNotebook(broken)).toBe('');
+    expect(() => setLastNotebook('work', broken)).not.toThrow();
+  });
+});
+
+describe('trash section sort (#109)', () => {
+  test('defaults to title ascending', () => {
+    expect(getTrashSort()).toEqual({ by: 'title', dir: 'asc' });
+  });
+
+  test('persists a valid choice', () => {
+    expect(setTrashSort('expires', 'desc')).toEqual({ by: 'expires', dir: 'desc' });
+    expect(getTrashSort()).toEqual({ by: 'expires', dir: 'desc' });
+    setTrashSort('title', 'asc');
+  });
+
+  test('rejects junk fields/directions back to the default', () => {
+    expect(setTrashSort('bogus', 'sideways')).toEqual({ by: 'title', dir: 'asc' });
+    expect(getTrashSort()).toEqual({ by: 'title', dir: 'asc' });
+  });
+
+  test('garbage values stored directly fall back to the default', () => {
+    window.localStorage.setItem('nr.trashSortBy', 'nonsense');
+    window.localStorage.setItem('nr.trashSortDir', 'sideways');
+    expect(getTrashSort()).toEqual({ by: 'title', dir: 'asc' });
+    window.localStorage.removeItem('nr.trashSortBy');
+    window.localStorage.removeItem('nr.trashSortDir');
+  });
+
+  test('inaccessible storage reads and writes as the default', () => {
+    const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+    expect(getTrashSort(broken)).toEqual({ by: 'title', dir: 'asc' });
+    expect(setTrashSort('title', 'asc', broken)).toEqual({ by: 'title', dir: 'asc' });
   });
 });
 

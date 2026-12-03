@@ -30,13 +30,13 @@ func (s *Server) putLock(w http.ResponseWriter, r *http.Request) {
 	// share one lock row.
 	clean, err := vault.Rel(rel)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	rel = clean
 	v := vault.Open(nb.Layout.Vault())
 	if _, err := v.Read(rel); err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -74,7 +74,7 @@ func (s *Server) deleteLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if clean, err := vault.Rel(rel); err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	} else {
 		rel = clean

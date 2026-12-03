@@ -22,6 +22,7 @@ const notes = new Map([
   ['work/deep/x.md', 'x'],
 ]);
 const folders = new Set(['work', 'work/deep', 'empty']);
+const folderPrefs = new Map(); // path -> {emoji, color}, the server-side store
 const trash = [];
 const requests = [];
 // Git history for welcome.md, newest first, as the server would report it.
@@ -70,6 +71,9 @@ function addParents(path) {
 }
 
 const sha = (p) => `sha-${p}-${notes.get(p)?.length}`;
+// A tiny stand-in for the real server's frontmatter.Parse: enough to
+// pull the url: line back out of the stored markdown for GET /note.
+const urlOf = (p) => /^url: "?([^"\n]*)"?$/m.exec(notes.get(p) || '')?.[1] || '';
 const respond = (status, body) => ({
   ok: status >= 200 && status < 300,
   status,
@@ -100,6 +104,7 @@ async function fakeFetch(url, init = {}) {
         sha: sha(p),
         title: p,
         tags: p === 'welcome.md' ? ['alpha', '#beta'] : [],
+        url: urlOf(p),
         outgoing: p === 'welcome.md' ? [{ path: 'work/plan.md', label: 'the plan' }] : [],
         backlinks: p === 'welcome.md' ? [{ path: 'fresh-start.md', title: 'Fresh start' }] : [],
       });
@@ -127,6 +132,13 @@ async function fakeFetch(url, init = {}) {
       for (const n of [...notes.keys()]) {
         if (n.startsWith(`${body.from}/`)) { notes.set(body.to + n.slice(body.from.length), notes.get(n)); notes.delete(n); }
       }
+      for (const k of [...folderPrefs.keys()]) {
+        if (k === body.from || k.startsWith(`${body.from}/`)) {
+          const v = folderPrefs.get(k);
+          folderPrefs.delete(k);
+          folderPrefs.set(body.to + k.slice(body.from.length), v);
+        }
+      }
       return respond(200, body);
     }
     case 'DELETE /n/nb/folder':
@@ -134,7 +146,14 @@ async function fakeFetch(url, init = {}) {
         if (n.startsWith(`${p}/`)) { trash.push({ name: `t-${trash.length}`, origPath: n, deletedAt: 1700000000 }); notes.delete(n); }
       }
       for (const d of [...folders]) if (d === p || d.startsWith(`${p}/`)) folders.delete(d);
+      for (const k of [...folderPrefs.keys()]) if (k === p || k.startsWith(`${p}/`)) folderPrefs.delete(k);
       return respond(200, { path: p, trashed: [] });
+    case 'GET /n/nb/folder-prefs':
+      return respond(200, { prefs: Object.fromEntries(folderPrefs) });
+    case 'PUT /n/nb/folder-prefs':
+      if (body.emoji || body.color) folderPrefs.set(body.path, { emoji: body.emoji || '', color: body.color || '' });
+      else folderPrefs.delete(body.path);
+      return respond(200, body);
     case 'GET /n/nb/trash':
       return respond(200, {
         entries: trash.map((t) => (retention > 0
@@ -176,7 +195,7 @@ async function fakeFetch(url, init = {}) {
       });
     }
     case 'GET /healthz':
-      return respond(200, { status: 'ok', version: '1.2.3-test' });
+      return respond(200, { status: 'ok', version: '1.2.3-test', timezone: 'UTC' });
     case 'GET /n/nb/resources/stats':
       return respond(200, {
         backend: 'local',
@@ -197,6 +216,14 @@ async function fakeFetch(url, init = {}) {
         sha: 'a'.repeat(64),
         filename: u.searchParams.get('filename') || 'upload.bin',
         mime: body && typeof body === 'object' && body.type ? body.type : 'text/plain',
+        created: true,
+        size: 0,
+      });
+    case 'POST /n/nb/resources/fetch':
+      return respond(201, {
+        sha: 'd'.repeat(64),
+        filename: new URL(body.url).pathname.split('/').pop(),
+        mime: 'image/jpeg',
         created: true,
         size: 0,
       });
@@ -289,8 +316,12 @@ describe('status bar', () => {
     node('welcome.md').click();
     await until(() => $('sb-words').textContent !== '—', 'reader stats');
     expect($('sb-mode').textContent).toBe('Read');
-    expect($('sb-words').textContent).toBe('7'); // frontmatter excluded
-    expect($('sb-paras').textContent).toBe('2');
+    // Opening welcome.md (in the tree tests above) gave it a "# welcome"
+    // heading: 2 more whitespace-delimited words and 1 more paragraph on
+    // top of the fixture's 7 and 2. Frontmatter stays excluded.
+    expect(notes.get('welcome.md')).toMatch(/\n---\n# welcome\n\nHello brave new world\n\nSecond paragraph here\.$/);
+    expect($('sb-words').textContent).toBe('9');
+    expect($('sb-paras').textContent).toBe('3');
     expect($('sb-size').textContent).toMatch(/B$/);
     expect($('sb-pos').textContent).toBe('—');
   });
@@ -369,7 +400,9 @@ describe('CRUD', () => {
     await submitDialog({ name: 'journal/day one' });
     await until(() => notes.has('journal/day one.md'), 'note created');
     expect(requests).toContain('PUT /n/nb/note?path=journal%2Fday%20one.md');
-    const fm = /^---\nid: [0-9A-HJKMNP-TV-Z]{28}\ntitle: day one\ncreated: \d{4}-\d{2}-\d{2}\nupdated: \d{4}-\d{2}-\d{2}\n---\n\n# day one\n\n$/;
+    // created/updated are local date-times (frontmatter.js localDateTime).
+    const stamp = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}`;
+    const fm = new RegExp(String.raw`^---\nid: [0-9A-HJKMNP-TV-Z]{28}\ntitle: day one\ncreated: ${stamp}\nupdated: ${stamp}\n---\n\n# day one\n\n$`);
     await until(() => fm.test(notes.get('journal/day one.md')), 'frontmatter auto-added');
     await until(() => labels().includes('day one'), 'tree refresh');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -400,6 +433,14 @@ describe('CRUD', () => {
     expect($('tree-status').textContent).toMatch(/folders$/);
   });
 
+  test('the New folder dialog offers a destination picker, not just the context-menu default (#113)', async () => {
+    $('new-folder').click();
+    await until(() => q('.dialog [name="folder"]'), 'destination select');
+    expect(q('.dialog [name="folder"]').tagName).toBe('SELECT');
+    await submitDialog({ name: 'notes', folder: 'work/ideas' });
+    await until(() => folders.has('work/ideas/notes'), 'folder created at the picked destination');
+  });
+
   test('rename a note via the row menu', async () => {
     await menuAction('work/plan.md', 'Rename…');
     await submitDialog({ name: 'plan2' });
@@ -416,14 +457,15 @@ describe('CRUD', () => {
     expect(notes.has('work/plan2.md')).toBe(false);
   });
 
-  test('folder icon & color are user-assigned, stored locally and rendered', async () => {
+  test('folder icon & color are user-assigned, stored server-side and rendered', async () => {
     await menuAction('empty', 'Icon & color…');
     await until(() => q('.icon-choice[data-icon="🌱"]'), 'icon picker');
     q('.icon-choice[data-icon="🌱"]').click();
     await submitDialog({ useColor: true, color: '#00ff00' });
     await until(() => node('empty').querySelector('.icon').textContent === '🌱', 'icon');
     expect(node('empty').querySelector('.label').style.color).toBe('rgb(0, 255, 0)');
-    expect(JSON.parse(localStorage.getItem('nr.folderDeco')).nb.empty).toEqual({ emoji: '🌱', color: '#00ff00' });
+    expect(folderPrefs.get('empty')).toEqual({ emoji: '🌱', color: '#00ff00' });
+    expect(localStorage.getItem('nr.folderDeco')).toBeNull();
 
     // Reset clears both.
     await menuAction('empty', 'Icon & color…');
@@ -444,22 +486,20 @@ describe('CRUD', () => {
     expect(node('starred').querySelector('.icon').textContent).toBe('⭐');
   });
 
-  test('delete note → trash panel → restore', async () => {
+  test('delete note → sidebar Trash section → restore', async () => {
     await menuAction('welcome.md', 'Delete note…');
     await submitDialog();
     await until(() => !node('welcome.md'), 'note removed from tree');
     expect(requests).toContain('DELETE /n/nb/note?path=welcome.md');
 
-    $('trash-btn').click();
-    await until(() => qa('#trash-list li').length === 1, 'trash entry');
-    expect(q('#trash-list .trash-path').textContent).toBe('welcome.md');
+    await until(() => qa('#trash-sidebar-list .trash-item').length === 1, 'trash entry');
+    expect(q('#trash-sidebar-list .trash-path').textContent).toBe('welcome.md');
     // Each row offers Restore and a permanent Delete.
-    expect(qa('#trash-list li button').map((b) => b.textContent)).toEqual(['Restore', 'Delete']);
-    q('#trash-list button').click();
+    expect(qa('#trash-sidebar-list .trash-item button').map((b) => b.getAttribute('aria-label')))
+      .toEqual(['Restore welcome.md', 'Delete welcome.md permanently']);
+    q('#trash-sidebar-list .trash-item button').click();
     await until(() => node('welcome.md'), 'note restored in tree');
-    await until(() => q('#trash-list li.muted'), 'empty trash message');
-    $('trash-close').click();
-    expect($('trash-modal').hidden).toBe(true);
+    await until(() => q('#trash-sidebar-list .muted'), 'empty trash message');
   });
 
   test('delete a folder moves its notes to the trash after confirmation', async () => {
@@ -482,7 +522,7 @@ describe('CRUD', () => {
 });
 
 describe('theme', () => {
-  test('header button cycles auto → light → dark → auto and persists', () => {
+  test('header button cycles auto → light → dark → solarized-light → solarized-dark → auto and persists', () => {
     const root = document.documentElement;
     expect($('themebtn').getAttribute('aria-label')).toBe('Theme: auto');
     $('themebtn').click();
@@ -491,6 +531,11 @@ describe('theme', () => {
     expect(root.dataset.theme).toBe('dark');
     expect(localStorage.getItem('nr.theme')).toBe('dark');
     expect($('themebtn').getAttribute('aria-label')).toBe('Theme: dark');
+    $('themebtn').click();
+    expect(root.dataset.theme).toBe('solarized-light');
+    $('themebtn').click();
+    expect(root.dataset.theme).toBe('solarized-dark');
+    expect(localStorage.getItem('nr.theme')).toBe('solarized-dark');
     $('themebtn').click();
     expect(root.dataset.theme).toBeUndefined();
     expect(localStorage.getItem('nr.theme')).toBe('auto');
@@ -688,23 +733,23 @@ describe('attach', () => {
     ]);
     items[1].click(); // opens the attachments manager modal
     await until(() => !$('attachments-modal').hidden, 'attachments modal open');
-    await until(() => qa('#attachments-grid .attach-card').length === 2, 'cards loaded');
+    await until(() => qa('#attachments-grid .attach-row').length === 2, 'rows loaded');
 
     // The search box filters by name.
     $('attachments-search').value = 'pic';
     $('attachments-search').dispatchEvent(new Event('input'));
-    expect(qa('#attachments-grid .attach-card').length).toBe(1);
+    expect(qa('#attachments-grid .attach-row').length).toBe(1);
     expect(q('#attachments-grid .attach-name').textContent).toBe('pic.png');
 
     // Clear the filter.
     $('attachments-search').value = '';
     $('attachments-search').dispatchEvent(new Event('input'));
-    await until(() => qa('#attachments-grid .attach-card').length === 2, 'all cards back');
+    await until(() => qa('#attachments-grid .attach-row').length === 2, 'all rows back');
 
     // "Insert into note" inserts the markdown embed and does not upload.
-    const picCard = [...qa('#attachments-grid .attach-card')]
+    const picRow = [...qa('#attachments-grid .attach-row')]
       .find((c) => c.querySelector('.attach-name').textContent === 'pic.png');
-    picCard.querySelector('button').click(); // first button is Insert into note
+    picRow.querySelector('.attach-actions button').click(); // first action button is Insert into note
     await until(() => $('editbody').value.includes(`/n/nb/resources/${'b'.repeat(64)}`), 'link inserted');
     expect($('editbody').value).toContain(`![pic.png](/n/nb/resources/${'b'.repeat(64)})`);
     expect(requests.some((r) => r.startsWith('POST /n/nb/resources?'))).toBe(false);
@@ -768,22 +813,18 @@ describe('trash retention', () => {
     $('settings-close').click();
   });
 
-  test('a trashed note can be deleted permanently from the panel', async () => {
-    $('trash-btn').click();
-    // work/deep/x.md and work/ideas/plan2.md: each folder gets a header
-    // row plus one nested note row.
-    await until(() => qa('#trash-list li').length === 4, 'grouped entries');
-    expect(q('#trash-list li.trash-folder .trash-path').textContent).toMatch(/work\/deep\//);
-    expect(q('#trash-list .trash-due')).toBeNull(); // retention is "never"
-    // The nested row under the first folder: Restore, Delete.
-    const noteRow = q('#trash-list li.nested');
-    expect(noteRow.querySelectorAll('button')[1].textContent).toBe('Delete');
-    noteRow.querySelectorAll('button')[1].click();
+  test('a trashed note can be deleted permanently from the sidebar section', async () => {
+    // work/deep/x.md and work/ideas/plan2.md, flat (no folder grouping).
+    await until(() => qa('#trash-sidebar-list .trash-item').length === 2, 'trash entries');
+    expect(qa('#trash-sidebar-list .trash-path').map((p) => p.textContent).sort())
+      .toEqual(['work/deep/x.md', 'work/ideas/plan2.md']);
+    expect(q('#trash-sidebar-list .trash-days-left').textContent).toBe(''); // retention is "never"
+    const row = q('#trash-sidebar-list .trash-item');
+    row.querySelectorAll('button')[1].click(); // the permanent-delete icon
     await until(() => q('.dialog'), 'confirm');
     await submitDialog();
     await until(() => trash.length === 1, 'one entry left');
-    await until(() => qa('#trash-list li').length === 2, 'panel refreshed');
-    $('trash-close').click();
+    await until(() => qa('#trash-sidebar-list .trash-item').length === 1, 'section refreshed');
   });
 
   test('choosing a retention persists it and sweeps what is already due', async () => {
@@ -797,6 +838,62 @@ describe('trash retention', () => {
     await until(() => /0 notes/.test($('trash-count').textContent), 'count refreshed');
     expect($('retention-info').textContent).toContain('30 days');
     $('settings-close').click();
+  });
+});
+
+describe('trash sidebar section (#109)', () => {
+  // Retention is 30 days from the previous describe block: these trash
+  // two fresh notes to exercise the days-left prefix and the sort menu's
+  // "Days until delete" option, which only appears while retention is on.
+  test('two notes land in the sidebar section, sorted by title numeric-aware, with days left shown', async () => {
+    for (const name of ['zz13', 'zz2']) {
+      $('new-note').click();
+      await submitDialog({ name });
+      await until(() => notes.has(`${name}.md`), `${name} created`);
+      $('closebtn').click();
+      await until(() => $('editor').hidden, `${name} editor closed`);
+    }
+    await menuAction('zz13.md', 'Delete note…');
+    await submitDialog();
+    await menuAction('zz2.md', 'Delete note…');
+    await submitDialog();
+
+    await until(() => qa('#trash-sidebar-list .trash-item').length === 2, 'both trashed');
+    // Plain lexicographic order would read "zz13" before "zz2"; numeric-aware does not.
+    expect(qa('#trash-sidebar-list .trash-path').map((p) => p.textContent)).toEqual(['zz2.md', 'zz13.md']);
+    expect(qa('#trash-sidebar-list .trash-days-left').every((el) => /^\(\d+\)$/.test(el.textContent))).toBe(true);
+  });
+
+  test('the sort direction button reverses the order', () => {
+    $('trash-sort-dir').click();
+    expect(qa('#trash-sidebar-list .trash-path').map((p) => p.textContent)).toEqual(['zz13.md', 'zz2.md']);
+    $('trash-sort-dir').click(); // back to ascending for the next test
+    expect(qa('#trash-sidebar-list .trash-path').map((p) => p.textContent)).toEqual(['zz2.md', 'zz13.md']);
+  });
+
+  test('the sort-by menu offers "Days until delete" while retention is enabled, and re-selecting Title keeps it closed', async () => {
+    $('trash-sort-field').click();
+    await until(() => q('.ctx-menu'), 'sort menu');
+    expect(qa('.ctx-menu .ctx-item').map((b) => b.textContent)).toEqual(['✓ Title (A→Z)', 'Days until delete']);
+    qa('.ctx-menu .ctx-item')[0].click(); // re-pick Title; also closes the menu
+    expect(q('.ctx-menu')).toBeNull();
+  });
+
+  test('the Trash header folds the list away and remembers it', () => {
+    $('trash-toggle').click();
+    expect($('trash-sidebar-list').hidden).toBe(true);
+    expect(localStorage.getItem('nr.trashCollapsed')).toBe('1');
+    $('trash-toggle').click();
+    expect($('trash-sidebar-list').hidden).toBe(false);
+  });
+
+  test('emptying the trash purges everything after confirmation', async () => {
+    $('trash-empty-all').click();
+    await until(() => q('.dialog'), 'confirm');
+    expect(q('.dialog-message').textContent).toMatch(/2 notes/);
+    await submitDialog();
+    await until(() => qa('#trash-sidebar-list .trash-item').length === 0, 'trash emptied');
+    expect(trash.length).toBe(0);
   });
 });
 
@@ -976,18 +1073,354 @@ describe('homepage', () => {
   });
 });
 
+describe('templates settings', () => {
+  test('create, edit, make default and delete all go through in-app dialogs, never window.prompt', async () => {
+    const realPrompt = window.prompt;
+    let promptCalls = 0;
+    window.prompt = () => { promptCalls += 1; return null; };
+    $('settingsbtn').click();
+    const nav = q('#settings-modal .settings-nav button[data-target="set-templates"]');
+    expect(nav).toBeTruthy();
+    nav.click();
+    await until(() => $('templates-list').textContent.includes('No templates yet'), 'empty templates list');
+
+    // Create: a dialog with a name field and a multi-line content field,
+    // not a single-line window.prompt.
+    $('create-template').click();
+    await until(() => q('.dialog [name="content"]'), 'create dialog');
+    expect(q('.dialog [name="content"]').tagName).toBe('TEXTAREA');
+    await submitDialog({ name: 'meeting', content: '# {{title}}\n\nAttendees:\n' });
+    await until(() => $('templates-list').textContent.includes('meeting'), 'template row');
+    expect(JSON.parse(localStorage.getItem('nr.templates')).nb.meeting.content).toBe('# {{title}}\n\nAttendees:\n');
+
+    // A duplicate name is rejected without creating a second one.
+    $('create-template').click();
+    await until(() => q('.dialog [name="content"]'), 'create dialog again');
+    await submitDialog({ name: 'meeting', content: 'x' });
+    await until(() => q('.dialog-error:not([hidden])'), 'duplicate name error');
+    expect(q('.dialog-error').textContent).toMatch(/already exists/);
+    q('.dialog .btn').click(); // Cancel (first button)
+
+    // Edit: another dialog, pre-filled with the stored content. Each
+    // action re-renders #templates-list from scratch, so the row is
+    // re-queried fresh before every click rather than reused.
+    const templateRow = () => [...qa('.template-row')].find((r) => r.textContent.includes('meeting'));
+    templateRow().querySelector('[data-action="edit"]').click();
+    await until(() => q('.dialog [name="content"]'), 'edit dialog');
+    expect(q('.dialog [name="content"]').value).toBe('# {{title}}\n\nAttendees:\n');
+    await submitDialog({ content: '# {{title}}\n\nAttendees:\n\nNotes:\n' });
+    await until(
+      () => JSON.parse(localStorage.getItem('nr.templates')).nb.meeting.content.includes('Notes:'),
+      'edited content persisted',
+    );
+
+    // Make default.
+    templateRow().querySelector('[data-action="set-default"]').click();
+    await until(() => templateRow().querySelector('.badge.default'), 'default badge');
+    expect(JSON.parse(localStorage.getItem('nr.templates')).nb.meeting.isDefault).toBe(true);
+
+    // Delete, behind the existing confirm dialog.
+    templateRow().querySelector('[data-action="delete"]').click();
+    await submitDialog();
+    await until(() => $('templates-list').textContent.includes('No templates yet'), 'list empty again');
+    expect(JSON.parse(localStorage.getItem('nr.templates')).nb).toEqual({});
+
+    expect(promptCalls).toBe(0);
+    window.prompt = realPrompt;
+    $('settings-close').click();
+  });
+});
+
+describe('editor title/H1 rename sync', () => {
+  test('editing the H1 syncs the frontmatter title and, once confirmed, renames the file', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'rename-sync-demo' });
+    await until(() => notes.has('rename-sync-demo.md'), 'note created');
+    await until(() => !$('editor').hidden, 'editor opened');
+    await until(() => /title: rename-sync-demo/.test($('editbody').value), 'frontmatter settled');
+
+    const ta = $('editbody');
+    ta.value = ta.value.replace('# rename-sync-demo', '# Renamed Title');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    $('savebtn').click();
+
+    await until(() => q('.dialog'), 'rename confirmation');
+    expect(q('.dialog h2').textContent).toMatch(/Rename/);
+    expect(q('.dialog-message').textContent).toContain('rename-sync-demo.md');
+    expect(q('.dialog-message').textContent).toContain('Renamed Title.md');
+    await submitDialog();
+
+    await until(() => notes.has('Renamed Title.md'), 'file renamed');
+    expect(notes.has('rename-sync-demo.md')).toBe(false);
+    const saved = notes.get('Renamed Title.md');
+    expect(saved).toMatch(/title: Renamed Title/);
+    expect(saved).toMatch(/# Renamed Title/);
+    await until(() => labels().includes('Renamed Title'), 'tree shows the new name');
+
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('editing only the frontmatter title syncs the H1; declining the rename keeps the filename', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'decline-rename-demo' });
+    await until(() => notes.has('decline-rename-demo.md'), 'note created');
+    await until(() => !$('editor').hidden, 'editor opened');
+    await until(() => /title: decline-rename-demo/.test($('editbody').value), 'frontmatter settled');
+
+    const ta = $('editbody');
+    ta.value = ta.value.replace('title: decline-rename-demo', 'title: Different Title');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    $('savebtn').click();
+
+    await until(() => q('.dialog'), 'rename confirmation');
+    [...qa('.dialog .dialog-buttons .btn')].find((b) => b.textContent === 'Cancel').click();
+
+    await until(() => /# Different Title/.test(notes.get('decline-rename-demo.md') || ''), 'H1 synced in place');
+    expect(notes.has('decline-rename-demo.md')).toBe(true); // filename unchanged
+    expect(notes.get('decline-rename-demo.md')).toMatch(/title: Different Title/);
+
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('autosave never offers a rename, even when the H1 changed', async () => {
+    localStorage.setItem('nr.autosave', '1000'); // smallest valid choice; real timer, not mocked
+    $('new-note').click();
+    await submitDialog({ name: 'autosave-no-rename-demo' });
+    await until(() => notes.has('autosave-no-rename-demo.md'), 'note created');
+    await until(() => !$('editor').hidden, 'editor opened');
+    await until(() => /title: autosave-no-rename-demo/.test($('editbody').value), 'frontmatter settled');
+
+    const ta = $('editbody');
+    ta.value = ta.value.replace('# autosave-no-rename-demo', '# Autosave Should Not Rename');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(1050); // past the autosave debounce above
+    await until(
+      () => /# Autosave Should Not Rename/.test(notes.get('autosave-no-rename-demo.md') || ''),
+      'autosaved',
+    );
+    localStorage.removeItem('nr.autosave'); // back to the 2s fallback every other test runs under
+    expect(q('.dialog')).toBeNull();
+    expect(notes.has('autosave-no-rename-demo.md')).toBe(true); // never renamed
+
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+});
+
+describe('localization settings', () => {
+  test('a timezone preference changes how dates are displayed, server default shown first', async () => {
+    // A throwaway note, trashed so it lands on the fake server's fixed
+    // deletedAt (1700000000) to compare formatted output against.
+    $('new-note').click();
+    await submitDialog({ name: 'tz-demo' });
+    await until(() => notes.has('tz-demo.md'), 'note created');
+    await until(() => !$('editor').hidden, 'editor opened');
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+    await until(() => node('tz-demo.md'), 'note visible in tree');
+    await menuAction('tz-demo.md', 'Delete note…');
+    await submitDialog();
+    await until(() => !node('tz-demo.md'), 'note removed from tree');
+
+    // The formatted date lives in the row's own title tooltip (the row
+    // itself just shows the path; days-left-until-delete is the only
+    // other thing shown inline, per #109).
+    const trashRow = () => qa('#trash-sidebar-list .trash-item').find((item) => item.querySelector('.trash-path')?.textContent === 'tz-demo.md');
+    const whenText = () => trashRow().querySelector('.trash-path').title.split(' — deleted ')[1];
+    await until(() => trashRow(), 'trash entry');
+    const utcText = whenText();
+    expect(utcText).toBe(new Date(1700000000 * 1000).toLocaleString(undefined, { timeZone: 'UTC' })); // the fake server's reported default
+
+    $('settingsbtn').click();
+    const nav = q('#settings-modal .settings-nav button[data-target="set-localization"]');
+    expect(nav).toBeTruthy();
+    nav.click();
+    const sel = $('timezone-select');
+    await until(() => sel.options.length > 1, 'timezone options populated');
+    expect(sel.options[0].value).toBe('');
+    expect(sel.options[0].textContent).toBe('Server default (UTC)');
+    expect([...sel.options].some((o) => o.value === 'America/New_York')).toBe(true);
+    sel.value = 'America/New_York';
+    sel.dispatchEvent(new Event('change', { bubbles: true })); // the data-setting handler is delegated on document
+    expect(localStorage.getItem('nr.timezone')).toBe('America/New_York');
+    $('settings-close').click();
+
+    await until(() => trashRow(), 'trash entry still there');
+    const nyText = whenText();
+    expect(nyText).toBe(new Date(1700000000 * 1000).toLocaleString(undefined, { timeZone: 'America/New_York' }));
+    expect(nyText).not.toBe(utcText);
+
+    // Clean up: back to server default, and permanently remove the
+    // throwaway trash entry so later trash-count assertions stay exact.
+    localStorage.removeItem('nr.timezone');
+    trashRow().querySelectorAll('button')[1].click(); // Delete (permanent)
+    await submitDialog();
+    await until(() => !trashRow(), 'trash entry gone');
+  });
+
+  test('language only offers English today and still sets <html lang>', async () => {
+    $('settingsbtn').click();
+    q('#settings-modal .settings-nav button[data-target="set-localization"]').click();
+    const sel = q('#set-localization [data-setting="language"]');
+    expect([...sel.options].map((o) => o.value)).toEqual(['en']);
+    expect(sel.value).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+    $('settings-close').click();
+  });
+});
+
+describe('url frontmatter (#103)', () => {
+  test('New note from URL has no Karakeep checkbox when it is not configured, and the body carries no reference line', async () => {
+    $('new-more').click();
+    await until(() => q('.ctx-menu'), 'new-note menu');
+    const item = [...qa('.ctx-menu .ctx-item')].find((b) => b.textContent === 'New note from URL…');
+    expect(item).toBeTruthy();
+    item.click();
+    await until(() => q('.dialog [name="url"]'), 'dialog');
+    expect(q('.dialog [name="archive"]')).toBeNull(); // Karakeep isn't configured in this fixture
+
+    await submitDialog({ url: 'https://example.com/no-karakeep', name: 'no-karakeep-demo' });
+    await until(() => notes.has('no-karakeep-demo.md'), 'note created');
+    const content = notes.get('no-karakeep-demo.md');
+    expect(content).toMatch(/url: "https:\/\/example\.com\/no-karakeep"/);
+    const body = content.slice(content.indexOf('\n---\n', 4) + 5);
+    expect(body.trim()).toBe('# no-karakeep-demo'); // no reference line; the url: field is the only copy
+
+    await until(() => !$('editor').hidden, 'editor opened');
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('an invalid URL is rejected without creating anything', async () => {
+    const before = notes.size;
+    $('new-more').click();
+    await until(() => q('.ctx-menu'), 'new-note menu');
+    [...qa('.ctx-menu .ctx-item')].find((b) => b.textContent === 'New note from URL…').click();
+    await until(() => q('.dialog [name="url"]'), 'dialog');
+    await submitDialog({ url: 'not a url', name: 'bad-url-demo' });
+    expect(q('.dialog-error').hidden).toBe(false);
+    [...qa('.dialog-buttons .btn')].find((b) => b.textContent === 'Cancel').click();
+    expect(notes.size).toBe(before);
+  });
+
+  test('Set source URL… adds, changes and removes the url: field, and the note panel follows it', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'set-url-demo' });
+    await until(() => notes.has('set-url-demo.md'), 'note created');
+    await until(() => !$('editor').hidden, 'editor opened');
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+
+    await menuAction('set-url-demo.md', 'Set source URL…');
+    await submitDialog({ url: 'https://example.com/one' });
+    await until(() => /url: "https:\/\/example\.com\/one"/.test(notes.get('set-url-demo.md') || ''), 'url set');
+
+    node('set-url-demo.md').click();
+    await until(() => !q('#rp-source').hidden, 'source section shown');
+    expect(q('#rp-source .rp-source-link').textContent).toBe('https://example.com/one');
+
+    await menuAction('set-url-demo.md', 'Set source URL…');
+    await until(() => q('.dialog [name="url"]'), 'edit dialog');
+    expect(q('.dialog [name="url"]').value).toBe('https://example.com/one');
+    await submitDialog({ url: 'https://example.com/two' });
+    await until(() => /url: "https:\/\/example\.com\/two"/.test(notes.get('set-url-demo.md') || ''), 'url changed');
+    await until(() => q('#rp-source .rp-source-link').textContent === 'https://example.com/two', 'panel followed the change');
+
+    await menuAction('set-url-demo.md', 'Set source URL…');
+    await submitDialog({ url: '' });
+    await until(() => !/url:/.test(notes.get('set-url-demo.md') || ''), 'url removed');
+    await until(() => q('#rp-source').hidden, 'source section hidden again');
+  });
+});
+
+describe('frontmatter from an imported note (#110)', () => {
+  // Import itself writes bytes verbatim (no normalization happens
+  // there, same as every other write path) — the fix-up runs the
+  // first time the note is opened, same mechanism that already adds a
+  // missing id/title. A note is created normally (so the tree already
+  // has the row) and its stored content is then swapped out directly,
+  // standing in for "this is what actually landed on disk from an
+  // import" — the test then opens it exactly like a user would.
+  test('created_at/updated_at are migrated and reformatted instead of losing the original moment', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'imported-1' });
+    await until(() => notes.has('imported-1.md'), 'note created');
+    await until(() => !$('editor').hidden, 'editor opened');
+    $('closebtn').click();
+    // closebtn's handler closes the editor and then re-opens the note
+    // in the read view as one continuous async chain; editor.hidden
+    // flips true partway through it, so wait for the chain's own end
+    // state (back on #note, no longer editing) before going further —
+    // otherwise its still-in-flight tail can race the content swap
+    // below and save over it.
+    await until(() => $('editor').hidden && $('note').textContent.includes('imported-1'), 'back on the read view');
+
+    notes.set('imported-1.md', [
+      '---',
+      'title: "test1"',
+      'created_at: 02-04-2025 10:00 PM',
+      'updated_at: 21-06-2025 11:08 AM',
+      'tags: ',
+      '  - tag1',
+      '  - tag2',
+      '---',
+      '# test1',
+    ].join('\n'));
+
+    node('imported-1.md').click();
+    await until(
+      () => /created: 2025-04-02T22:00:00/.test(notes.get('imported-1.md') || ''),
+      'created migrated and reformatted',
+    );
+    const saved = notes.get('imported-1.md');
+    expect(saved).toMatch(/updated: 2025-06-21T11:08:00/);
+    expect(saved).not.toContain('created_at');
+    expect(saved).not.toContain('updated_at');
+    expect(saved).toContain('tags: \n  - tag1\n  - tag2'); // untouched
+    expect(saved).toMatch(/^id: /m);
+  });
+
+  test('an already-canonical key with a non-canonical format (trailing Z) is reformatted on open', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'imported-2' });
+    await until(() => notes.has('imported-2.md'), 'note created');
+    await until(() => !$('editor').hidden, 'editor opened');
+    $('closebtn').click();
+    await until(() => $('editor').hidden && $('note').textContent.includes('imported-2'), 'back on the read view');
+
+    notes.set('imported-2.md', [
+      '---',
+      'created: 2024-04-23T12:22:40Z',
+      'title: "test2"',
+      'updated: 2024-04-23T12:23:01Z',
+      '---',
+      '# test2',
+    ].join('\n'));
+
+    node('imported-2.md').click();
+    // Checking for the absence of "Z" anywhere in the file is too broad:
+    // the minted id is Crockford base32, which legitimately includes "Z".
+    await until(() => !/^(created|updated): .*Z$/m.test(notes.get('imported-2.md') || ''), 'Z-suffixed dates reformatted');
+    const saved = notes.get('imported-2.md');
+    const { localDateTime } = await import('../../lib/frontmatter.js');
+    expect(saved).toContain(`created: ${localDateTime(new Date('2024-04-23T12:22:40Z'))}`);
+    expect(saved).toContain(`updated: ${localDateTime(new Date('2024-04-23T12:23:01Z'))}`);
+  });
+});
+
 describe('sidebar multi-select', () => {
   test('Ctrl-click picks notes and the bar deletes the picked ones', async () => {
     const click = (path, opts = {}) => node(path).dispatchEvent(new MouseEvent('click', { bubbles: true, ...opts }));
     const picks = () => [...qa('#tree .node.multi')].map((n) => n.dataset.path);
     expect($('multi-bar').hidden).toBe(true);
 
-    // Pick two existing notes: plain clicking elsewhere clears the picks
-    // without opening anything.
+    // Pick two existing notes via ctrl-click.
     const [a, b] = [...qa('#tree .node:not(.dir)')].slice(0, 2).map((n) => n.dataset.path);
     click(a, { ctrlKey: true });
     expect($('multi-bar').hidden).toBe(false);
-    expect($('multi-count').textContent).toBe('1 selected');
+    expect($('multi-count').textContent).toBe('1');
     click(b, { ctrlKey: true });
     expect(picks()).toEqual([a, b]);
     click(b, { ctrlKey: true }); // toggles off
@@ -1019,7 +1452,7 @@ describe('sidebar multi-select', () => {
     const two = find('multi-two.md');
     click(one, { ctrlKey: true });
     click(two, { ctrlKey: true });
-    expect($('multi-count').textContent).toBe('2 selected');
+    expect($('multi-count').textContent).toBe('2');
     $('multi-delete').click();
     await until(() => q('.dialog .btn[type="submit"]'), 'delete confirm');
     expect(q('.dialog').textContent).toContain('Delete 2 notes');
@@ -1052,7 +1485,7 @@ describe('sidebar multi-select', () => {
     // Multi-select both
     click(pathA, { ctrlKey: true });
     click(pathB, { ctrlKey: true });
-    expect($('multi-count').textContent).toBe('2 selected');
+    expect($('multi-count').textContent).toBe('2');
     expect($('multi-bar').hidden).toBe(false);
 
     // Click Move… — dialog should appear
@@ -1089,7 +1522,7 @@ describe('sidebar multi-select', () => {
     expect(node(pathB)).toBeTruthy();
     click(pathA, { ctrlKey: true });
     click(pathB, { ctrlKey: true });
-    expect($('multi-count').textContent).toBe('2 selected');
+    expect($('multi-count').textContent).toBe('2');
 
     // Right-click one of them: the menu must offer a bulk move
     await menuAction(pathB, 'Move 2 notes…');
@@ -1123,7 +1556,7 @@ describe('sidebar multi-select', () => {
 
     click('starred/move-a.md', { ctrlKey: true });
     click('round2/move-a.md', { ctrlKey: true });
-    expect($('multi-count').textContent).toBe('2 selected');
+    expect($('multi-count').textContent).toBe('2');
     const before = requests.filter((r) => r.startsWith('PATCH /n/nb/note')).length;
 
     // Destination: notebook root (the select's default). Both would become
@@ -1141,7 +1574,7 @@ describe('sidebar multi-select', () => {
     [...qa('.dialog .btn')].find((b) => b.textContent === 'Cancel').click();
     await until(() => !q('.dialog'), 'dialog cancelled');
     click('starred/move-a.md', { ctrlKey: true }); // toggle off
-    expect($('multi-count').textContent).toBe('1 selected');
+    expect($('multi-count').textContent).toBe('1');
     $('multi-move').click();
     await until(() => q('.dialog'), 'move dialog reopened');
     q('.dialog .btn[type="submit"]').click();
@@ -1177,11 +1610,11 @@ describe('line-number gutter', () => {
 });
 
 describe('paste image upload', () => {
-  const pasteImage = (target, name = 'shot.png') => {
+  const pasteImage = (target, name = 'shot.png', html = '') => {
     const file = new File(['\x89PNG'], name, { type: 'image/png' });
     const item = { type: 'image/png', getAsFile: () => file };
     const e = new Event('paste', { bubbles: true, cancelable: true });
-    e.clipboardData = { items: [item] };
+    e.clipboardData = { items: [item], getData: (t) => (t === 'text/html' ? html : '') };
     target.dispatchEvent(e);
     return e;
   };
@@ -1196,6 +1629,179 @@ describe('paste image upload', () => {
     expect(requests).toContain('POST /n/nb/resources?filename=shot.png');
     $('closebtn').click();
     await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  // #111: pasting a web image gives a browser-generic "image.png" File
+  // alongside HTML that still has the real <img src> — recover the
+  // original filename from that instead of uploading it as "image.png".
+  test('pasting a copied web image recovers its original filename from the paste HTML', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'paste-source-note' });
+    await until(() => !$('editor').hidden, 'editor opened');
+    pasteImage(
+      $('editbody'),
+      'image.png',
+      '<img src="https://example.com/photos/sunset-vacation.jpg" alt="">',
+    );
+    const link = `![sunset-vacation.jpg](/n/nb/resources/${'a'.repeat(64)})`;
+    await until(() => $('editbody').value.includes(link), 'image embedded under source filename');
+    expect(requests).toContain('POST /n/nb/resources?filename=sunset-vacation.jpg');
+    expect(requests).not.toContain('POST /n/nb/resources?filename=image.png');
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('pasting a genuinely named clipboard image is left untouched', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'paste-named-note' });
+    await until(() => !$('editor').hidden, 'editor opened');
+    pasteImage(
+      $('editbody'),
+      'vacation-photo.png',
+      '<img src="https://example.com/photos/other.jpg">',
+    );
+    const link = `![vacation-photo.png](/n/nb/resources/${'a'.repeat(64)})`;
+    await until(() => $('editbody').value.includes(link), 'image embedded under its own name');
+    expect(requests).toContain('POST /n/nb/resources?filename=vacation-photo.png');
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('falls back to the generic name if the File cannot be reconstructed', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'paste-unreconstructible-note' });
+    await until(() => !$('editor').hidden, 'editor opened');
+    // Build the clipboard File with the real constructor first; only
+    // the rename attempt inside app.js (triggered during dispatch)
+    // should see the patched, throwing one.
+    const file = new File(['\x89PNG'], 'image.png', { type: 'image/png' });
+    const item = { type: 'image/png', getAsFile: () => file };
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    e.clipboardData = {
+      items: [item],
+      getData: (t) => (t === 'text/html' ? '<img src="https://example.com/photos/sunset-vacation.jpg">' : ''),
+    };
+    const OrigFile = window.File;
+    window.File = class {
+      constructor() { throw new Error('boom'); }
+    };
+    try {
+      $('editbody').dispatchEvent(e);
+      const link = `![image.png](/n/nb/resources/${'a'.repeat(64)})`;
+      await until(() => $('editbody').value.includes(link), 'image embedded under the generic name');
+      expect(requests).toContain('POST /n/nb/resources?filename=image.png');
+    } finally {
+      window.File = OrigFile;
+    }
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+});
+
+describe('drop image upload (#111)', () => {
+  const dropFile = (target, name, html = '') => {
+    const file = new File(['\x89PNG'], name, { type: 'image/png' });
+    const e = new Event('drop', { bubbles: true, cancelable: true });
+    e.dataTransfer = { files: [file], getData: (t) => (t === 'text/html' ? html : '') };
+    target.dispatchEvent(e);
+    return e;
+  };
+
+  test('dropping a dragged web image recovers its original filename from the drop HTML', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'drop-source-note' });
+    await until(() => !$('editor').hidden, 'editor opened');
+    dropFile(
+      $('editor'),
+      'image.jpg',
+      '<img src="https://example.com/gallery/mountain-view.jpg">',
+    );
+    const link = `![mountain-view.jpg](/n/nb/resources/${'a'.repeat(64)})`;
+    await until(() => $('editbody').value.includes(link), 'image embedded under source filename');
+    expect(requests).toContain('POST /n/nb/resources?filename=mountain-view.jpg');
+    expect(requests).not.toContain('POST /n/nb/resources?filename=image.jpg');
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('dropping a real file (OS drag) keeps its own filename', async () => {
+    $('new-note').click();
+    await submitDialog({ name: 'drop-named-note' });
+    await until(() => !$('editor').hidden, 'editor opened');
+    dropFile($('editor'), 'report.png');
+    const link = `![report.png](/n/nb/resources/${'a'.repeat(64)})`;
+    await until(() => $('editbody').value.includes(link), 'image embedded under its own name');
+    expect(requests).toContain('POST /n/nb/resources?filename=report.png');
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+});
+
+describe('import attachment resolution (#107)', () => {
+  // jsdom's File has no .text()/.arrayBuffer() (see upload.test.js's
+  // fileNamed helper for the same workaround): a plain object matching
+  // the File contract that importMarkdown/uploadResource actually use.
+  const textFile = (name, text, type = 'text/markdown') => ({
+    name, type, size: text.length,
+    text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  });
+  const binaryFile = (name, type = 'image/png') => ({
+    name, type, size: 4,
+    text: async () => '',
+    arrayBuffer: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer,
+  });
+  const dropOnSidebar = (files) => {
+    const e = new Event('drop', { bubbles: true, cancelable: true });
+    e.dataTransfer = { files, getData: () => '' };
+    $('sidebar').dispatchEvent(e);
+  };
+
+  test('auto-resolves a sibling file match and an external URL, then prompts for the rest', async () => {
+    const noteText = [
+      '# Imported',
+      '![local](sidecar-107.png)',
+      '![remote](https://example.com/photo-107.jpg)',
+      '![missing](ghost-107.png)',
+    ].join('\n');
+    const noteFile = textFile('imported-107.md', noteText);
+    const sidecarFile = binaryFile('sidecar-107.png');
+
+    dropOnSidebar([noteFile, sidecarFile]);
+    await submitDialog({ dest: '' }); // "Import note" destination dialog
+    await until(() => q('.dialog form'), 'attachment resolution dialog');
+    await submitDialog({ url: 'https://example.com/ghost-107-resolved.jpg' });
+
+    await until(() => notes.has('imported-107.md'), 'note imported');
+    const saved = notes.get('imported-107.md');
+    expect(saved).toContain(`/n/nb/resources/${'a'.repeat(64)}`); // sibling file upload
+    expect(saved).toContain(`/n/nb/resources/${'d'.repeat(64)}`); // url fetch(es)
+    expect(saved).not.toContain('sidecar-107.png');
+    expect(saved).not.toContain('example.com');
+    expect(saved).not.toContain('ghost-107.png');
+    expect(requests).toContain('POST /n/nb/resources?filename=sidecar-107.png');
+    expect(requests.filter((r) => r === 'POST /n/nb/resources/fetch')).toHaveLength(2);
+  });
+
+  test('skipping the resolution dialog leaves the original reference untouched', async () => {
+    const noteText = '![missing](ghost-skip-107.png)';
+    const noteFile = textFile('imported-skip-107.md', noteText);
+
+    dropOnSidebar([noteFile]);
+    await submitDialog({ dest: '' });
+    await until(() => q('.dialog form'), 'attachment resolution dialog');
+    [...qa('.dialog-buttons .btn')].find((b) => b.textContent === 'Skip').click();
+
+    await until(() => notes.has('imported-skip-107.md'), 'note imported');
+    expect(notes.get('imported-skip-107.md')).toBe(noteText);
+  });
+
+  test('a note with no attachment references imports without any resolution dialog', async () => {
+    const noteFile = textFile('imported-plain-107.md', '# Plain note, nothing to resolve');
+    dropOnSidebar([noteFile]);
+    await submitDialog({ dest: '' });
+    await until(() => notes.has('imported-plain-107.md'), 'note imported');
+    expect(notes.get('imported-plain-107.md')).toBe('# Plain note, nothing to resolve');
   });
 });
 

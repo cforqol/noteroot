@@ -1,6 +1,8 @@
 package resources
 
 import (
+	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	rlog "noteroot/internal/log"
 )
 
 // S3Config configures an S3-compatible object store (AWS S3, MinIO,
@@ -27,6 +31,14 @@ type S3Config struct {
 	PathStyle bool
 	// SessionToken is optional (for temporary credentials).
 	SessionToken string
+	// SSE is the server-side encryption algorithm: "AES256", "aws:kms", or "" (none).
+	SSE string
+	// SSEKeyID is the KMS key ARN/ID used when SSE is "aws:kms". Empty = AWS-managed key.
+	SSEKeyID string
+	// Transport overrides the http.Client's RoundTripper, e.g. to trust a
+	// private CA or present an mTLS client certificate for a self-hosted,
+	// S3-compatible endpoint. nil = http.DefaultTransport.
+	Transport http.RoundTripper
 }
 
 // Enabled reports whether S3 is configured (all required fields present).
@@ -45,6 +57,24 @@ type S3Store struct {
 	cfg S3Config
 	hc  *http.Client
 	now func() time.Time
+
+	// traceCtx is the context BindRequest attached. It supplies the
+	// request id for trace lines only; no request is ever made with it,
+	// so it cannot cancel or time anything out.
+	traceCtx context.Context
+}
+
+// BindRequest returns st with ctx attached for tracing: an S3 store's
+// Debug lines then carry ctx's request id even for the calls (Put, Get,
+// Has, ...) that take no context. Other stores come back unchanged.
+func BindRequest(st Store, ctx context.Context) Store {
+	s3, ok := st.(*S3Store)
+	if !ok {
+		return st
+	}
+	bound := *s3
+	bound.traceCtx = ctx
+	return &bound
 }
 
 // NewS3Store validates the config and returns a store.
@@ -56,7 +86,7 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 	cfg.Endpoint = strings.TrimRight(cfg.Endpoint, "/")
 	return &S3Store{
 		cfg: cfg,
-		hc:  &http.Client{Timeout: 60 * time.Second},
+		hc:  &http.Client{Timeout: 60 * time.Second, Transport: cfg.Transport},
 		now: time.Now,
 	}, nil
 }
@@ -105,20 +135,142 @@ func (s *S3Store) PutBuffered(r io.Reader) (string, int64, bool, error) {
 	return s.Put(r)
 }
 
+// sseHeaders returns the SSE request headers for this store, or nil if SSE is not configured.
+func (s *S3Store) sseHeaders() map[string]string {
+	if s.cfg.SSE == "" {
+		return nil
+	}
+	m := map[string]string{"x-amz-server-side-encryption": s.cfg.SSE}
+	if s.cfg.SSEKeyID != "" && s.cfg.SSE == "aws:kms" {
+		m["x-amz-server-side-encryption-aws-kms-key-id"] = s.cfg.SSEKeyID
+	}
+	return m
+}
+
 // putBytes performs a presigned PUT with the given body.
+// When SSE is configured, the SSE headers are included in the presign so
+// S3 enforces them even without a bucket-level encryption policy.
 func (s *S3Store) putBytes(key string, body []byte) error {
-	presigned, err := s.Presign(http.MethodPut, key, 15*time.Minute)
+	extraHdrs := s.sseHeaders()
+	presigned, err := s.presignWithExtras(http.MethodPut, key, 15*time.Minute, extraHdrs)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPut, presigned, strings.NewReader(string(body)))
+	req, err := http.NewRequest(http.MethodPut, presigned, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Type", "application/octet-stream")
+	for k, v := range extraHdrs {
+		req.Header.Set(k, v)
+	}
 
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
+	if err != nil {
+		return fmt.Errorf("s3: put: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("s3: put status %d: %s", resp.StatusCode, b)
+	}
+	return nil
+}
+
+// PutObject uploads an arbitrary object to S3 at the given key.
+// Used by the backup exporter; size must be the exact byte count of r.
+// Uses a direct SigV4-signed PUT (not presigned) to support streaming
+// and to include SSE headers when configured.
+func (s *S3Store) PutObject(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
+	return s.putDirect(ctx, key, r, size, contentType)
+}
+
+// putDirect issues a SigV4-authenticated PUT request (not presigned).
+// UNSIGNED-PAYLOAD allows streaming without pre-computing the body hash.
+func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
+	objURL, err := s.objectURL(key)
+	if err != nil {
+		return err
+	}
+	parsed, err := url.Parse(objURL)
+	if err != nil {
+		return err
+	}
+
+	now := s.now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	const payloadHash = "UNSIGNED-PAYLOAD"
+
+	// Collect headers that will be signed (must be sorted lexicographically).
+	hdrMap := map[string]string{
+		"content-type":         contentType,
+		"host":                 parsed.Host,
+		"x-amz-content-sha256": payloadHash,
+		"x-amz-date":           amzDate,
+	}
+	if s.cfg.SessionToken != "" {
+		hdrMap["x-amz-security-token"] = s.cfg.SessionToken
+	}
+	if s.cfg.SSE != "" {
+		hdrMap["x-amz-server-side-encryption"] = s.cfg.SSE
+		if s.cfg.SSEKeyID != "" && s.cfg.SSE == "aws:kms" {
+			hdrMap["x-amz-server-side-encryption-aws-kms-key-id"] = s.cfg.SSEKeyID
+		}
+	}
+
+	names := make([]string, 0, len(hdrMap))
+	for k := range hdrMap {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	var canonBuf, signBuf strings.Builder
+	for i, k := range names {
+		canonBuf.WriteString(k + ":" + hdrMap[k] + "\n")
+		if i > 0 {
+			signBuf.WriteByte(';')
+		}
+		signBuf.WriteString(k)
+	}
+	signedHdrs := signBuf.String()
+
+	credScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.cfg.Region)
+	canonReq := strings.Join([]string{
+		"PUT",
+		parsed.EscapedPath(),
+		"", // no query string
+		canonBuf.String(),
+		signedHdrs,
+		payloadHash,
+	}, "\n")
+
+	reqHash := sha256.Sum256([]byte(canonReq))
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256",
+		amzDate,
+		credScope,
+		hex.EncodeToString(reqHash[:]),
+	}, "\n")
+
+	sig := hmacSHA256(s.signingKey(dateStamp), stringToSign)
+	authHdr := fmt.Sprintf(
+		"AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		s.cfg.AccessKey, credScope, signedHdrs, hex.EncodeToString(sig),
+	)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, objURL, r)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	for k, v := range hdrMap {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Authorization", authHdr)
+
+	resp, err := s.do(req)
 	if err != nil {
 		return fmt.Errorf("s3: put: %w", err)
 	}
@@ -143,7 +295,7 @@ func (s *S3Store) Get(sha string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("s3: get: %w", err)
 	}
@@ -172,7 +324,7 @@ func (s *S3Store) Has(sha string) bool {
 	if err != nil {
 		return false
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return false
 	}
@@ -193,7 +345,7 @@ func (s *S3Store) Size(sha string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -220,7 +372,7 @@ func (s *S3Store) Delete(sha string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return fmt.Errorf("s3: delete: %w", err)
 	}
@@ -240,13 +392,66 @@ func (s *S3Store) GC(time.Duration, map[string]bool) (int, error) { return 0, ni
 // Root returns the s3:// URL for display purposes.
 func (s *S3Store) Root() string { return "s3://" + s.cfg.Bucket }
 
+// Ping verifies S3 connectivity by issuing a HEAD request to the bucket
+// root. A 200, 403, or 404 response all confirm the endpoint is reachable
+// (permissions are a config issue, not a network one). Any error or 5xx
+// is returned as a descriptive string, nil on success.
+func (s *S3Store) Ping(ctx context.Context) error {
+	u, err := url.Parse(s.cfg.Endpoint)
+	if err != nil {
+		return fmt.Errorf("s3: bad endpoint: %w", err)
+	}
+	var bucketURL string
+	if s.cfg.PathStyle {
+		bucketURL = fmt.Sprintf("%s://%s/%s/", u.Scheme, u.Host, s.cfg.Bucket)
+	} else {
+		bucketURL = fmt.Sprintf("%s://%s.%s/", u.Scheme, s.cfg.Bucket, u.Host)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, bucketURL, nil)
+	if err != nil {
+		return fmt.Errorf("s3: ping request: %w", err)
+	}
+	resp, err := s.do(req)
+	if err != nil {
+		return fmt.Errorf("s3: unreachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("s3: server error %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// do sends req. A transport failure's text is the request URL in full —
+// for a presigned request that is the signature and the access key id —
+// so the returned error names the endpoint's origin and nothing more.
+func (s *S3Store) do(req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	resp, err := s.hc.Do(req)
+	err = rlog.RedactURLs(err)
+	ctx := req.Context()
+	if rlog.RequestIDFrom(ctx) == "" && s.traceCtx != nil {
+		ctx = s.traceCtx
+	}
+	traceRequest(ctx, req, resp, err, time.Since(start))
+	return resp, err
+}
+
 // Presign generates a presigned URL for the given method and object key.
 // The URL is valid for the given duration (max 7 days per AWS SigV4).
 //
 // This is the core of stage 7: clients upload directly to S3 with a
 // presigned PUT (never touching the app server with the bytes), and read
 // with a presigned GET.
+// Presign generates a presigned URL for client-side access (no SSE headers added).
+// For server-side uploads with SSE, use putBytes which calls presignWithExtras.
 func (s *S3Store) Presign(method, key string, expiry time.Duration) (string, error) {
+	return s.presignWithExtras(method, key, expiry, nil)
+}
+
+// presignWithExtras is like Presign but includes extra signed headers in the URL.
+// extraHeaders (e.g. SSE headers) must also be sent with the actual request.
+func (s *S3Store) presignWithExtras(method, key string, expiry time.Duration, extraHeaders map[string]string) (string, error) {
 	if expiry <= 0 {
 		expiry = 15 * time.Minute
 	}
@@ -273,17 +478,33 @@ func (s *S3Store) Presign(method, key string, expiry time.Duration) (string, err
 	query.Set("X-Amz-Credential", s.cfg.AccessKey+"/"+credentialScope)
 	query.Set("X-Amz-Date", amzDate)
 	query.Set("X-Amz-Expires", fmt.Sprintf("%d", int(expiry.Seconds())))
-	query.Set("X-Amz-SignedHeaders", "host")
 	if s.cfg.SessionToken != "" {
 		query.Set("X-Amz-Security-Token", s.cfg.SessionToken)
 	}
 
+	// Build sorted extra signed headers (e.g. SSE headers).
+	extraNames := make([]string, 0, len(extraHeaders))
+	for k := range extraHeaders {
+		extraNames = append(extraNames, strings.ToLower(k))
+	}
+	sort.Strings(extraNames)
+
+	// Signed headers: "host" first, then any extras (already sorted).
+	allSignedHdrs := append([]string{"host"}, extraNames...)
+	signedHeadersVal := strings.Join(allSignedHdrs, ";")
+	query.Set("X-Amz-SignedHeaders", signedHeadersVal)
+
 	// Canonical query string: sorted by key, URI-encoded.
 	canonicalQuery := canonicalQueryString(query)
 
-	// Canonical headers: only host is signed for presigned URLs.
-	canonicalHeaders := "host:" + parsed.Host + "\n"
-	signedHeaders := "host"
+	// Canonical headers: host + extras, sorted lexicographically.
+	var canonBuf strings.Builder
+	canonBuf.WriteString("host:" + parsed.Host + "\n")
+	for _, k := range extraNames {
+		canonBuf.WriteString(k + ":" + extraHeaders[k] + "\n")
+	}
+	canonicalHeaders := canonBuf.String()
+	signedHeaders := signedHeadersVal
 
 	// Payload hash: UNSIGNED-PAYLOAD for presigned.
 	payloadHash := "UNSIGNED-PAYLOAD"

@@ -50,7 +50,7 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -132,7 +132,7 @@ func (s *Server) putTrashSettings(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, notebooks.ErrNoNotebook):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		default:
-			s.log.Warn("trash retention save failed", "notebook", slug, "err", err)
+			s.log.Error("trash retention save failed", "notebook", slug, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not save the setting"})
 		}
 		return
@@ -159,7 +159,7 @@ func (s *Server) purgeTrashNow(w http.ResponseWriter, r *http.Request) {
 	if all {
 		n, err = vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).Empty()
 		if err != nil {
-			s.log.Warn("trash empty failed", "notebook", nb.Manifest.Slug, "err", err)
+			s.log.Error("trash empty failed", "notebook", nb.Manifest.Slug, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not empty the trash"})
 			return
 		}
@@ -297,7 +297,7 @@ func (s *Server) restoreTrashFolder(w http.ResponseWriter, r *http.Request) {
 	v := vault.Open(nb.Layout.Vault())
 	restored, skipped, err := vault.OpenTrash(v, nb.Layout.Trash()).RestoreUnder(folder)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if len(restored) > 0 {
@@ -342,7 +342,7 @@ func (s *Server) deleteTrashFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).DeleteUnder(folder)
 	if err != nil && n == 0 {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if err != nil {
@@ -388,6 +388,6 @@ func (s *Server) reindex(ctx context.Context, nb *notebooks.Notebook, v *vault.V
 		}
 	}()
 	if _, err := idx.Update(ctx, v); err != nil {
-		s.log.Warn("index update failed", "notebook", nb.Manifest.Slug, "err", err)
+		s.log.Error("index update failed", "notebook", nb.Manifest.Slug, "err", err)
 	}
 }

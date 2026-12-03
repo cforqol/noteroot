@@ -1,25 +1,34 @@
 import { jest } from '@jest/globals';
 import {
   getTree, createNote, deleteNote, moveNote, createFolder, moveFolder,
-  deleteFolder, listTrash, restoreTrash, getNote, getSource, getRaw,
+  deleteFolder, getFolderPrefs, setFolderPref, listTrash, restoreTrash, getNote, getSource, getRaw,
   deleteTrashEntry, setTrashRetention, purgeTrash,
   restoreTrashFolder, deleteTrashFolder,
-  saveNote, exportNotebook, importNotebook, createBackup, resourceStats,
+  saveNote, exportNotebook, exportSelection, importNotebook, createBackup, resourceStats,
   createNotebook, renameNotebook, deleteNotebook,
-  listResources, deleteResource, listTags,
+  listResources, deleteResource, verifyResource, listResourceRefs, fetchResourceFromUrl, listTags, listKarakeepBookmarks,
   lockStatus, setLock, removeLock, unlock, relock,
+  createExportJob, exportJobStatus, exportJobDownloadUrl, cancelExportJob, exportNotebookReady,
+  createImportJob, importJobStatus, cancelImportJob, importNotebookResumable,
+  uploadImportArchive, completeImportJob,
 } from '../../lib/notes-api.js';
+import { setOnline, isOnline, OFFLINE_CACHE_NAME } from '../../lib/offline.js';
+
+afterEach(() => setOnline(true));
 
 function mockFetch(responses) {
   const calls = [];
   const f = jest.fn(async (url, init) => {
     calls.push({ url, init });
     const next = responses.shift() ?? { status: 200, body: {} };
+    if (next.throwError) throw next.throwError;
     return {
       ok: next.status >= 200 && next.status < 300,
       status: next.status,
       statusText: next.statusText || '',
+      headers: { get: () => '' },
       json: async () => { if (next.body === undefined) throw new Error('no body'); return next.body; },
+      clone() { return this; },
     };
   });
   f.calls = calls;
@@ -86,6 +95,38 @@ test('deleteFolder uses the path query', async () => {
   await deleteFolder('nb', 'a b', f);
   expect(f.calls[0].url).toBe('/n/nb/folder?path=a%20b');
   expect(f.calls[0].init.method).toBe('DELETE');
+});
+
+describe('folder prefs (server-side icon/color)', () => {
+  test('getFolderPrefs GETs and unwraps prefs, defaulting to {}', async () => {
+    const f = mockFetch([
+      { status: 200, body: { prefs: { work: { emoji: '💼', color: '#aabbcc' } } } },
+      { status: 200, body: {} },
+    ]);
+    expect(await getFolderPrefs('my nb', f)).toEqual({ work: { emoji: '💼', color: '#aabbcc' } });
+    expect(f.calls[0].url).toBe('/n/my%20nb/folder-prefs');
+    expect(f.calls[0].init.method).toBe('GET');
+    expect(await getFolderPrefs('nb', f)).toEqual({});
+  });
+
+  test('setFolderPref PUTs path/emoji/color as JSON, defaulting unset parts', async () => {
+    const f = mockFetch([{ status: 200, body: {} }, { status: 200, body: {} }]);
+    await setFolderPref('nb', 'work', { emoji: '💼', color: '#aabbcc' }, f);
+    expect(f.calls[0].url).toBe('/n/nb/folder-prefs');
+    expect(f.calls[0].init.method).toBe('PUT');
+    expect(f.calls[0].init.headers['Content-Type']).toBe('application/json');
+    expect(JSON.parse(f.calls[0].init.body)).toEqual({ path: 'work', emoji: '💼', color: '#aabbcc' });
+
+    await setFolderPref('nb', 'work', {}, f); // clearing: no emoji/color given
+    expect(JSON.parse(f.calls[1].init.body)).toEqual({ path: 'work', emoji: '', color: '' });
+  });
+
+  test('setFolderPref surfaces a server error', async () => {
+    const f = mockFetch([{ status: 400, body: { error: 'path is required' } }]);
+    await expect(setFolderPref('nb', '', { emoji: 'x' }, f)).rejects.toMatchObject({
+      status: 400, message: 'path is required',
+    });
+  });
 });
 
 test('listTrash returns entries with the notebook retention', async () => {
@@ -180,6 +221,7 @@ describe('getSource / getRaw', () => {
     status: 200,
     headers: { get: (n) => ({ ETag: 'W/"abc123"', 'Last-Modified': 'Wed, 21 Oct 2026 07:28:00 GMT' })[n] },
     text: async () => 'body text',
+    clone() { return this; },
     ...over,
   }));
 
@@ -194,9 +236,9 @@ describe('getSource / getRaw', () => {
   });
 
   test('missing or unusable headers yield nulls, not errors', async () => {
-    const f = jest.fn(async () => ({ ok: true, status: 200, text: async () => 'x' }));
+    const f = jest.fn(async () => ({ ok: true, status: 200, text: async () => 'x', clone() { return this; } }));
     expect(await getSource('nb', 'a.md', f)).toEqual({ text: 'x', sha: null, modified: null });
-    const g = jest.fn(async () => ({ ok: true, status: 200, headers: { get: () => '' }, text: async () => 'y' }));
+    const g = jest.fn(async () => ({ ok: true, status: 200, headers: { get: () => '' }, text: async () => 'y', clone() { return this; } }));
     expect(await getSource('nb', 'a.md', g)).toEqual({ text: 'y', sha: null, modified: null });
   });
 
@@ -236,6 +278,19 @@ describe('notebook transfer', () => {
 
     const g = jest.fn(async () => ({ ok: false, status: 500, statusText: '', json: async () => ({ error: 'boom' }) }));
     await expect(exportNotebook('nb', g)).rejects.toMatchObject({ message: 'boom', status: 500 });
+  });
+
+  test('exportSelection encodes every path and the attachments flag', async () => {
+    const blob = new Blob(['x']);
+    const f = jest.fn(async () => ({ ok: true, status: 200, blob: async () => blob }));
+    expect(await exportSelection('my nb', ['a.md', 'dir/b.md'], {}, f)).toBe(blob);
+    expect(f.mock.calls[0][0]).toBe('/n/my%20nb/export/selection?path=a.md&path=dir%2Fb.md');
+
+    await exportSelection('nb', ['a.md'], { attachments: true }, f);
+    expect(f.mock.calls[1][0]).toBe('/n/nb/export/selection?path=a.md&attachments=1');
+
+    const g = jest.fn(async () => ({ ok: false, status: 404, statusText: '', json: async () => ({ error: 'nothing to export' }) }));
+    await expect(exportSelection('nb', ['a.md'], {}, g)).rejects.toMatchObject({ message: 'nothing to export', status: 404 });
   });
 
   test('importNotebook posts the file multipart, with an optional dry run', async () => {
@@ -319,6 +374,7 @@ test('every client falls back to the global fetch and default options', async ()
       text: async () => '',
       blob: async () => new Blob([]),
       headers: { get: () => null },
+      clone() { return this; },
     };
   });
   try {
@@ -333,6 +389,10 @@ test('every client falls back to the global fetch and default options', async ()
     await createFolder('nb', 'f');
     await moveFolder('nb', 'f', 'g');
     await deleteFolder('nb', 'f');
+    await getFolderPrefs('nb');
+    await setFolderPref('nb', 'f', { emoji: 'x' });
+    await verifyResource('nb', 'a');
+    await listResourceRefs('nb', 'a');
     await listTrash('nb');
     await deleteTrashEntry('nb', 'x.md');
     await setTrashRetention('nb', 7);
@@ -396,6 +456,13 @@ describe('resource attachments', () => {
     expect(f.calls[1].url).toBe('/n/nb/resources?state=reserved&limit=500');
   });
 
+  test('listKarakeepBookmarks GETs the per-notebook listing', async () => {
+    const f = mockFetch([{ status: 200, body: { bookmarks: [] } }]);
+    expect(await listKarakeepBookmarks('my nb', f)).toEqual({ bookmarks: [] });
+    expect(f.calls[0].url).toBe('/n/my%20nb/integrations/karakeep/bookmarks');
+    expect(f.calls[0].init.method).toBe('GET');
+  });
+
   test('deleteResource DELETEs by SHA', async () => {
     const f = mockFetch([{ status: 204 }]);
     expect(await deleteResource('my nb', 'a/b', f)).toEqual({});
@@ -407,6 +474,35 @@ describe('resource attachments', () => {
   test('deleteResource surfaces a failure', async () => {
     const f = mockFetch([{ status: 404, body: { error: 'no such resource' } }]);
     await expect(deleteResource('nb', 'x', f)).rejects.toThrow('no such resource');
+  });
+
+  test('verifyResource GETs the per-sha verify endpoint', async () => {
+    const f = mockFetch([{ status: 200, body: { sha: 'a', status: 'ok', size: 10 } }]);
+    expect(await verifyResource('my nb', 'a', f)).toEqual({ sha: 'a', status: 'ok', size: 10 });
+    expect(f.calls[0].url).toBe('/n/my%20nb/resources/a/verify');
+    expect(f.calls[0].init.method).toBe('GET');
+  });
+
+  test('listResourceRefs GETs the per-sha refs endpoint', async () => {
+    const f = mockFetch([{ status: 200, body: { refs: ['a.md', 'b.md'] } }]);
+    expect(await listResourceRefs('my nb', 'a/b', f)).toEqual({ refs: ['a.md', 'b.md'] });
+    expect(f.calls[0].url).toBe('/n/my%20nb/resources/a%2Fb/refs');
+    expect(f.calls[0].init.method).toBe('GET');
+  });
+
+  test('fetchResourceFromUrl POSTs the url as JSON', async () => {
+    const f = mockFetch([{ status: 201, body: { sha: 'a', filename: 'x.png', size: 10, mime: 'image/png', created: true } }]);
+    const res = await fetchResourceFromUrl('my nb', 'https://example.com/x.png', f);
+    expect(res).toEqual({ sha: 'a', filename: 'x.png', size: 10, mime: 'image/png', created: true });
+    expect(f.calls[0].url).toBe('/n/my%20nb/resources/fetch');
+    expect(f.calls[0].init.method).toBe('POST');
+    expect(JSON.parse(f.calls[0].init.body)).toEqual({ url: 'https://example.com/x.png' });
+    expect(f.calls[0].init.headers['Content-Type']).toBe('application/json');
+  });
+
+  test('fetchResourceFromUrl surfaces a failure', async () => {
+    const f = mockFetch([{ status: 502, body: { error: 'fetch failed: refused' } }]);
+    await expect(fetchResourceFromUrl('nb', 'https://example.com/x.png', f)).rejects.toThrow('fetch failed: refused');
   });
 });
 
@@ -474,5 +570,352 @@ describe('content locks', () => {
     expect(f.calls[0].url).toBe('/n/nb/contentlock/lock');
     expect(f.calls[0].init.method).toBe('POST');
     expect(JSON.parse(f.calls[0].init.body)).toEqual({ path: '', kind: 'notebook' });
+  });
+
+  // A note read before it was locked sits in the service worker's
+  // offline cache (#118); engaging a lock must not leave it there.
+  describe('offline copies', () => {
+    let store;
+    beforeEach(() => {
+      store = new Map(['http://localhost/n/nb/note?path=a.md', 'http://localhost/n/other/note?path=a.md']
+        .map((u) => [u, { url: u }]));
+      const cache = { keys: async () => [...store.values()], delete: async (req) => store.delete(req.url) };
+      globalThis.caches = { open: async () => cache };
+    });
+    afterEach(() => { delete globalThis.caches; });
+
+    test('setLock purges the notebook from the offline cache', async () => {
+      await setLock('nb', 'a.md', 'note', 'hunter2', mockFetch([{ status: 200, body: { locked: true } }]));
+      expect([...store.keys()]).toEqual(['http://localhost/n/other/note?path=a.md']);
+    });
+
+    test('relock purges the notebook from the offline cache and still returns the reply', async () => {
+      const reply = await relock('nb', '', 'notebook', mockFetch([{ status: 200, body: { locked: true } }]));
+      expect(reply).toEqual({ locked: true });
+      expect([...store.keys()]).toEqual(['http://localhost/n/other/note?path=a.md']);
+    });
+
+    test('a refused lock purges nothing', async () => {
+      const f = mockFetch([{ status: 423, body: { error: 'locked' } }]);
+      await expect(setLock('nb', 'a.md', 'note', 'pw', f)).rejects.toMatchObject({ status: 423 });
+      expect(store.size).toBe(2);
+    });
+  });
+});
+
+describe('resumable export/import jobs', () => {
+  test('createExportJob POSTs and returns the job', async () => {
+    const f = mockFetch([{ status: 202, body: { id: 'abc', status: 'building' } }]);
+    expect(await createExportJob('nb', f)).toEqual({ id: 'abc', status: 'building' });
+    expect(f.calls[0]).toMatchObject({ url: '/n/nb/export/jobs', init: { method: 'POST' } });
+  });
+
+  test('exportJobStatus GETs the job', async () => {
+    const f = mockFetch([{ status: 200, body: { status: 'done', size: 10 } }]);
+    expect(await exportJobStatus('nb', 'abc', f)).toEqual({ status: 'done', size: 10 });
+    expect(f.calls[0].url).toBe('/n/nb/export/jobs/abc');
+  });
+
+  test('exportJobDownloadUrl encodes slug and id', () => {
+    expect(exportJobDownloadUrl('my nb', 'abc')).toBe('/n/my%20nb/export/jobs/abc/download');
+  });
+
+  test('cancelExportJob DELETEs the job', async () => {
+    const f = mockFetch([{ status: 200, body: { deleted: true } }]);
+    await cancelExportJob('nb', 'abc', f);
+    expect(f.calls[0]).toMatchObject({ url: '/n/nb/export/jobs/abc', init: { method: 'DELETE' } });
+  });
+
+  test('exportNotebookReady polls until done and resolves with the download url', async () => {
+    const f = mockFetch([
+      { status: 202, body: { id: 'abc', status: 'building' } },
+      { status: 200, body: { status: 'building' } },
+      { status: 200, body: { status: 'done', size: 42 } },
+    ]);
+    const result = await exportNotebookReady('nb', f, { intervalMs: 1 });
+    expect(result).toEqual({ id: 'abc', url: '/n/nb/export/jobs/abc/download', size: 42 });
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  test('exportNotebookReady rejects when the build fails', async () => {
+    const f = mockFetch([
+      { status: 202, body: { id: 'abc', status: 'building' } },
+      { status: 200, body: { status: 'error', error: 'disk full' } },
+    ]);
+    await expect(exportNotebookReady('nb', f, { intervalMs: 1 })).rejects.toThrow('disk full');
+  });
+
+  test('createImportJob / importJobStatus / cancelImportJob', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { status: 200, body: { id: 'job1', offset: 5 } },
+      { status: 200, body: { deleted: true } },
+    ]);
+    expect(await createImportJob('nb', f)).toEqual({ id: 'job1', offset: 0 });
+    expect(await importJobStatus('nb', 'job1', f)).toEqual({ id: 'job1', offset: 5 });
+    await cancelImportJob('nb', 'job1', f);
+    expect(f.calls[0]).toMatchObject({ url: '/n/nb/import/jobs', init: { method: 'POST' } });
+    expect(f.calls[1].url).toBe('/n/nb/import/jobs/job1');
+    expect(f.calls[2]).toMatchObject({ url: '/n/nb/import/jobs/job1', init: { method: 'DELETE' } });
+  });
+
+  function fakeFile(size) {
+    return {
+      size,
+      slice(start, end) { return { start, end: Math.min(end, size) }; },
+    };
+  }
+
+  test('importNotebookResumable uploads in chunks and completes', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { status: 200, body: { offset: 10 } },
+      { status: 200, body: { offset: 18 } },
+      { status: 200, body: { dryRun: false, entries: [{ path: 'a.md', status: 'created' }] } },
+    ]);
+    const file = fakeFile(18);
+    const res = await importNotebookResumable('nb', file, { chunkSize: 10 }, f);
+    expect(res.entries).toEqual([{ path: 'a.md', status: 'created' }]);
+    expect(f.calls[1]).toMatchObject({
+      url: '/n/nb/import/jobs/job1',
+      init: { method: 'PATCH', headers: expect.objectContaining({ 'X-Noteroot-Offset': '0' }) },
+    });
+    expect(f.calls[1].init.body).toEqual({ start: 0, end: 10 });
+    expect(f.calls[2].init.headers['X-Noteroot-Offset']).toBe('10');
+    expect(f.calls[3]).toMatchObject({ url: '/n/nb/import/jobs/job1/complete', init: { method: 'POST' } });
+  });
+
+  test('importNotebookResumable passes dry_run through to complete', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { status: 200, body: { offset: 4 } },
+      { status: 200, body: { dryRun: true, entries: [] } },
+    ]);
+    await importNotebookResumable('nb', fakeFile(4), { dryRun: true }, f);
+    expect(f.calls[2].url).toBe('/n/nb/import/jobs/job1/complete?dry_run=true');
+  });
+
+  test('importNotebookResumable resyncs to the server offset on a 409', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { status: 409, body: { error: 'offset mismatch', offset: 4 } }, // client thought it was at 0
+      { status: 200, body: { offset: 8 } }, // retried from offset 4, chunk covers 4..8
+      { status: 200, body: { dryRun: false, entries: [] } },
+    ]);
+    await importNotebookResumable('nb', fakeFile(8), { chunkSize: 10 }, f);
+    expect(f.calls[1].init.headers['X-Noteroot-Offset']).toBe('0');
+    expect(f.calls[2].init.headers['X-Noteroot-Offset']).toBe('4');
+    expect(f.calls[2].init.body).toEqual({ start: 4, end: 8 });
+  });
+
+  test('importNotebookResumable resyncs via a status fetch after a network error', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { throwError: new TypeError('network error') },
+      { status: 200, body: { id: 'job1', offset: 5 } }, // status fetch after the failure
+      { status: 200, body: { offset: 9 } }, // retried PATCH from the resynced offset
+      { status: 200, body: { dryRun: false, entries: [] } },
+    ]);
+    await importNotebookResumable('nb', fakeFile(9), { chunkSize: 10 }, f);
+    expect(f.calls[3].init.headers['X-Noteroot-Offset']).toBe('5');
+  });
+
+  test('importNotebookResumable gives up after maxRetries consecutive failures', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { throwError: new Error('boom 1') },
+      { status: 200, body: { id: 'job1', offset: 0 } },
+      { throwError: new Error('boom 2') },
+    ]);
+    await expect(importNotebookResumable('nb', fakeFile(5), { chunkSize: 10, maxRetries: 1 }, f))
+      .rejects.toThrow('boom 2');
+  });
+
+  test('uploadImportArchive uploads and resolves the job id without completing it', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { status: 200, body: { offset: 4 } },
+    ]);
+    const id = await uploadImportArchive('nb', fakeFile(4), {}, f);
+    expect(id).toBe('job1');
+    expect(f).toHaveBeenCalledTimes(2); // create + one chunk, no /complete call
+  });
+
+  test('completeImportJob posts dry_run and the real apply to the same job', async () => {
+    const f = mockFetch([
+      { status: 200, body: { dryRun: true, entries: [] } },
+      { status: 200, body: { dryRun: false, entries: [{ path: 'a.md', status: 'created' }] } },
+    ]);
+    const dry = await completeImportJob('nb', 'job1', { dryRun: true }, f);
+    expect(dry.dryRun).toBe(true);
+    expect(f.calls[0].url).toBe('/n/nb/import/jobs/job1/complete?dry_run=true');
+
+    const real = await completeImportJob('nb', 'job1', { dryRun: false }, f);
+    expect(real.entries).toEqual([{ path: 'a.md', status: 'created' }]);
+    expect(f.calls[1].url).toBe('/n/nb/import/jobs/job1/complete');
+  });
+
+  test('appendImportChunk surfaces a non-409 error status through failure()', async () => {
+    const f = mockFetch([
+      { status: 201, body: { id: 'job1', offset: 0 } },
+      { status: 500, body: { error: 'write failed' } },
+      { status: 200, body: { id: 'job1', offset: 0 } },
+      { status: 500, body: { error: 'write failed' } },
+    ]);
+    await expect(importNotebookResumable('nb', fakeFile(5), { chunkSize: 10, maxRetries: 1 }, f))
+      .rejects.toMatchObject({ status: 500, message: 'write failed' });
+  });
+});
+
+// --- offline read-only mode (#118) ---
+
+describe('offline', () => {
+  test('a mutation is refused before touching the network', async () => {
+    setOnline(false);
+    const f = mockFetch([{ status: 200, body: { sha: 's' } }]);
+    await expect(createNote('nb', 'a.md', '# a', f)).rejects.toMatchObject({ name: 'OfflineError', offline: true });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  test('a GET is not refused offline — the service worker decides', async () => {
+    setOnline(false);
+    const f = mockFetch([{ status: 200, body: { children: [] } }]);
+    expect(await getTree('nb', f)).toEqual({ children: [] });
+  });
+
+  test('a normal response (no offline-cache tag) marks the app online', async () => {
+    setOnline(false);
+    const f = mockFetch([{ status: 200, body: { children: [] } }]);
+    await getTree('nb', f);
+    expect(isOnline()).toBe(true);
+  });
+
+  test('a response tagged by the service worker marks the app offline', async () => {
+    const headers = new Headers({ 'X-Noteroot-Served-From': 'offline-cache' });
+    const f = jest.fn(async () => ({ ok: true, status: 200, headers, json: async () => ({ children: [] }), clone() { return this; } }));
+    await getTree('nb', f);
+    expect(isOnline()).toBe(false);
+  });
+
+  test('getSource is not refused offline and syncs state from its response', async () => {
+    setOnline(false);
+    const headers = new Headers({ ETag: '"abc"' });
+    const f = jest.fn(async () => ({ ok: true, headers, text: async () => 'hello', clone() { return this; } }));
+    const src = await getSource('nb', 'a.md', f);
+    expect(src.text).toBe('hello');
+    expect(isOnline()).toBe(true);
+  });
+
+  test('appendImportChunk (bypasses the request() chokepoint) is refused offline too', async () => {
+    // The job-creation response itself is tagged as served from the
+    // offline cache (request()'s own syncOnlineFromResponse would
+    // otherwise read the plain response as proof we're online and
+    // undo it), so the app is offline by the time the loop reaches its
+    // first chunk. maxRetries: 0 skips the GET-based resync a real
+    // failure would attempt, so a second fetch call would mean
+    // appendImportChunk's own guard, not request()'s, is missing.
+    const f = jest.fn(async () => ({
+      ok: true,
+      status: 201,
+      headers: new Headers({ 'X-Noteroot-Served-From': 'offline-cache' }),
+      json: async () => ({ id: 'job1', offset: 0 }),
+    }));
+    const file = { size: 4, slice: (start, end) => ({ start, end }) };
+    await expect(uploadImportArchive('nb', file, { maxRetries: 0 }, f)).rejects.toMatchObject({ name: 'OfflineError' });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('offline-cache mirroring on a first, uncontrolled load (#125)', () => {
+  function fakeCacheStorage() {
+    const cache = { put: jest.fn(async () => {}) };
+    return { open: jest.fn(async () => cache), cache };
+  }
+  function withServiceWorker(controller, fn) {
+    const real = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    Object.defineProperty(navigator, 'serviceWorker', { value: controller ? { controller } : undefined, configurable: true });
+    return Promise.resolve(fn()).finally(() => {
+      if (real) Object.defineProperty(navigator, 'serviceWorker', real);
+      else delete navigator.serviceWorker;
+    });
+  }
+
+  test('getNote mirrors a successful response straight into the offline cache when the page is not yet service-worker controlled', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, async () => {
+        const f = mockFetch([{ status: 200, body: { html: '<p>', sha: 's', title: 't' } }]);
+        await getNote('nb', 'a b.md', f);
+      });
+      expect(storage.open).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/note?path=a%20b.md', expect.anything());
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('getSource mirrors it too, and listTags/getFolderPrefs opt in the same way', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, async () => {
+        const f = jest.fn(async () => ({
+          ok: true, status: 200, headers: { get: () => '' }, text: async () => 'hi', clone() { return this; },
+        }));
+        await getSource('nb', 'a.md', f);
+      });
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/raw?path=a.md', expect.anything());
+
+      storage.cache.put.mockClear();
+      await withServiceWorker(null, () => listTags('nb', mockFetch([{ status: 200, body: {} }])));
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/tags', expect.anything());
+
+      storage.cache.put.mockClear();
+      await withServiceWorker(null, () => getFolderPrefs('nb', mockFetch([{ status: 200, body: {} }])));
+      expect(storage.cache.put).toHaveBeenCalledWith('/n/nb/folder-prefs', expect.anything());
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('getTree deliberately does not opt in — the hottest, most frequently re-fetched endpoint is left to the service worker alone', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, () => getTree('nb', mockFetch([{ status: 200, body: {} }])));
+      expect(storage.open).not.toHaveBeenCalled();
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('does nothing once the page is service-worker controlled — its own fetch interception already caches it', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker({}, async () => {
+        await getNote('nb', 'a.md', mockFetch([{ status: 200, body: {} }]));
+      });
+      expect(storage.open).not.toHaveBeenCalled();
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
+  test('a mutation (not opted into offlineCache) never mirrors into the cache', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, () => createNote('nb', 'a.md', 'x', mockFetch([{ status: 200, body: { sha: 's' } }])));
+      expect(storage.open).not.toHaveBeenCalled();
+    } finally {
+      globalThis.caches = realCaches;
+    }
   });
 });

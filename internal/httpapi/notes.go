@@ -18,6 +18,24 @@ import (
 	"noteroot/internal/vault"
 )
 
+// extraFrontmatter returns the note's frontmatter fields the note panel
+// has not already surfaced through dedicated response keys (id, title,
+// tags, url). nil when nothing is left to show.
+func extraFrontmatter(meta map[string]any) map[string]any {
+	if len(meta) == 0 {
+		return nil
+	}
+	skip := map[string]bool{"id": true, "title": true, "tags": true, "url": true}
+	out := make(map[string]any, len(meta))
+	for k, v := range meta {
+		if skip[k] {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func (s *Server) vaultFor(slug string) (*vault.Vault, bool) {
 	nb, ok := s.reg.Get(slug)
 	if !ok {
@@ -66,7 +84,9 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "walk failed"})
 		return
 	}
-	s.markLockedTree(r, slug, t)
+	if s.markLockedTree(r, slug, t) {
+		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
+	}
 	writeJSON(w, http.StatusOK, t)
 }
 
@@ -74,10 +94,13 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 // ancestors include an unopened lock is marked Locked, and a locked
 // folder's children are dropped so the tree does not reveal what is
 // inside. Note existence (the node itself) stays visible.
-func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) {
+//
+// It reports whether the tree it leaves behind shows the inside of a
+// folder or notebook lock this request has opened.
+func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) (reveals bool) {
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		return
+		return false
 	}
 	defer ls.close()
 	// A notebook-wide lock hides the whole tree: keep the root so the
@@ -85,8 +108,9 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 	if blocked, err := lockBlocked(ls, r, ""); err == nil && blocked {
 		root.Locked = true
 		root.Children = nil
-		return
+		return false
 	}
+	reveals = ls.revealsLockedTree(r)
 	var walk func(n *vault.Node)
 	walk = func(n *vault.Node) {
 		keep := n.Children[:0]
@@ -114,6 +138,7 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 		n.Children = keep
 	}
 	walk(root)
+	return reveals
 }
 
 // lockBlocked reports whether target is behind an unopened lock.
@@ -139,7 +164,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 
 	src, err := v.Read(rel)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	_, modTime, _ := v.Stat(rel)
@@ -151,10 +176,14 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 		"id":    doc.ID,
 		"title": doc.Title,
 		"tags":  frontmatter.Strings(doc.Meta, "tags"),
+		"url":   doc.URL,
 		"sha":   etagOf(src),
 	}
 	if doc.Err != nil {
 		resp["frontmatterError"] = doc.Err.Error()
+	}
+	if fm := extraFrontmatter(doc.Meta); len(fm) > 0 {
+		resp["frontmatter"] = fm
 	}
 
 	// Refresh the index (mtime-cheap, same as search) and read the link
@@ -169,7 +198,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("index open failed", "notebook", slug, "err", oerr)
 		} else {
 			if _, uerr := idx.Update(r.Context(), v); uerr != nil {
-				s.log.Warn("index update failed", "notebook", slug, "err", uerr)
+				s.log.Error("index update failed", "notebook", slug, "err", uerr)
 			}
 			if back, berr := idx.Backlinks(r.Context(), rel); berr == nil {
 				resp["backlinks"] = back
@@ -230,7 +259,7 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 	}
 	src, err := v.Read(rel)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	_, modTime, _ := v.Stat(rel)
@@ -238,6 +267,33 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Cache-Control", mutableCacheControl)
 	_, _ = w.Write(src)
+}
+
+// vaultError answers a failed vault operation. Sentinel errors are
+// ordinary client mistakes and stay quiet; anything else (disk full,
+// permissions, a rejected path) is logged once with the notebook, path
+// and request id, because the client only ever sees a generic message
+// (publicError) and statusFor maps the unknown to a 4xx.
+func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
+	if !isSentinel(err) {
+		s.log.Warn("vault operation failed", "err", err, "method", r.Method,
+			"notebook", r.PathValue("slug"), "path", r.URL.Query().Get("path"),
+			"request_id", requestIDFrom(r.Context()))
+	}
+	writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+}
+
+func isSentinel(err error) bool {
+	for _, sentinel := range []error{
+		vault.ErrNotFound, vault.ErrNotFile, vault.ErrEscapes,
+		vault.ErrTooLarge, vault.ErrConflict, vault.ErrOccupied,
+		state.ErrLocked, state.ErrNoLock,
+	} {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
 }
 
 func statusFor(err error) int {
@@ -283,12 +339,12 @@ func publicError(err error) string {
 
 // historyCommit represents a single commit in the note's history.
 type historyCommit struct {
-	Hash      string    `json:"hash"`
-	ShortHash string    `json:"shortHash"`
-	Date      int64     `json:"date"`      // Unix timestamp
-	Author    string    `json:"author"`
-	Message   string    `json:"message"`
-	IsMerge   bool      `json:"isMerge"`
+	Hash      string `json:"hash"`
+	ShortHash string `json:"shortHash"`
+	Date      int64  `json:"date"` // Unix timestamp
+	Author    string `json:"author"`
+	Message   string `json:"message"`
+	IsMerge   bool   `json:"isMerge"`
 }
 
 // noteHistory handles GET /n/{slug}/note/history?path=...&limit=50&before=<hash>
@@ -315,8 +371,12 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	before := r.URL.Query().Get("before")
+	if before != "" && !isGitHash(before) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid before hash"})
+		return
+	}
 
-	commits, hasMore, err := git.LogFile(nb.Layout.Vault(), path, limit, before)
+	commits, hasMore, err := git.LogFile(r.Context(), nb.Layout.Vault(), path, limit, before)
 	if err != nil {
 		s.log.Warn("note history failed", "notebook", slug, "path", path, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "history unavailable"})
@@ -356,25 +416,51 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing from or to hash"})
 		return
 	}
+	if !isGitHash(from) || !isGitHash(to) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hash"})
+		return
+	}
 	if !s.lockGuard(w, r, slug, path) {
 		return
 	}
 
-	diff, err := git.DiffFile(nb.Layout.Vault(), path, from, to)
+	diff, err := git.DiffFile(r.Context(), nb.Layout.Vault(), path, from, to)
 	if err != nil {
 		s.log.Warn("note diff failed", "notebook", slug, "path", path, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "diff unavailable"})
 		return
 	}
 
-	// Get commit info for from/to
-	fromCommit, _ := git.GetCommit(nb.Layout.Vault(), from)
-	toCommit, _ := git.GetCommit(nb.Layout.Vault(), to)
+	fromInfo := map[string]any{"hash": from}
+	toInfo := map[string]any{"hash": to}
+	if c, cerr := git.GetCommit(r.Context(), nb.Layout.Vault(), from); cerr == nil && c != nil {
+		fromInfo["date"] = c.Date.Unix()
+		fromInfo["message"] = c.Message
+	}
+	if c, cerr := git.GetCommit(r.Context(), nb.Layout.Vault(), to); cerr == nil && c != nil {
+		toInfo["date"] = c.Date.Unix()
+		toInfo["message"] = c.Message
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"diff": diff,
-		"from": map[string]any{"hash": from, "date": fromCommit.Date.Unix(), "message": fromCommit.Message},
-		"to":   map[string]any{"hash": to, "date": toCommit.Date.Unix(), "message": toCommit.Message},
+		"from": fromInfo,
+		"to":   toInfo,
 	})
 }
 
+// isGitHash reports whether s is a valid full-length git commit hash
+// (40 lowercase hex chars for SHA-1, 64 for SHA-256). Accepting only
+// full hashes prevents flag injection when the value is passed directly
+// as a git argument before the end-of-options separator.
+func isGitHash(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}

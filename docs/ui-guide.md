@@ -1,7 +1,40 @@
 # Workspace UI guide
 
-How the browser UI behaves. Everything here is per browser: preferences live
-in `localStorage` and are never sent to the server.
+How the browser UI behaves. Most of what follows is per browser: preferences
+live in `localStorage` and are never sent to the server. The exception is
+per-folder emoji/color (see Sidebar, below), which is notebook-scoped server
+state, not a browser preference.
+
+## Interface terminology
+
+Shared vocabulary for the layout regions referenced elsewhere in this guide
+and in code comments:
+
+- **Sidebar** (`#sidebar`) — the notebook tree, Daily Notes, Tags and Trash;
+  see Sidebar, below.
+- **Note panel** (`#note` in the main view, `#split-note` in the split
+  pane) — the pane that renders one open note's content in read mode. A
+  split view has two note panels, each with its own gutter and numbering.
+- **Note content column** — the area inside a note panel where the note's
+  own text/blocks render, and where most attachments fill: the panel's full
+  width *minus* its gutter (see below) and minus the panel's own left/right
+  inset (the margin that centers prose to a comfortable reading width).
+  Images and other inline content stay inside it; the PDF viewer is a
+  deliberate exception (see PDF, under Attachments, below).
+- **Gutter** — the line/block-number column immediately left of a note
+  panel's content column in read mode, one per panel. Numbers here are
+  fixed at a large, legible size that never changes with heading level,
+  theme, or zoom. Distinct from the **editor line-number gutter**
+  (`#editgutter`/`#splitgutter`), a different feature that numbers *lines*
+  of raw markdown while editing, not rendered *blocks* while reading.
+- **Status bar** (`#statusbar`) — the footer strip showing word count,
+  selection, cursor position and save state while editing; see Status bar,
+  below.
+- **Attachment embed** — the `<iframe>`/`<video>`/`<audio>`/`<div>` an
+  uploaded file's link is rewritten into inline (see Attachments, below).
+  An embed never crosses the gutter on its left; the PDF viewer is the one
+  embed allowed to break out past the content column on its right, up to
+  the panel's own outer edge.
 
 ## Sidebar
 
@@ -12,14 +45,41 @@ in `localStorage` and are never sent to the server.
   `N notes · M folders` for the whole notebook.
 - **Icon and name color** are assigned by you: ⋯ (or right-click) →
   *Icon & color…*. Unset folders show 📁 / 📂 by state. *Reset* clears both.
-  Decorations follow a folder when you rename or move it and are forgotten
-  when you delete it.  The picker shows ~300 icons split across 10 named
-  category tabs (Files, Docs, Work, Tech, Creative, Life, Fitness, Travel,
-  Nature, Symbols) plus an *All* tab. A filter input above the tabs narrows
-  the grid as you type.
+  Decorations are stored server-side, per notebook (`GET`/`PUT
+  /n/{slug}/folder-prefs`, in `.notebook/folder-prefs.json` — not a
+  `state.db` table, since that data has no vault-derived source and the
+  rebuild path wipes anything that isn't reconstructible), so the same
+  decoration shows in every browser. Decorations follow a folder when you
+  rename or move it and are dropped when you delete it. The picker shows
+  ~300 icons split across 10 named category tabs (Files, Docs, Work, Tech,
+  Creative, Life, Fitness, Travel, Nature, Symbols) plus an *All* tab. A
+  filter input above the tabs narrows the grid as you type.
 - The folder you last clicked is underlined and is where **+ Note** and
   **+ Folder** create things; otherwise they use the open note's folder, then
   the notebook root.
+- Each **note** row (not folders) carries a small offline-cache status dot to
+  the left of its title — see [Offline mode](#offline-mode), below.
+
+## Trash
+
+A **Trash** section sits in the sidebar alongside Daily Notes and Tags —
+outside the notebook tree, always visible, and collapsible the same way
+(fold state remembered per browser). Its header shows a count and, right
+aligned: a sort button, a direction toggle (▲/▼), and a red **Empty
+trash** button.
+
+- Each trashed note is a flat row: a `(#)` days-left-until-delete prefix
+  (hidden when retention is **Never**), the note's original path, a
+  restore button, and a permanent-delete button. There is no per-folder
+  grouping or bulk folder restore/delete — every entry stands on its own.
+- **Sort** offers by title (numeric-aware — `2` sorts before `13`, not
+  lexicographically) or by days left; "days left" is only offered when the
+  notebook's retention isn't **Never**. The choice and direction persist
+  per browser.
+- **Empty trash** asks for confirmation (red *Delete* / *Cancel*) before
+  permanently purging everything in the trash.
+- `Ctrl`/`Cmd+Shift+T` ("Reveal trash section" in Settings → Shortcuts)
+  unfolds the section and focuses it.
 
 ## Create, rename, move, delete
 
@@ -29,8 +89,8 @@ in `localStorage` and are never sent to the server.
 | New folder | **+ Folder**, or ⋯ → *New folder here* | Empty folders are real and show in the sidebar. |
 | Rename / move | ⋯ → *Rename / move…* | Type the new full path; slashes move between folders. Folders move with all contents; note ids (and so wikilinks) are preserved. |
 | Delete | ⋯ → *Delete…* | Notes go to the trash. A folder's notes are trashed individually and the folder is removed. |
-| Restore | 🗑 (trash panel) → *Restore* | Puts the note back at its original path, recreating folders as needed. The panel groups entries by their original folder, so a deleted folder shows one header with **Restore folder** / **Delete folder** plus its notes beneath. |
-| Retention | ⋯ → *Retention…* | Opens a Settings panel where you can choose how long trashed notes are kept: **Never** (retain forever), a fixed number of **days** (default 30), or **After 3650 days** (~10 years). Trashed notes matching their expiry are automatically removed. The trash panel shows each entry's expiry date and offers **Restore** and **Delete** (permanently) buttons. |
+| Restore | Trash section (sidebar) → restore icon | Puts the note back at its original path, recreating folders as needed. |
+| Retention | ⚙ Settings → *Trash* | Choose how long trashed notes are kept: **Never** (retain forever), a fixed number of **days** (default 30), or **After 3650 days** (~10 years). Trashed notes matching their expiry are automatically removed. The Trash section shows each entry's days left and offers restore and permanent-delete buttons per row. |
 
 **Drag-and-drop a note to a folder**: grab any note row in the sidebar and drop it onto any folder row to move it there. The note keeps its filename; if a file with the same name already exists in the target folder the server returns an error and the tree is unchanged.
 
@@ -62,6 +122,10 @@ works in both the plain and Vim editors):
 - **Upload file…** — picks one or more files, uploads them and inserts the
   embed at the cursor (images become `![name](…)`, everything else
   `[name](…)`). Drag-and-drop and clipboard paste keep working as before.
+  Pasting or dragging an image straight from a web page (rather than an
+  OS file) carries only a generic placeholder name (`image`/`image.png`);
+  the editor recovers the source's real filename from the page's `<img>`
+  tag and uploads under that name instead.
 - **Insert link (URL)…** — a validated link: `http`, `https`, `mailto` or a
   relative path (`/n/…`, `../x.md`, `#anchor`). `javascript:`/`data:` URLs are
   rejected. The dialog previews the exact markdown as you type; spaces and
@@ -72,12 +136,122 @@ works in both the plain and Vim editors):
   wikilink `[[path]]` — or `[[path|label]]` when you give the link a label —
   so it resolves through the notebook's index like any other wiki link.
 
+**Large files**: a file over 4 MiB is uploaded in 4 MiB pieces instead of in
+one request, so a dropped connection costs the piece in flight rather than
+the whole file. While it runs, the save-status line of the editor (or of the
+split pane) shows *Uploading name… NN%*. A piece that fails is retried, up
+to five times in a row with a growing pause, after asking the server how
+much it already holds; while the app knows it is offline the upload waits
+for the connection instead. If it still gives up — or the page is reloaded
+mid-upload — pick the same file again and it continues from where the
+server got to rather than from zero. Resuming that way needs a browser that
+can hash the file (in practice an HTTPS or `localhost` address), and the
+server keeps an unfinished upload for 48 hours. A refusal — too large, type
+not allowed, quota full, corrupted in transit — ends the upload at once
+with the server's message. This applies wherever a file is uploaded
+(drop, paste, **Upload file…**, the manager, **Replace…**, note import);
+the 50 MiB per-file limit is unchanged, and files sent directly to S3 are
+not split.
+
 **Playback**: links to uploaded video and audio render as HTML players
 (`<video>`/`<audio>` with controls, plus a poster frame for video) instead of
 plain links — the server adds them after sanitizing the note. Video is fixed
 at 640×360 and shrinks with the reading column. Seeking works: resource
 serving honours HTTP byte ranges (`Range` → `206`). Images already render as
 resized thumbnails; links to other file types stay download links.
+
+**PDF**: a link to an uploaded PDF renders as an embedded viewer frame wider
+than the note content column (see Interface terminology, above) — a PDF
+needs its own page width to stay legible, not the prose measure text wraps
+to, so the frame breaks out through the panel's own right-hand inset to its
+outer edge. It never breaks out to the left, so it never crosses the
+gutter in read mode, in either panel of a split view. An "Open in new tab"
+link always sits right below the frame, so the document stays reachable if
+the frame itself ever fails to render (e.g. a browser or proxy that blocks
+even same-origin framing). **Epub** links render as a small icon-and-name
+row instead of an embed; there is no in-browser reader for them yet.
+
+**Manager**: Settings → *Attachments* → **Open manager…** lists every
+committed attachment as a scrollable, full-width row (not a fixed-width card
+grid, so long filenames no longer get clipped), 50 rows per page. Each row
+has, in order: a status icon, a thumbnail, name/mime/size/sha8, and its
+action buttons (**Insert**, **Open**, **Copy URL**, **References**,
+**Replace…**, **Delete**).
+
+- **Pages**: only the current page's rows are built as DOM, so a vault with
+  hundreds of committed attachments doesn't mean hundreds of thumbnails,
+  action buttons and listeners rendered at once. **Prev** / **Page X of Y**
+  / **Next** controls appear below the list once there's more than one
+  page; nothing renders there at all when everything fits on one. The page
+  resets to 1 whenever the search box or type filter changes, or when the
+  manager is reopened. It's clamped back into range instead of reset if a
+  filter or a row deletion leaves it past the new last page — so, for
+  example, deleting a row near the end doesn't unexpectedly bounce you back
+  to page 1.
+- The **status icon** is gray `○` (not yet verified this session), green `●`
+  (verified against its recorded hash), red `✕` (missing or corrupted), or
+  `?` (the verify request itself failed — network or server error, not a
+  statement about the file). Desktop gets a native tooltip; tapping a bad/`?`
+  icon toggles an inline text line instead, since touch has no reliable
+  hover.
+- **Verify…**, next to *Open manager…*, re-hashes every committed attachment
+  one at a time against the new `GET /n/{slug}/resources/{sha}/verify`
+  endpoint (below), driving a real `done/total (pct%)` progress bar — not a
+  simulated one — and ends with a summary toast. Results are cached in
+  memory per sha for the rest of the page session (cleared on reload) and
+  are what the status icons read; opening the manager alone does not verify
+  anything.
+- **References** expands an in-place panel listing every note that links to
+  the attachment, each as its own link — nothing is truncated even past 50
+  references. The panel itself scrolls (capped height) instead of growing,
+  so one heavily-referenced attachment doesn't push the rest of the list
+  off-screen. Clicking **References** again (now **Hide references**)
+  collapses it.
+- **Replace…** opens a file picker for any file type — the new file need
+  not match the old one's type. It uploads the chosen file, looks up every
+  note across the vault that links to the row's sha (the same lookup
+  **References** shows), rewrites and saves each one to point at the new
+  sha instead, and reloads the note if it's open in the main view or the
+  split pane. The markdown embed syntax is rewritten to match the new file,
+  so an image replaced by a non-image loses its `![…]` image marker (and
+  vice versa) rather than becoming a broken embed; video and audio playback
+  itself always follows the server's sniffed MIME at render time,
+  independent of that marker. A note that was edited elsewhere since (its
+  save conflicts, HTTP 412) is skipped rather than clobbered. The old
+  attachment is only deleted once every referencing note was successfully
+  rewritten — if any were skipped, the summary toast reports how many, and
+  the old file is left in place, still linked from those notes. If the
+  uploaded file hashes to the *same* sha as the attachment being replaced
+  (e.g. re-uploading the original to repair a missing/corrupted blob), there
+  is nothing to rewrite — the upload still happens, so a genuinely missing
+  blob is restored, but the toast reports it as a no-op rather than a
+  failure. This is the same vault-wide rewrite the broken-attachment
+  recovery card below uses, so replacing from either entry point keeps every
+  referencing note consistent.
+
+Because the row list above is read from the upload journal, which records
+one row per upload event (including a dedup hit — a re-upload of bytes
+already stored, including one triggered by repairing a missing blob via
+**Replace…**), a repeated upload of the same file could otherwise appear as
+two rows for one attachment; the manager keeps only the newest row per sha
+before rendering.
+
+**Broken attachment recovery**: in a rendered note (the main reader or the
+split pane), an `<img>` pointing at this notebook's own `/resources/{sha}`
+storage that fails to load gets an inline recovery card in place of a dead
+image icon, instead of silently failing, with two actions:
+
+- **Open attachment manager** — opens the manager pre-filtered to that sha.
+- **Replace…** — a file picker that uploads the chosen file as a new
+  resource and repoints every note across the vault that links to the old
+  sha at it, using the same vault-wide rewrite as the manager's own
+  **Replace…** above (including the same identical-content no-op handling
+  and conflict-skip behavior) — not just the one note showing the broken
+  image. Resources are content-addressed, so there is no in-place replace
+  at a fixed URL.
+
+An image whose `src` is not one of this notebook's own resources (an
+external URL, say) is left alone — no recovery card.
 
 ## Task-list checkboxes
 
@@ -97,6 +271,25 @@ A **Use Vim** / **Use plain text** button appears in the reading toolbar wheneve
 a note is open for editing. It swaps the live buffer between Vim (vim.wasm) and
 the plain textarea without saving or losing content. If Vim is not yet enabled
 in Settings → Editor, the button is disabled with a tooltip pointing there.
+
+## Plain-text editor: automatic formatting
+
+Settings → *Editor* has a few toggles specific to the plain-text editor
+(Vim mode is configured through the user's own vimrc instead):
+
+- **Format pipe tables on save** (default on) and **Remove trailing spaces on
+  save** (default off — two trailing spaces are a Markdown hard line break,
+  so this isn't safe to force on) both run once, on save, the same way the
+  frontmatter `updated` stamp does; the visible buffer is corrected in place.
+- **Backspace removes a whole indent** (default on): when the cursor sits
+  right after a run of spaces inserted by Tab, at a tab-stop column, Backspace
+  removes the whole run instead of one space. Has no effect when Tab key is
+  set to "Moves focus" or "Inserts a tab".
+- **Markers** (default off, plain-text editor only — Vim's canvas can't be
+  styled this way): an **End-of-line marker** and a **Space marker**, each
+  with its own toggle, draw a light, user-changeable character and color
+  over line endings and/or spaces. Either can be on without the other.
+  Purely visual; never changes the note's text.
 
 ## Plugins
 
@@ -136,9 +329,9 @@ per notebook in the browser (`nr.homepage`).
 
 ## Appearance and layout
 
-- **Theme**: the ◐/☀/☾ button cycles *auto → light → dark*; settings has the
-  same choice. *Auto* follows the OS (or a theme plugin); an explicit choice
-  overrides both.
+- **Theme**: the header button cycles *auto → light → dark → Solarized Light →
+  Solarized Dark*; settings has the same choices. *Auto* follows the OS (or a
+  theme plugin); an explicit choice overrides both.
 - **Sidebar placement** (settings): left, right, or hidden. ☰ hides the sidebar and
   brings it back on the side it was on.
 - **Phones (≤ 720 px)**: the sidebar is a slide-in drawer (from the side chosen in
@@ -146,19 +339,100 @@ per notebook in the browser (`nr.homepage`).
   The app opens on the note list. The status bar drops characters,
   paragraphs and reading time. Row actions (⋯) are always visible on touch.
 
+## Offline mode
+
+What you have already read stays readable without a connection, **read-only**.
+Nothing is edited, queued or synced offline — the server stays the only place
+a write can land (ADR 0001).
+
+- **What is kept**: the app itself, the notebook list and — every time you
+  open them while online — a note, its notebook's folder tree, tags and folder
+  icons/colors, and the resized images and video posters the note shows.
+  Never an attachment's original file, and never search, history, the trash
+  list, exports or backups: those need a connection. While the server is
+  reachable a saved copy is never shown in place of the live note; it is only
+  the fallback once the network fails. Code highlighting and Mermaid
+  diagrams load from a CDN and are not saved by the app: offline they appear
+  only if the browser itself still has them cached, otherwise the blocks
+  stay plain. This includes the very first note you ever open in a fresh
+  browser (#125, reopened): that first page load can't yet be handled by the
+  service worker it just registered, so the app saves that one itself
+  instead of relying on the worker — you don't need to reload or reopen a
+  note a second time for it to count as cached.
+- **Locked content is never kept.** A note behind a content lock — its own,
+  its folder's or the notebook's — is not saved for offline reading even
+  while you have it unlocked, and setting or re-engaging a lock discards the
+  copies that notebook already had. A notebook or folder you have unlocked
+  has no offline folder tree either, since the tree would list what the lock
+  hides.
+- **While offline** the top bar shows an **Offline — read-only** badge.
+  **+** (new note) and its ▾ menu, 📅 *Today's note*, **Edit** and the split
+  pane's **Edit** are disabled. Everything else that writes — rename, move,
+  delete, restore, task-list checkboxes, locking and unlocking, import,
+  notebook create/rename/delete, a save from an editor that was already
+  open — is refused with *"You're offline — notebooks are read-only until
+  you're back online."* Everything comes back by itself when the connection
+  does.
+- Unlike that badge, which only appears once you're offline, a small
+  **connectivity dot** just left of the *noteroot* title in the top bar is
+  always visible: green while online, red once the browser/service worker
+  says otherwise.
+- Each note's row in the sidebar tree (not folders) carries its own small
+  **cache-status dot** to the left of its title, showing whether *this
+  note* has a usable offline copy and whether it's current: green
+  **fresh** (cached, and at least as new as the server's copy), yellow
+  **stale** (cached, but the note has changed on the server since — e.g.
+  edited in another browser or by someone else — since it was last opened
+  here), or grey **uncached** (never opened in this browser, or the offline
+  cache was cleared). It updates after the tree loads, after a notebook
+  switch, after you open a note (which just cached it), and after *Clear
+  cache* below. This is the same fresh/stale/missing-style convention as
+  the attachment manager's own status icons (see Attachments → Manager,
+  above), though the two track unrelated things: this dot is about whether
+  *this browser* has a current offline copy of the note, not about the
+  attachment's integrity on the server.
+- A note you never opened in this browser shows a **You're offline** screen
+  rather than an error. An image that was never loaded shows a *Not available
+  offline* placeholder instead of the broken-attachment recovery card (above),
+  and opening an image full-size falls back to its saved thumbnail.
+- **⟳ Reload**, in the bar above an open note, fetches the note from the
+  server again and refreshes its saved copy. The service worker's write to
+  that copy is guaranteed to have already landed by the time the reload's
+  own fetch resolves on screen (#125), so the sidebar's cache-status dot
+  above never has to race it.
+- **Settings → *Offline*** shows the total size of everything saved —
+  **Cached size**, next to **Clear cache** — and updates it right after
+  Clear cache runs. Best-effort like the rest of this page: a cache entry
+  missing size information is sized by reading its body, and any Cache
+  Storage error reads as `0 B` rather than showing an error.
+- **Settings → *Offline* → Clear cache** deletes every saved note and image
+  copy from this browser. The app itself stays available offline.
+
+Connectivity is read from the browser's own online/offline signal, corrected
+both ways by reads (a note served from its saved copy switches the app to
+offline, and any read the server answers switches it back), and by a small
+heartbeat that pings the server every 30 seconds on its own (paused while the
+tab is in the background, with one ping as soon as you return to it) — so the dot and
+badge above also catch a dead or recovered connection between note reads,
+e.g. the network interface staying up while the server itself isn't
+answering. Offline reading needs a browser that runs
+service workers — in practice an HTTPS (or `localhost`) address.
+
 ## Stored in the browser
 
 | Key | Content |
 |---|---|
-| `nr.theme` | `auto` / `light` / `dark` |
+| `nr.theme` | `auto` / `light` / `dark` / `solarized-light` / `solarized-dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
-| `nr.folderDeco` | `{notebook: {folder: {emoji, color}}}` |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
 | `nr.homepage` | `{notebook: note path}` — the start page, if any |
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
 | `noteroot_uiplugins_<slug>` | per-notebook built-in UI plugin enabled state (`{html-renderer: true, …}`) |
 | `noteroot_uipluginprefs` | per-user built-in UI plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
+| `noteroot_upload_<slug>_<sha>` | id of an unfinished chunked upload of the file with that SHA-256 (see Attachments → Large files), so picking the file again resumes it; removed once the file is stored. Not a preference: never exported, imported or reset |
 | `nr.trashRetention` | **server-side**: notebook‑level auto‑delete after N days (default 30) or never; stored in `notebook.toml`, not in localStorage |
+| `nr.trashCollapsed` | fold state of the sidebar Trash section |
+| `nr.trashSortBy`, `nr.trashSortDir` | Trash section sort field (`title` / `expires`) and direction (`asc` / `desc`); defaults to title, ascending |
 
 Settings → *Data* can **Export preferences** (a dated `.json` snapshot of the
 keys above plus the editor/status/font choices) and **Import preferences…**
@@ -166,6 +440,12 @@ back into any browser. Only allowlisted preference keys are ever written:
 drafts (`nr.pad.*`), sessionStorage and unknown keys in the file are counted
 as skipped and ignored. **Reset preferences** still only clears the listed
 keys in the current browser.
+
+The offline copies (see Offline mode, above) are not `localStorage` keys: they
+live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
+images, `noteroot-static-v1` for the app itself). Exporting, importing or
+resetting preferences does not touch them; Settings → *Offline* → **Clear
+cache** empties the first.
 
 ## Server storage
 
@@ -196,8 +476,16 @@ Settings → *About*, read once from `GET /healthz` (`version` field;
 | Route | Body / query | Result |
 |---|---|---|
 | `POST /n/{slug}/folder` | `{"path"}` | 201; 409 if it exists; 400 for hidden / `.md` / invalid names |
-| `PATCH /n/{slug}/folder` | `{"from","to"}` | 200; 404 missing source; 409 destination exists or into itself; 400 if the source is a note |
-| `DELETE /n/{slug}/folder?path=` | — | 200 `{"path","trashed":[...]}`; 404 missing; 400 if the path is a note |
+| `PATCH /n/{slug}/folder` | `{"from","to"}` | 200; 404 missing source; 409 destination exists or into itself; 400 if the source is a note; moves the folder's decoration (and any descendants') to the new path too |
+| `DELETE /n/{slug}/folder?path=` | — | 200 `{"path","trashed":[...]}`; 404 missing; 400 if the path is a note; drops the folder's decoration (and any descendants') |
+| `GET /n/{slug}/folder-prefs` | — | 200 `{"prefs": {"projects": {"emoji","color"}}}` — every folder's emoji/color, keyed by path |
+| `PUT /n/{slug}/folder-prefs` | `{"path","emoji","color"}` | 200 `{"path","emoji","color"}`; empty emoji and color clears the folder's decoration |
+| `GET /n/{slug}/resources/{sha}/verify` | — | 200 `{"sha","status":"ok"\|"missing"\|"corrupted","size"}`; re-hashes the stored blob and compares it to `sha` (the content-addressed key) — catches truncation/bit-rot that a mere existence check would miss |
+| `POST /n/{slug}/uploads` | `{"filename","size","mime"}` | 201 `{"id","offset":0,"size","maxChunkSize"}`; begins a resumable upload (size must be positive) — policy and quota are checked and the size reserved before any byte is sent: 413 too large, 415 name/type not allowed, 507 over quota |
+| `PATCH /n/{slug}/uploads/{id}` | chunk bytes (max 16 MiB); `X-Noteroot-Offset` header | 200 `{"offset"}`; appends one chunk at that offset; 409 with the true `offset` if it is stale; 413 past the declared size or over 16 MiB; 507 if a lapsed quota reservation no longer fits |
+| `GET /n/{slug}/uploads/{id}` | — | 200 `{"id","offset","size"}` — how much has arrived; 404 once finished, cancelled or expired |
+| `POST /n/{slug}/uploads/{id}/complete` | optional `X-Content-SHA256` header | 201 `{"id","sha","filename","size","mime","created"}`, the same body as `POST /n/{slug}/resources`; 422 on a checksum mismatch (nothing stored, upload discarded); 409 `{"offset","size"}` if bytes are missing; repeating it after a lost reply returns 200 with `created: false` |
+| `DELETE /n/{slug}/uploads/{id}` | — | 200 `{"deleted":true}`; discards the staged bytes and releases the quota reservation |
 | `GET /n/{slug}/trash` | — | 200 `{"entries":[...],"retentionDays":N}`; each entry has `name,origPath,actor,sha,size,deletedAt,expiresAt`; `retentionDays` 0 = never, default 30, max 3650 |
 | `PUT /n/{slug}/trash/settings` | `{"retentionDays":N}` | 200 `{"retentionDays":N,"purged":M}`; shortens retention immediately, purges stale entries |
 | `POST /n/{slug}/trash/purge` | `?all=1` optional | 200 `{"purged":M}`; removes entries past their expiry; `?all=1` empties the entire trash |
@@ -215,6 +503,5 @@ Notebook CRUD also lives in the notebook selector as pseudo-options (**＋ New n
 - **Delete confirmation dialog**: The delete operation lacks a warning/confirm dialog showing the number of folders and notes that will be affected. This would improve safety for bulk operations.
 - **Vim viewport offset**: The Vim edit window may need a slight bottom offset so the top few lines are not cut off on certain viewports. This requires CSS adjustments to `#vim-container` or the Vim drawing logic.
 - **Modified note re-edit**: When a note is modified and the user navigates to another note and back, the note cannot be edited again until the page is refreshed. This is a state management issue that needs fixing.
-- **Folder icon decorations server-side**: Icon/color decorations are currently browser-local (`localStorage`). Future work would sync them through the server so the same decoration appears across browsers.
 - **Calendar reminders**: The calendar widget is display-only. Integration with a reminder or alarm system (e.g. a Lua hook that fires before an event) is deferred.
 - **Pomodoro session count**: Phase lengths are saved in your plugin preferences and survive a restart; the session completed count still resets on page reload. A server-side or localStorage-backed counter would preserve it across sessions.

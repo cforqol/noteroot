@@ -74,6 +74,12 @@ export function localDate(d = new Date()) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/** Local date-time as YYYY-MM-DDTHH:MM:SS. */
+export function localDateTime(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${localDate(d)}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 function utf8Length(s) {
   return new TextEncoder().encode(s).length;
 }
@@ -146,20 +152,20 @@ function topLevel(lines) {
 /** The recognised keys of a note's frontmatter (textual, never throws). */
 export function readFrontmatter(src) {
   const sp = splitFrontmatter(src);
-  if (!sp.ok) return { ok: false, id: '', title: '', created: '', updated: '' };
+  if (!sp.ok) return { ok: false, id: '', title: '', created: '', updated: '', url: '' };
   const keys = topLevel(sp.block.split('\n'));
   const v = (k) => (keys.get(k)?.present ? keys.get(k).value : '');
-  return { ok: true, id: v('id'), title: v('title'), created: v('created'), updated: v('updated') };
+  return { ok: true, id: v('id'), title: v('title'), created: v('created'), updated: v('updated'), url: v('url') };
 }
 
-/**
- * Title for a note without one: its first ATX heading outside code
- * fences, else its file name.
- */
-export function deriveTitle(text, path = '') {
+// The 0-based line index of the body's first ATX H1 outside code
+// fences (deriveTitle's heading rule, exposed for setH1/ensureH1); -1
+// when there is none.
+function firstH1Line(text) {
+  const lines = String(text ?? '').split('\n');
   let fence = '';
-  for (const raw of String(text ?? '').split('\n')) {
-    const line = raw.replace(/\r$/, '');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].replace(/\r$/, '');
     const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (f) {
       if (!fence) fence = f[1][0];
@@ -168,10 +174,107 @@ export function deriveTitle(text, path = '') {
     }
     if (fence) continue;
     const m = /^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-    if (m && m[1].trim()) return m[1].trim().slice(0, 200);
+    if (m && m[1].trim()) return i;
   }
+  return -1;
+}
+
+/** The body's first top-level heading text, or '' when it has none. */
+export function firstH1(text) {
+  const s = String(text ?? '');
+  const i = firstH1Line(s);
+  if (i < 0) return '';
+  const line = s.split('\n')[i].replace(/\r$/, '');
+  const m = /^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+  return m[1].trim().slice(0, 200);
+}
+
+/**
+ * Title for a note without one: its first ATX heading outside code
+ * fences, else its file name.
+ */
+export function deriveTitle(text, path = '') {
+  const h1 = firstH1(text);
+  if (h1) return h1;
   const p = String(path ?? '');
   return p.slice(p.lastIndexOf('/') + 1).replace(/\.md$/i, '') || 'Untitled';
+}
+
+/**
+ * Replace the body's first top-level heading with `title`, keeping the
+ * line's own trailing CR. Returns `body` unchanged when it has none —
+ * callers that want one added regardless use `ensureH1`.
+ */
+export function replaceH1(body, title) {
+  const s = String(body ?? '');
+  const i = firstH1Line(s);
+  if (i < 0) return s;
+  const lines = s.split('\n');
+  const cr = lines[i].endsWith('\r') ? '\r' : '';
+  lines[i] = `# ${title}${cr}`;
+  return lines.join('\n');
+}
+
+/**
+ * Give the body a top-level heading if it has none, prepending
+ * `# title` ahead of whatever text was already there.
+ */
+export function ensureH1(body, title) {
+  const s = String(body ?? '');
+  if (firstH1Line(s) >= 0) return s;
+  const cr = s.includes('\r\n') ? '\r' : '';
+  const head = `# ${title}${cr}`;
+  if (s.trim() === '') return `${head}\n`;
+  return `${head}\n\n${s}`;
+}
+
+/**
+ * Force a top-level frontmatter `key` to `value`, overwriting an
+ * existing value (normalizeNote only fills a missing one). A no-op on
+ * notes without a frontmatter block — those get one from normalizeNote
+ * on next open instead of a bespoke partial header here.
+ */
+export function setFrontmatterField(src, key, value) {
+  const s = String(src ?? '');
+  const sp = splitFrontmatter(s);
+  if (!sp.ok) return s;
+  const val = yamlString(value);
+  const cr = sp.eol === '\r\n' ? '\r' : '';
+  const lines = sp.block.split('\n');
+  lines.pop();
+  const keys = topLevel(lines);
+  const k = keys.get(key);
+  if (k) {
+    lines[k.index] = `${key}: ${val}${lines[k.index].endsWith('\r') ? '\r' : ''}`;
+  } else {
+    let i = lines.length;
+    while (i > 0 && lines[i - 1].trim() === '') i -= 1;
+    lines.splice(i, 0, `${key}: ${val}${cr}`);
+  }
+  return `${sp.head}${lines.join('\n')}\n${sp.close}${sp.body}`;
+}
+
+/** setFrontmatterField specialised to `title`, kept for callers that only ever touch it. */
+export function setFrontmatterTitle(src, title) {
+  return setFrontmatterField(src, 'title', title);
+}
+
+/**
+ * Drop a top-level frontmatter `key` entirely. A no-op when the key is
+ * already absent, or the note has no frontmatter block at all.
+ */
+export function removeFrontmatterField(src, key) {
+  const s = String(src ?? '');
+  const sp = splitFrontmatter(s);
+  if (!sp.ok) return s;
+  const lines = sp.block.split('\n');
+  lines.pop();
+  const keys = topLevel(lines);
+  const k = keys.get(key);
+  if (!k) return s;
+  lines.splice(k.index, 1);
+  const rest = lines.length ? `${lines.join('\n')}\n` : '';
+  return `${sp.head}${rest}${sp.close}${sp.body}`;
 }
 
 const RESERVED = /^(?:true|false|yes|no|on|off|null|y|n|~)$/i;
@@ -181,6 +284,52 @@ export function yamlString(s) {
   const v = String(s ?? '');
   if (/^[\p{L}][\p{L}\p{N} _.,()&!?'’-]*$/u.test(v) && !v.endsWith(' ') && !RESERVED.test(v)) return v;
   return JSON.stringify(v);
+}
+
+const CANONICAL_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
+// "DD-MM-YYYY h:mm AM/PM", e.g. "02-04-2025 10:00 PM" — seen in
+// frontmatter exported by other note-taking apps (issue #110).
+const DMY_AMPM_RE = /^(\d{2})-(\d{2})-(\d{4})[ T](\d{1,2}):(\d{2})\s*(AM|PM)$/i;
+
+/**
+ * Parse a frontmatter date string in a format other than noteroot's
+ * own, without guessing at the many formats this could be: ISO 8601
+ * (any of the optional seconds/fraction/zone bits the Date
+ * constructor itself accepts — this is what catches a trailing "Z")
+ * and "DD-MM-YYYY h:mm AM/PM". Returns null, never throws, for
+ * anything else — callers keep the original string rather than guess.
+ */
+function parseFlexibleDate(v) {
+  const m = DMY_AMPM_RE.exec(v);
+  if (m) {
+    const [, dd, mm, yyyy, hh12, min, ap] = m;
+    let h = Number(hh12) % 12;
+    if (ap.toUpperCase() === 'PM') h += 12;
+    // The (year, month, day, hour, minute) constructor always rolls
+    // out-of-range components over rather than failing, so this branch
+    // never yields an Invalid Date.
+    return new Date(Number(yyyy), Number(mm) - 1, Number(dd), h, Number(min));
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(v)) {
+    const d = new Date(v.replace(' ', 'T'));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+/**
+ * Reformat a frontmatter date string to noteroot's own
+ * YYYY-MM-DDTHH:MM:SS, preserving the point in time it names (an
+ * absolute one, such as a trailing "Z", converts to local time — the
+ * same zone every other created/updated stamp in this file already
+ * uses). The input comes back unchanged when it is already canonical
+ * or unrecognised; this never invents a date for an empty string.
+ */
+export function canonicalizeDate(s) {
+  const v = String(s ?? '').trim();
+  if (v === '' || CANONICAL_DATE_RE.test(v)) return v;
+  const d = parseFlexibleDate(v);
+  return d ? localDateTime(d) : v;
 }
 
 /**
@@ -199,7 +348,7 @@ export function yamlString(s) {
  */
 export function normalizeNote(src, o = {}) {
   const s = String(src ?? '');
-  const today = o.today || localDate();
+  const today = o.today || localDateTime();
   const created = o.created || today;
   const updated = o.touch ? today : (o.updated || created);
   const mint = o.mint || mintId;
@@ -248,9 +397,35 @@ export function normalizeNote(src, o = {}) {
     for (const [k, v] of topLevel(lines)) keys.set(k, v);
   }
   if (!keys.get('title')?.present) set('title', yamlString(deriveTitle(sp.body, o.path)));
-  if (!keys.get('created')?.present) set('created', created);
-  const up = keys.get('updated');
-  if (!up?.present || (o.touch && up.value !== today)) set('updated', updated);
+
+  // created/updated: reformat an existing value to noteroot's own
+  // layout (e.g. a trailing "Z"), and when the canonical key is
+  // missing entirely, migrate an alternate key's value — created_at /
+  // updated_at, seen in frontmatter from other note-taking apps —
+  // instead of losing the original moment under a name this function
+  // doesn't recognise and stamping "now" in its place (issue #110).
+  // touch still wins for `updated`: a manual save always bumps it to
+  // today regardless of what either key held before.
+  const fixDateKey = (key, altKey, fallback, touch) => {
+    const k = keys.get(key);
+    if (k?.present) {
+      if (touch && k.value !== today) { set(key, fallback); return; }
+      const fixed = canonicalizeDate(k.value);
+      if (fixed !== k.value) set(key, fixed);
+      return;
+    }
+    const alt = keys.get(altKey);
+    if (alt?.present) {
+      const value = touch ? fallback : canonicalizeDate(alt.value);
+      lines.splice(alt.index, 1);
+      for (const [k2, v2] of topLevel(lines)) keys.set(k2, v2);
+      set(key, value);
+      return;
+    }
+    set(key, fallback);
+  };
+  fixDateKey('created', 'created_at', created, false);
+  fixDateKey('updated', 'updated_at', updated, Boolean(o.touch));
 
   if (!added.length) return { content: s, changed: false, added, id };
   return { content: `${sp.head}${lines.join('\n')}\n${sp.close}${sp.body}`, changed: true, added, id };

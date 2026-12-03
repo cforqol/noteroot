@@ -3,7 +3,9 @@ package resources
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -518,5 +520,101 @@ func TestLiveSHAs_emptyJournal(t *testing.T) {
 	}
 	if len(live) != 0 {
 		t.Errorf("live = %v, want empty", live)
+	}
+}
+
+// AdoptRecovered is what a post-rebuild reconciliation uses to close
+// the gap: the journal was wiped, but the blob is still in the store.
+func TestAdoptRecovered_insertsCommittedEntry(t *testing.T) {
+	j := newTestJournal(t)
+	sha := strings.Repeat("3", 63) + "a"
+
+	if err := j.AdoptRecovered(sha, 2048); err != nil {
+		t.Fatal(err)
+	}
+
+	live, err := j.LiveSHAs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !live[sha] {
+		t.Errorf("live = %v, want it to contain the recovered sha", live)
+	}
+
+	entries, err := j.List(StateCommitted, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].SHA != sha || entries[0].Size != 2048 {
+		t.Errorf("entries = %+v", entries)
+	}
+	if entries[0].MIME != "application/octet-stream" {
+		t.Errorf("mime = %q, want the generic fallback", entries[0].MIME)
+	}
+}
+
+func TestAdoptRecovered_countsTowardTotalStoredBytes(t *testing.T) {
+	j := newTestJournal(t)
+	sha := strings.Repeat("4", 63) + "b"
+	if err := j.AdoptRecovered(sha, 512); err != nil {
+		t.Fatal(err)
+	}
+	total, err := j.TotalStoredBytes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 512 {
+		t.Errorf("TotalStoredBytes() = %d, want 512", total)
+	}
+}
+
+func TestTouch_keepsPendingReservationAlive(t *testing.T) {
+	j := newTestJournal(t)
+	id, err := j.Begin("big.bin", 4096, "application/octet-stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Age the entry past the reservation window, as an upload that sat
+	// idle would be.
+	old := time.Now().Add(-2 * ReservationTTL)
+	if _, err := j.db.Exec(`UPDATE upload_journal SET updated_at = ? WHERE id = ?`, old.UnixMilli(), id); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := time.Now().Add(-ReservationTTL)
+	if got, _ := j.ReservedBytes(context.Background(), cutoff); got != 0 {
+		t.Fatalf("reserved before touch = %d, want 0 (lapsed)", got)
+	}
+
+	if err := j.Touch(id); err != nil {
+		t.Fatalf("Touch: %v", err)
+	}
+	if got, _ := j.ReservedBytes(context.Background(), cutoff); got != 4096 {
+		t.Errorf("reserved after touch = %d, want 4096", got)
+	}
+	e, _ := j.Get(id)
+	if e.State != StatePending || e.Size != 4096 {
+		t.Errorf("touch changed the entry: %+v", e)
+	}
+}
+
+func TestTouch_onlyPendingEntries(t *testing.T) {
+	j := newTestJournal(t)
+	if err := j.Touch("00000000000000000000000000000000"); !errors.Is(err, ErrEntryNotFound) {
+		t.Errorf("missing entry: err = %v, want ErrEntryNotFound", err)
+	}
+	id, _ := j.Begin("a.bin", 1, "application/octet-stream")
+	if err := j.Abort(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Touch(id); !errors.Is(err, ErrBadState) {
+		t.Errorf("aborted entry: err = %v, want ErrBadState", err)
+	}
+}
+
+func TestTouch_closedDatabase(t *testing.T) {
+	j := newTestJournal(t)
+	_ = j.db.Close()
+	if err := j.Touch("00000000000000000000000000000000"); err == nil || errors.Is(err, ErrEntryNotFound) {
+		t.Errorf("err = %v, want a storage error", err)
 	}
 }

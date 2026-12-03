@@ -1,6 +1,7 @@
 import {
-  ID_RE, isValidId, encodeULID, ulidChecksum, mintId, localDate, splitFrontmatter,
-  readFrontmatter, deriveTitle, yamlString, normalizeNote, changedRange,
+  ID_RE, isValidId, encodeULID, ulidChecksum, mintId, localDate, localDateTime, splitFrontmatter,
+  readFrontmatter, deriveTitle, firstH1, yamlString, normalizeNote, changedRange, canonicalizeDate,
+  replaceH1, ensureH1, setFrontmatterTitle, setFrontmatterField, removeFrontmatterField,
 } from '../../lib/frontmatter.js';
 
 const ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV00';
@@ -77,6 +78,7 @@ describe('readFrontmatter', () => {
       `id: "${ID}" # identity`,
       "title: 'Quoted # not a comment'",
       'created: 2024-01-02 # a comment',
+      'url: https://example.com/article',
       'meta:',
       '  updated: nested',
       '- stray',
@@ -85,7 +87,9 @@ describe('readFrontmatter', () => {
       '---',
       'body',
     ].join('\n'));
-    expect(fm).toEqual({ ok: true, id: ID, title: 'Quoted # not a comment', created: '2024-01-02', updated: '' });
+    expect(fm).toEqual({
+      ok: true, id: ID, title: 'Quoted # not a comment', created: '2024-01-02', updated: '', url: 'https://example.com/article',
+    });
   });
 
   test('a key with an indented or sequence value is present; unterminated quotes tolerated', () => {
@@ -93,6 +97,17 @@ describe('readFrontmatter', () => {
     expect(readFrontmatter('---\ntitle: "open\n---\n').title).toBe('open');
     expect(readFrontmatter('---\nnokey\n---\n').ok).toBe(true);
     expect(readFrontmatter('plain').ok).toBe(false);
+    expect(readFrontmatter('plain').url).toBe('');
+  });
+});
+
+describe('firstH1', () => {
+  test('the first ATX heading outside code fences, or empty when there is none', () => {
+    expect(firstH1('intro\n```\n# not this\n```\n~~~\n# nor\n~~~\n  # Real title ##\n# second')).toBe('Real title');
+    expect(firstH1('#nospace\n## h2 only\n#\n')).toBe('');
+    expect(firstH1('')).toBe('');
+    expect(firstH1(null)).toBe('');
+    expect(firstH1(`# ${'x'.repeat(300)}`)).toHaveLength(200);
   });
 });
 
@@ -187,8 +202,79 @@ describe('normalizeNote', () => {
   test('defaults: mints, dates today', () => {
     const r = normalizeNote('x');
     expect(isValidId(r.id)).toBe(true);
-    expect(r.content).toContain(`created: ${localDate()}`);
+    expect(r.content).toContain(`created: ${localDateTime()}`);
     expect(normalizeNote(null).changed).toBe(true);
+  });
+
+  describe('frontmatter imported from other note-taking apps (#110)', () => {
+    test('created_at/updated_at are migrated and reformatted, not lost under a fresh "today" stamp', () => {
+      // The issue's own first example, verbatim.
+      const src = [
+        '---',
+        'title: "test1"',
+        'created_at: 02-04-2025 10:00 PM',
+        'updated_at: 21-06-2025 11:08 AM',
+        'tags: ',
+        '  - tag1',
+        '  - tag2',
+        '---',
+      ].join('\n');
+      const r = normalizeNote(src, fixed);
+      expect(r.content).not.toContain('created_at');
+      expect(r.content).not.toContain('updated_at');
+      expect(r.content).toContain('created: 2025-04-02T22:00:00');
+      expect(r.content).toContain('updated: 2025-06-21T11:08:00');
+      // Untouched: tags (block sequence), title, id insertion.
+      expect(r.content).toContain('tags: \n  - tag1\n  - tag2');
+      expect(r.content).toContain('title: "test1"');
+      expect(isValidId(r.id)).toBe(true);
+    });
+
+    test('an already-canonical key name with a non-canonical format (trailing Z) is reformatted in place', () => {
+      // The issue's own second example, verbatim.
+      const src = ['---', 'created: 2024-04-23T12:22:40Z', 'title: "test2"', 'updated: 2024-04-23T12:23:01Z', '---'].join('\n');
+      const r = normalizeNote(src, fixed);
+      expect(r.content).toContain(`created: ${localDateTime(new Date('2024-04-23T12:22:40Z'))}`);
+      expect(r.content).toContain(`updated: ${localDateTime(new Date('2024-04-23T12:23:01Z'))}`);
+      expect(r.content).not.toContain('Z');
+    });
+
+    test('touch still bumps updated to today even when an alternate key or a stale canonical value is present', () => {
+      const viaAlt = normalizeNote('---\ncreated_at: 02-04-2025 10:00 PM\nupdated_at: 02-04-2025 10:00 PM\n---\n', { ...fixed, touch: true });
+      expect(viaAlt.content).toContain(`updated: ${fixed.today}`);
+      expect(viaAlt.content).not.toContain('updated_at');
+
+      const viaCanonical = normalizeNote('---\ncreated: 2020-01-01T00:00:00\nupdated: 2024-04-23T12:23:01Z\n---\n', { ...fixed, touch: true });
+      expect(viaCanonical.content).toContain(`updated: ${fixed.today}`);
+    });
+
+    test('a created_at value by itself does not disturb an already-present created', () => {
+      const r = normalizeNote('---\ncreated: 2020-01-01T00:00:00\ncreated_at: 02-04-2025 10:00 PM\n---\n', fixed);
+      expect(r.content).toContain('created: 2020-01-01T00:00:00');
+      expect(r.content).toContain('created_at: 02-04-2025 10:00 PM'); // left alone, not noteroot's field
+    });
+  });
+});
+
+describe('canonicalizeDate (#110: dates imported from other apps)', () => {
+  test('an absolute ISO 8601 moment (trailing Z) converts to local time, same as every other stamp', () => {
+    const want = localDateTime(new Date('2024-04-23T12:22:40Z'));
+    expect(canonicalizeDate('2024-04-23T12:22:40Z')).toBe(want);
+  });
+  test('"DD-MM-YYYY h:mm AM/PM" reformats as local wall-clock, no zone to convert', () => {
+    expect(canonicalizeDate('02-04-2025 10:00 PM')).toBe('2025-04-02T22:00:00');
+    expect(canonicalizeDate('21-06-2025 11:08 AM')).toBe('2025-06-21T11:08:00');
+    expect(canonicalizeDate('01-01-2025 12:00 AM')).toBe('2025-01-01T00:00:00'); // midnight
+    expect(canonicalizeDate('01-01-2025 12:00 PM')).toBe('2025-01-01T12:00:00'); // noon
+  });
+  test('already-canonical, empty and unrecognised values pass through unchanged', () => {
+    expect(canonicalizeDate('2026-10-17T09:00:00')).toBe('2026-10-17T09:00:00');
+    expect(canonicalizeDate('')).toBe('');
+    expect(canonicalizeDate(null)).toBe('');
+    expect(canonicalizeDate('not a date')).toBe('not a date');
+  });
+  test('an ISO-shaped but invalid date (month 99) is left unchanged rather than guessed at', () => {
+    expect(canonicalizeDate('9999-99-99T99:99')).toBe('9999-99-99T99:99');
   });
 });
 
@@ -198,4 +284,87 @@ test('changedRange finds the single replaced span', () => {
   expect(changedRange('aXc', 'aYYc')).toEqual({ start: 1, end: 2, text: 'YY' });
   expect(changedRange('aaa', 'aa')).toEqual({ start: 2, end: 3, text: '' });
   expect(changedRange('', 'x')).toEqual({ start: 0, end: 0, text: 'x' });
+});
+
+describe('replaceH1', () => {
+  test('replaces the first top-level heading', () => {
+    expect(replaceH1('# Old\n\nbody', 'New')).toBe('# New\n\nbody');
+  });
+  test('ignores headings inside code fences and deeper levels', () => {
+    expect(replaceH1('```\n# fenced\n```\n## Two\n# Real\nbody', 'New')).toBe('```\n# fenced\n```\n## Two\n# New\nbody');
+  });
+  test('leaves body untouched when there is no H1', () => {
+    expect(replaceH1('no heading here', 'New')).toBe('no heading here');
+    expect(replaceH1('', 'New')).toBe('');
+  });
+  test('keeps a CRLF line ending on the replaced line', () => {
+    expect(replaceH1('# Old\r\nbody', 'New')).toBe('# New\r\nbody');
+  });
+});
+
+describe('ensureH1', () => {
+  test('prepends a heading when none exists', () => {
+    expect(ensureH1('body text', 'Title')).toBe('# Title\n\nbody text');
+  });
+  test('leaves an existing heading alone', () => {
+    expect(ensureH1('# Already\nbody', 'Title')).toBe('# Already\nbody');
+  });
+  test('an empty body gets just the heading', () => {
+    expect(ensureH1('', 'Title')).toBe('# Title\n');
+    expect(ensureH1('   \n', 'Title')).toBe('# Title\n');
+  });
+});
+
+describe('setFrontmatterTitle', () => {
+  test('overwrites an existing title', () => {
+    const src = `---\nid: ${ID}\ntitle: Old\ncreated: 2020-01-01\nupdated: 2020-01-01\n---\nbody`;
+    expect(setFrontmatterTitle(src, 'New Name')).toBe(
+      `---\nid: ${ID}\ntitle: New Name\ncreated: 2020-01-01\nupdated: 2020-01-01\n---\nbody`,
+    );
+  });
+  test('adds a title key when the block has none', () => {
+    const src = `---\nid: ${ID}\n---\nbody`;
+    expect(setFrontmatterTitle(src, 'New')).toBe(`---\nid: ${ID}\ntitle: New\n---\nbody`);
+  });
+  test('quotes a title that needs it', () => {
+    const src = '---\ntitle: Old\n---\n';
+    expect(setFrontmatterTitle(src, 'true')).toBe('---\ntitle: "true"\n---\n');
+  });
+  test('is a no-op without a frontmatter block', () => {
+    expect(setFrontmatterTitle('no frontmatter here', 'New')).toBe('no frontmatter here');
+  });
+});
+
+describe('setFrontmatterField / removeFrontmatterField', () => {
+  test('setFrontmatterField adds a new key, keeping the rest byte-for-byte', () => {
+    // A URL's ":" and "/" fall outside yamlString's plain-scalar set, so
+    // it always comes back quoted.
+    const src = `---\nid: ${ID}\ntitle: Old\n---\nbody`;
+    expect(setFrontmatterField(src, 'url', 'https://example.com')).toBe(
+      `---\nid: ${ID}\ntitle: Old\nurl: "https://example.com"\n---\nbody`,
+    );
+  });
+  test('setFrontmatterField overwrites an existing key in place', () => {
+    const src = `---\nid: ${ID}\nurl: "https://old.example"\ntitle: Old\n---\nbody`;
+    expect(setFrontmatterField(src, 'url', 'https://new.example')).toBe(
+      `---\nid: ${ID}\nurl: "https://new.example"\ntitle: Old\n---\nbody`,
+    );
+  });
+  test('setFrontmatterField is a no-op without a frontmatter block', () => {
+    expect(setFrontmatterField('plain text', 'url', 'https://example.com')).toBe('plain text');
+  });
+  test('removeFrontmatterField drops the line and nothing else', () => {
+    const src = `---\nid: ${ID}\nurl: https://example.com\ntitle: Old\n---\nbody`;
+    expect(removeFrontmatterField(src, 'url')).toBe(`---\nid: ${ID}\ntitle: Old\n---\nbody`);
+  });
+  test('removeFrontmatterField is a no-op when the key is already absent', () => {
+    const src = `---\nid: ${ID}\ntitle: Old\n---\nbody`;
+    expect(removeFrontmatterField(src, 'url')).toBe(src);
+  });
+  test('removeFrontmatterField is a no-op without a frontmatter block', () => {
+    expect(removeFrontmatterField('plain text', 'url')).toBe('plain text');
+  });
+  test('removing the only key leaves an empty block', () => {
+    expect(removeFrontmatterField('---\nurl: https://example.com\n---\nbody', 'url')).toBe('---\n---\nbody');
+  });
 });

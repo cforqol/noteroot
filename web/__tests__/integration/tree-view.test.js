@@ -37,6 +37,59 @@ test('renders folders, notes, counts in brackets and returns totals', () => {
   expect(dirs[0].querySelector('.icon').textContent).toBe('📂');
 });
 
+describe('offline cache status dot (#119)', () => {
+  const treeWithModTimes = () => ({
+    isDir: true,
+    children: [
+      { name: 'fresh.md', path: 'fresh.md', modTime: 1000 },
+      { name: 'stale.md', path: 'stale.md', modTime: 2000 },
+      { name: 'uncached.md', path: 'uncached.md', modTime: 1000 },
+      { name: 'work', path: 'work', isDir: true, children: [
+        { name: 'plan.md', path: 'work/plan.md', modTime: 1000 },
+      ] },
+    ],
+  });
+
+  test('omitted entirely when ctx.cacheTimestamps is not provided', () => {
+    renderTree(el, treeWithModTimes());
+    expect(el.querySelector('.cache-dot')).toBeNull();
+  });
+
+  test('reflects fresh/stale/uncached per note when ctx.cacheTimestamps is provided, and is not shown on folders', () => {
+    const cacheTimestamps = new Map([
+      ['fresh.md', 1000 * 1000], // cached at (or after) the server mtime
+      ['stale.md', 1000 * 1000], // cached before the server's later mtime (2000)
+      // 'uncached.md' intentionally absent
+    ]);
+    renderTree(el, treeWithModTimes(), { cacheTimestamps });
+
+    const dotFor = (path) => el.querySelector(`[data-path="${path}"] .cache-dot`);
+    expect(dotFor('fresh.md').classList.contains('cache-fresh')).toBe(true);
+    expect(dotFor('stale.md').classList.contains('cache-stale')).toBe(true);
+    expect(dotFor('uncached.md').classList.contains('cache-uncached')).toBe(true);
+    expect(dotFor('work')).toBeNull(); // folders never get one
+  });
+
+  test('sits to the left of the note title (immediately before the label)', () => {
+    renderTree(el, treeWithModTimes(), { cacheTimestamps: new Map() });
+    const main = el.querySelector('[data-path="fresh.md"]');
+    const dot = main.querySelector('.cache-dot');
+    const label = main.querySelector('.label');
+    expect(dot.nextElementSibling).toBe(label);
+  });
+
+  test('still appears, after the lock icon, on a locked note', () => {
+    renderTree(el, { isDir: true, children: [
+      { name: 'v.md', path: 'v.md', locked: true, modTime: 1000 },
+    ] }, { cacheTimestamps: new Map() });
+    const main = el.querySelector('[data-path="v.md"]');
+    const lock = main.querySelector('.lock-icon');
+    const dot = main.querySelector('.cache-dot');
+    expect(lock.nextElementSibling).toBe(dot);
+    expect(dot.nextElementSibling).toBe(main.querySelector('.label'));
+  });
+});
+
 test('indents by depth', () => {
   renderTree(el, tree());
   expect(el.querySelector('[data-path="work"]').style.paddingLeft).toBe('0px');
@@ -165,4 +218,446 @@ test('marks the split pane note and multi-selected notes', () => {
   const other = el.querySelector('[data-path="work/deep/x.md"]');
   expect(other.classList.contains('split-open')).toBe(false);
   expect(other.getAttribute('aria-selected')).toBe('false');
+});
+
+describe('touch long-press (#84): neither modifier-click nor native drag exist on touch', () => {
+  const touch = (x, y) => new TouchEvent('touchstart', { touches: [{ clientX: x, clientY: y }] });
+  const move = (x, y) => new TouchEvent('touchmove', { touches: [{ clientX: x, clientY: y }], cancelable: true });
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    jest.useRealTimers();
+    delete document.elementFromPoint;
+  });
+
+  test('held still past the threshold calls onLongPress, not onDropNote', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(touch(100, 100));
+    jest.advanceTimersByTime(500);
+    expect(note.classList.contains('long-pressed')).toBe(true);
+    // Fires the moment the hold elapses, finger still down (#84
+    // follow-up), not deferred to touchend.
+    expect(onLongPress).toHaveBeenCalledWith('top.md');
+    note.dispatchEvent(new Event('touchend'));
+
+    expect(onLongPress).toHaveBeenCalledTimes(1); // not fired again on release
+    expect(onDropNote).not.toHaveBeenCalled();
+    expect(note.classList.contains('long-pressed')).toBe(false);
+  });
+
+  test('moving before the long-press timer fires is treated as a plain scroll: neither callback fires', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(touch(100, 100));
+    note.dispatchEvent(move(100, 160)); // well past the 10px threshold, before 450ms
+    jest.advanceTimersByTime(500);
+    note.dispatchEvent(new Event('touchend'));
+
+    expect(onLongPress).not.toHaveBeenCalled();
+    expect(onDropNote).not.toHaveBeenCalled();
+  });
+
+  test('long-press then drag onto a folder calls onDropNote with that folder; onLongPress already fired when the hold elapsed', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="top.md"]');
+    const folder = el.querySelector('[data-path="empty"]');
+    const folderRow = folder.closest('.row');
+
+    document.elementFromPoint = jest.fn().mockReturnValue(folder);
+    note.dispatchEvent(touch(100, 100));
+    jest.advanceTimersByTime(500);
+    // Multi-select toggles the moment the hold elapses (#84 follow-up),
+    // not deferred to release — already fired here, before any drag.
+    expect(onLongPress).toHaveBeenCalledWith('top.md');
+    note.dispatchEvent(move(100, 300));
+    expect(note.classList.contains('touch-dragging')).toBe(true);
+    expect(folderRow.classList.contains('drop-target')).toBe(true);
+
+    note.dispatchEvent(new Event('touchend'));
+    expect(onDropNote).toHaveBeenCalledWith('top.md', 'empty');
+    expect(onLongPress).toHaveBeenCalledTimes(1); // not fired again on release
+    expect(folderRow.classList.contains('drop-target')).toBe(false);
+    expect(note.classList.contains('touch-dragging')).toBe(false);
+  });
+
+  test('long-press then drag onto the root zone moves to root (empty path)', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="work/plan.md"]');
+    const rootNode = el.querySelector('.root-node');
+
+    document.elementFromPoint = jest.fn().mockReturnValue(rootNode);
+    note.dispatchEvent(touch(50, 50));
+    jest.advanceTimersByTime(500);
+    note.dispatchEvent(move(50, 10));
+    note.dispatchEvent(new Event('touchend'));
+
+    expect(onDropNote).toHaveBeenCalledWith('work/plan.md', '');
+  });
+
+  test('a locked note gets no long-press wiring at all', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, { isDir: true, children: [{ name: 'v.md', path: 'v.md', locked: true }] }, { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="v.md"]');
+    note.dispatchEvent(touch(0, 0));
+    jest.advanceTimersByTime(500);
+    expect(note.classList.contains('long-pressed')).toBe(false);
+  });
+
+  test('without onLongPress, no touch listeners are attached (desktop-only mouse drag still works)', () => {
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote });
+    const note = el.querySelector('[data-path="top.md"]');
+    expect(note.draggable).toBe(true);
+    note.dispatchEvent(touch(0, 0));
+    jest.advanceTimersByTime(500);
+    expect(note.classList.contains('long-pressed')).toBe(false);
+  });
+
+  test('a long-press release is followed by a click (as a real browser would dispatch); onOpen must not fire', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    const onOpen = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress, onOpen });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(touch(100, 100));
+    jest.advanceTimersByTime(500);
+    note.dispatchEvent(new Event('touchend'));
+    // A real touchend is typically followed by a synthetic click.
+    note.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    expect(onLongPress).toHaveBeenCalledWith('top.md');
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe('mouse long-press (#84 follow-up): "left-click and hold" is the desktop equivalent of a touch long-press', () => {
+  const down = (x, y, button = 0) => new MouseEvent('mousedown', { clientX: x, clientY: y, button, bubbles: true });
+  const move = (x, y) => new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true });
+  const up = () => new MouseEvent('mouseup', { bubbles: true });
+  const click = () => new MouseEvent('click', { bubbles: true, cancelable: true });
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test('held still past the threshold calls onLongPress and suppresses the click that follows, not onOpen', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    const onOpen = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress, onOpen });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(down(100, 100));
+    jest.advanceTimersByTime(500);
+    expect(note.classList.contains('long-pressed')).toBe(true);
+    // Fires the moment the hold elapses, button still down (#84
+    // follow-up), not deferred to mouseup.
+    expect(onLongPress).toHaveBeenCalledWith('top.md');
+    note.dispatchEvent(up());
+    expect(note.classList.contains('long-pressed')).toBe(false);
+    note.dispatchEvent(click()); // the browser's own click, right after mouseup
+
+    expect(onLongPress).toHaveBeenCalledTimes(1); // not fired again on release
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  test('a plain quick click (released well under the threshold) opens the note as before', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    const onOpen = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress, onOpen });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(down(100, 100));
+    jest.advanceTimersByTime(100);
+    note.dispatchEvent(up());
+    note.dispatchEvent(click());
+
+    expect(onLongPress).not.toHaveBeenCalled();
+    expect(onOpen).toHaveBeenCalledWith('top.md', note, expect.anything());
+  });
+
+  test('moving the mouse before the threshold fires cancels the timer; no onLongPress even if the mouse is released later', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(down(100, 100));
+    document.dispatchEvent(move(100, 160)); // past the 10px threshold
+    jest.advanceTimersByTime(500);
+    note.dispatchEvent(up());
+
+    expect(onLongPress).not.toHaveBeenCalled();
+    expect(note.classList.contains('long-pressed')).toBe(false);
+  });
+
+  test('a release anywhere in the document is tracked, not just on the row (unlike touch, mouseup is not pinned to mousedown\'s target)', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(down(100, 100));
+    jest.advanceTimersByTime(500);
+    document.body.dispatchEvent(up()); // released after moving off the row
+
+    expect(onLongPress).toHaveBeenCalledWith('top.md');
+  });
+
+  test('a native dragstart cancels the pending long-press (the move was a real drag, not a held-still press)', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(down(100, 100));
+    const dragstart = new Event('dragstart');
+    dragstart.dataTransfer = { setData() {} }; // jsdom's Event has no real DataTransfer
+    note.dispatchEvent(dragstart);
+    jest.advanceTimersByTime(500);
+    note.dispatchEvent(up());
+
+    expect(onLongPress).not.toHaveBeenCalled();
+    expect(note.classList.contains('long-pressed')).toBe(false);
+  });
+
+  test('right/middle mousedown is ignored', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="top.md"]');
+
+    note.dispatchEvent(down(100, 100, 2)); // right button
+    jest.advanceTimersByTime(500);
+    expect(note.classList.contains('long-pressed')).toBe(false);
+  });
+
+  test('a locked note gets no mouse long-press wiring either', () => {
+    const onLongPress = jest.fn();
+    const onDropNote = jest.fn();
+    renderTree(el, { isDir: true, children: [{ name: 'v.md', path: 'v.md', locked: true }] }, { onDropNote, onLongPress });
+    const note = el.querySelector('[data-path="v.md"]');
+
+    note.dispatchEvent(down(0, 0));
+    jest.advanceTimersByTime(500);
+    expect(note.classList.contains('long-pressed')).toBe(false);
+  });
+});
+
+describe('dragging a folder (#112): same gesture as a note, moving everything under it', () => {
+  // jsdom has no real DataTransfer; a plain object with the bits the
+  // listeners actually use (types/getData/setData) stands in, same
+  // trick the existing native-dragstart test above already relies on.
+  function dragEvent(type, data = {}) {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    const store = { ...data };
+    ev.dataTransfer = {
+      get types() { return Object.keys(store); },
+      getData: (k) => store[k] || '',
+      setData: (k, v) => { store[k] = v; },
+      effectAllowed: '',
+      dropEffect: '',
+    };
+    return ev;
+  }
+
+  test('a folder is draggable; dragstart sets the folder-path data type, not the note one', () => {
+    const onDropFolder = jest.fn();
+    renderTree(el, tree(), { onDropFolder });
+    const folder = el.querySelector('[data-path="work"]');
+    expect(folder.draggable).toBe(true);
+
+    const ev = dragEvent('dragstart');
+    folder.dispatchEvent(ev);
+    expect(folder.classList.contains('dragging')).toBe(true);
+    expect(ev.dataTransfer.getData('text/x-noteroot-folder-path')).toBe('work');
+    expect(ev.dataTransfer.getData('text/x-noteroot-path')).toBe('');
+
+    folder.dispatchEvent(new Event('dragend', { bubbles: true }));
+    expect(folder.classList.contains('dragging')).toBe(false);
+  });
+
+  test('dropping a folder onto another folder calls onDropFolder, not onDropNote', () => {
+    const onDropNote = jest.fn();
+    const onDropFolder = jest.fn();
+    renderTree(el, tree(), { onDropNote, onDropFolder });
+    const row = el.querySelector('[data-path="empty"]').closest('.row');
+
+    const over = dragEvent('dragover', { 'text/x-noteroot-folder-path': 'work' });
+    row.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(true);
+    expect(row.classList.contains('drop-target')).toBe(true);
+
+    row.dispatchEvent(dragEvent('drop', { 'text/x-noteroot-folder-path': 'work' }));
+    expect(onDropFolder).toHaveBeenCalledWith('work', 'empty');
+    expect(onDropNote).not.toHaveBeenCalled();
+    expect(row.classList.contains('drop-target')).toBe(false);
+  });
+
+  test('dragleave clears the drop-target highlight when the pointer actually leaves the row', () => {
+    const onDropFolder = jest.fn();
+    renderTree(el, tree(), { onDropFolder });
+    const row = el.querySelector('[data-path="empty"]').closest('.row');
+
+    row.dispatchEvent(dragEvent('dragover', { 'text/x-noteroot-folder-path': 'work' }));
+    expect(row.classList.contains('drop-target')).toBe(true);
+
+    const leaveInside = new Event('dragleave', { bubbles: true });
+    leaveInside.relatedTarget = row.querySelector('.node');
+    row.dispatchEvent(leaveInside);
+    expect(row.classList.contains('drop-target')).toBe(true); // still inside the row
+
+    const leaveOutside = new Event('dragleave', { bubbles: true });
+    leaveOutside.relatedTarget = document.body;
+    row.dispatchEvent(leaveOutside);
+    expect(row.classList.contains('drop-target')).toBe(false);
+  });
+
+  test('dropping a note onto a folder still calls onDropNote, not onDropFolder (dual data types on the same row)', () => {
+    const onDropNote = jest.fn();
+    const onDropFolder = jest.fn();
+    renderTree(el, tree(), { onDropNote, onDropFolder });
+    const row = el.querySelector('[data-path="empty"]').closest('.row');
+
+    row.dispatchEvent(dragEvent('drop', { 'text/x-noteroot-path': 'top.md' }));
+    expect(onDropNote).toHaveBeenCalledWith('top.md', 'empty');
+    expect(onDropFolder).not.toHaveBeenCalled();
+  });
+
+  test('the root zone accepts a dropped folder too, and highlights only while something draggable is over it', () => {
+    const onDropFolder = jest.fn();
+    renderTree(el, tree(), { onDropFolder });
+    const rootRow = el.querySelector('.root-node').closest('.row');
+
+    const over = dragEvent('dragover', { 'text/x-noteroot-folder-path': 'work/deep' });
+    rootRow.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(true);
+    expect(rootRow.classList.contains('drop-target')).toBe(true);
+    const leave = new Event('dragleave', { bubbles: true });
+    leave.relatedTarget = document.body;
+    rootRow.dispatchEvent(leave);
+    expect(rootRow.classList.contains('drop-target')).toBe(false);
+
+    rootRow.dispatchEvent(dragEvent('drop', { 'text/x-noteroot-folder-path': 'work/deep' }));
+    expect(onDropFolder).toHaveBeenCalledWith('work/deep', '');
+  });
+
+  test('the root zone ignores an unrelated drag (e.g. a file from outside the app)', () => {
+    const onDropFolder = jest.fn();
+    renderTree(el, tree(), { onDropFolder });
+    const rootRow = el.querySelector('.root-node').closest('.row');
+
+    const over = dragEvent('dragover', {});
+    rootRow.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(false);
+    expect(rootRow.classList.contains('drop-target')).toBe(false);
+  });
+
+  test('a locked folder is neither draggable nor a drop target', () => {
+    const onDropFolder = jest.fn();
+    const lockedTree = {
+      isDir: true,
+      children: [{ name: 'secret', path: 'secret', isDir: true, locked: true, noteCount: 0 }],
+    };
+    renderTree(el, lockedTree, { onDropFolder });
+    const folder = el.querySelector('[data-path="secret"]');
+    expect(folder.draggable).toBe(false);
+    const row = folder.closest('.row');
+    const over = dragEvent('dragover', { 'text/x-noteroot-folder-path': 'anywhere' });
+    row.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(false);
+  });
+
+  test('without onDropFolder, a folder is not draggable (onDropNote alone does not add it)', () => {
+    const onDropNote = jest.fn();
+    renderTree(el, tree(), { onDropNote });
+    expect(el.querySelector('[data-path="work"]').draggable).toBe(false);
+  });
+
+  describe('touch and mouse long-press, same as a note row', () => {
+    const touch = (x, y) => new TouchEvent('touchstart', { touches: [{ clientX: x, clientY: y }] });
+    const move = (x, y) => new TouchEvent('touchmove', { touches: [{ clientX: x, clientY: y }], cancelable: true });
+    const mdown = (x, y) => new MouseEvent('mousedown', { clientX: x, clientY: y, button: 0, bubbles: true });
+    const mmove = (x, y) => new MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true });
+    const mup = () => new MouseEvent('mouseup', { bubbles: true });
+    const click = () => new MouseEvent('click', { bubbles: true, cancelable: true });
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => {
+      jest.useRealTimers();
+      delete document.elementFromPoint;
+    });
+
+    test('touch long-press then drag from one folder onto another calls onDropFolder', () => {
+      const onDropFolder = jest.fn();
+      renderTree(el, tree(), { onDropFolder });
+      const source = el.querySelector('[data-path="empty"]');
+      const target = el.querySelector('[data-path="work"]');
+
+      document.elementFromPoint = jest.fn().mockReturnValue(target);
+      source.dispatchEvent(touch(100, 100));
+      jest.advanceTimersByTime(500);
+      expect(source.classList.contains('long-pressed')).toBe(true);
+      source.dispatchEvent(move(100, 300));
+      expect(source.classList.contains('touch-dragging')).toBe(true);
+      source.dispatchEvent(new Event('touchend'));
+
+      expect(onDropFolder).toHaveBeenCalledWith('empty', 'work');
+    });
+
+    test('a long-press release with no drag does not toggle the folder open/closed (click is suppressed, same as a note opening)', () => {
+      const onDropFolder = jest.fn();
+      const onToggle = jest.fn();
+      renderTree(el, tree(), { onDropFolder, onToggle });
+      const folder = el.querySelector('[data-path="work"]');
+
+      folder.dispatchEvent(mdown(100, 100));
+      jest.advanceTimersByTime(500);
+      folder.dispatchEvent(mup());
+      folder.dispatchEvent(click()); // the browser's own click, right after mouseup
+
+      expect(onDropFolder).not.toHaveBeenCalled();
+      expect(onToggle).not.toHaveBeenCalled();
+    });
+
+    test('a plain quick click on a folder still toggles it (long-press wiring does not interfere)', () => {
+      const onDropFolder = jest.fn();
+      const onToggle = jest.fn();
+      renderTree(el, tree(), { onDropFolder, onToggle });
+      const folder = el.querySelector('[data-path="work"]');
+
+      folder.dispatchEvent(mdown(100, 100));
+      jest.advanceTimersByTime(100); // well under the threshold
+      folder.dispatchEvent(mup());
+      folder.dispatchEvent(click());
+
+      expect(onToggle).toHaveBeenCalledWith('work', true); // 'work' starts expanded; a click collapses it
+    });
+
+    test('a locked folder gets no long-press wiring at all', () => {
+      const onDropFolder = jest.fn();
+      const lockedTree = {
+        isDir: true,
+        children: [{ name: 'secret', path: 'secret', isDir: true, locked: true, noteCount: 0 }],
+      };
+      renderTree(el, lockedTree, { onDropFolder });
+      const folder = el.querySelector('[data-path="secret"]');
+      folder.dispatchEvent(touch(0, 0));
+      jest.advanceTimersByTime(500);
+      expect(folder.classList.contains('long-pressed')).toBe(false);
+    });
+  });
 });

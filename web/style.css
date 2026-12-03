@@ -13,6 +13,10 @@
   --line: #e5e7eb; --accent: #2563eb; --hover: #f3f4f6;
   --on-accent: #ffffff; --danger: #dc2626;
   --surface: #ffffff; --subtle: #f8f9fb; --line-strong: #d1d5db;
+  /* Sidebar & note-panel: a shade clearly distinct from --bg, not
+     shared with --subtle (code blocks, search inputs, table headers,
+     …) so tuning this contrast never ripples into those. */
+  --panel-bg: #f2f4f6;
   --accent-soft: rgba(37, 99, 235, 0.10);
   --warn: #b45309; --warn-bg: #fffbeb; --ok: #047857; --ok-bg: #ecfdf5; --danger-bg: #fef2f2;
   --ring: 0 0 0 3px rgba(37, 99, 235, 0.30);
@@ -25,7 +29,7 @@
   --radius-sm: 6px; --radius: 8px; --radius-lg: 12px;
   --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --fs: 15px; --fs-editor: 14px; --measure: 76ch;
+  --fs: 15px; --fs-editor: 14px; --measure: 76ch; --fold-arrow-size: 22px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @media (prefers-color-scheme: dark) {
@@ -34,6 +38,7 @@
     --line: #2a2d35; --accent: #60a5fa; --hover: #22252c;
     --on-accent: #0b1220; --danger: #f87171;
     --surface: #1c1f26; --subtle: #13151a; --line-strong: #3a3e48;
+    --panel-bg: #1e212a;
     --accent-soft: rgba(96, 165, 250, 0.14);
     --warn: #fbbf24; --warn-bg: rgba(251, 191, 36, 0.08); --ok: #34d399; --ok-bg: rgba(52, 211, 153, 0.08);
     --danger-bg: rgba(248, 113, 113, 0.10);
@@ -48,6 +53,7 @@
   --line: #2a2d35; --accent: #60a5fa; --hover: #22252c;
   --on-accent: #0b1220; --danger: #f87171;
   --surface: #1c1f26; --subtle: #13151a; --line-strong: #3a3e48;
+  --panel-bg: #1e212a;
   --accent-soft: rgba(96, 165, 250, 0.14);
   --warn: #fbbf24; --warn-bg: rgba(251, 191, 36, 0.08); --ok: #34d399; --ok-bg: rgba(52, 211, 153, 0.08);
   --danger-bg: rgba(248, 113, 113, 0.10);
@@ -61,12 +67,42 @@
   --line: #e5e7eb; --accent: #2563eb; --hover: #f3f4f6;
   --on-accent: #ffffff; --danger: #dc2626;
   --surface: #ffffff; --subtle: #f8f9fb; --line-strong: #d1d5db;
+  --panel-bg: #f2f4f6;
   --accent-soft: rgba(37, 99, 235, 0.10);
   --warn: #b45309; --warn-bg: #fffbeb; --ok: #047857; --ok-bg: #ecfdf5; --danger-bg: #fef2f2;
   --ring: 0 0 0 3px rgba(37, 99, 235, 0.30);
   --shadow: 0 8px 24px rgba(16, 24, 40, 0.12); --shadow-lg: 0 24px 60px rgba(16, 24, 40, 0.22);
   --backdrop: rgba(15, 17, 21, 0.45);
   color-scheme: light;
+}
+/* Solarized (Ethan Schoonover): base03/02 darkest, base3/2 lightest,
+   base01/00/0/1 the two content-tone pairs used for fg/muted. */
+:root[data-theme="solarized-light"] {
+  --bg: #fdf6e3; --fg: #586e75; --muted: #93a1a1;
+  --line: #eee8d5; --accent: #268bd2; --hover: #eee8d5;
+  --on-accent: #fdf6e3; --danger: #dc322f;
+  --surface: #fdf6e3; --subtle: #eee8d5; --line-strong: #93a1a1;
+  --panel-bg: #eee8d5;
+  --accent-soft: rgba(38, 139, 210, 0.12);
+  --warn: #b58900; --warn-bg: #eee8d5; --ok: #859900; --ok-bg: #eee8d5; --danger-bg: #eee8d5;
+  --ring: 0 0 0 3px rgba(38, 139, 210, 0.30);
+  --shadow: 0 8px 24px rgba(88, 110, 117, 0.16); --shadow-lg: 0 24px 60px rgba(88, 110, 117, 0.26);
+  --backdrop: rgba(7, 54, 66, 0.45);
+  color-scheme: light;
+}
+:root[data-theme="solarized-dark"] {
+  --bg: #002b36; --fg: #839496; --muted: #586e75;
+  --line: #073642; --accent: #268bd2; --hover: #073642;
+  --on-accent: #002b36; --danger: #dc322f;
+  --surface: #073642; --subtle: #00212b; --line-strong: #586e75;
+  --panel-bg: #073642;
+  --accent-soft: rgba(38, 139, 210, 0.16);
+  --warn: #b58900; --warn-bg: rgba(181, 137, 0, 0.1); --ok: #859900; --ok-bg: rgba(133, 153, 0, 0.1);
+  --danger-bg: rgba(220, 50, 47, 0.12);
+  --ring: 0 0 0 3px rgba(38, 139, 210, 0.35);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.45); --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
 }
 
 /* Preferences (Settings → Appearance / Tree) */
@@ -75,6 +111,8 @@ body[data-font="large"] { --fs: 17px; --fs-editor: 16px; }
 body[data-width="narrow"] { --measure: 62ch; }
 body[data-width="wide"] { --measure: 100%; }
 body[data-counts="off"] .node .count { display: none; }
+body[data-arrow-size="small"] { --fold-arrow-size: 14px; }
+body[data-arrow-size="large"] { --fold-arrow-size: 32px; }
 
 /* --------------------------------------------------------------------- */
 * { box-sizing: border-box; }
@@ -116,6 +154,10 @@ kbd {
 .btn.small { min-height: 26px; padding: 2px 9px; font-size: 13px; }
 .icon-btn { min-width: 32px; padding: 2px 6px; font-size: 17px; line-height: 1; }
 .btn.small.icon-btn { min-width: 26px; padding: 2px 5px; font-size: 14px; }
+/* Notebook is locked but opened this session: same 🔓 glyph as "no lock
+   set", distinguished by a dimmed, accented look so the two are not
+   mistaken for each other. */
+#notebook-lock-btn.locked-open { opacity: 0.6; color: var(--accent); }
 select, input[type="search"], input[type="text"], input:not([type]), textarea {
   font: inherit; color: var(--fg); background: var(--surface);
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -134,9 +176,38 @@ header.topbar {
 }
 .brand { font-weight: 650; letter-spacing: -0.02em; margin-right: 6px; }
 .brand-version { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 5px; }
+
+/* Notebook selector */
 #notebooks { max-width: 220px; min-width: 0; }
+
+/* Main search input */
 #q { width: 260px; background: var(--subtle); }
 #q:focus { background: var(--surface); }
+
+/* Collapsed search button (shown instead of #q at narrow widths) */
+#search-btn { flex-shrink: 0; }
+/* JS ResizeObserver adds .search-compact to the topbar when too narrow */
+header.topbar.search-compact #q { display: none !important; }
+header.topbar.search-compact #search-btn { display: inline-flex !important; }
+
+/* Search popup — slides down below the topbar */
+.search-popup {
+  position: fixed; top: 49px; left: 0; right: 0; z-index: 200;
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px; background: var(--bg);
+  border-bottom: 2px solid var(--accent);
+  box-shadow: var(--shadow);
+  animation: slideDown 0.12s var(--ease);
+}
+.search-popup:not([hidden]) { display: flex; }
+.search-popup input { flex: 1; min-width: 0; background: var(--subtle); }
+.search-popup input:focus { background: var(--surface); }
+.search-popup-close { flex-shrink: 0; }
+@keyframes slideDown {
+  from { transform: translateY(-6px); opacity: 0; }
+  to   { transform: translateY(0);    opacity: 1; }
+}
+
 .topbar-sep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
 
 /* --- layout ----------------------------------------------------------- */
@@ -196,7 +267,7 @@ article#split-note { padding: 16px 20px 28px; }
 #readpane {
   position: absolute; top: 0; right: 0; bottom: 0; width: 264px;
   display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain;
-  background: var(--surface); border-left: 1px solid var(--line); z-index: 50;
+  background: var(--panel-bg); border-left: 1px solid var(--line); z-index: 50;
 }
 #content.pane-on.pane-left #readpane {
   right: auto; left: 0; border-left: 0; border-right: 1px solid var(--line);
@@ -230,11 +301,15 @@ article#split-note { padding: 16px 20px 28px; }
 .rp-list li > * { max-width: 100%; }
 .rp-list .muted { color: var(--muted); font-size: 12px; }
 .rp-empty { margin: 0; padding: 12px; font-size: 13px; color: var(--muted); }
+.rp-frontmatter { margin: 0; font-size: 13px; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
+.rp-frontmatter dt { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.rp-frontmatter dd { margin: 0; overflow-wrap: anywhere; }
+.rp-source-link { display: block; font-size: 13px; overflow-wrap: anywhere; }
 
 /* --- sidebar & tree ---------------------------------------------------- */
 #sidebar {
   display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative;
-  border-right: 1px solid var(--line); background: var(--subtle);
+  border-right: 1px solid var(--line); background: var(--panel-bg);
 }
 #sidebar nav { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
 .tree-tools { display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -261,6 +336,41 @@ article#split-note { padding: 16px 20px 28px; }
 }
 .tag-item:hover { background: var(--accent-soft); }
 .tag-item .count { margin-left: auto; color: var(--muted); font-size: 11px; }
+.daily-notes-section { border-top: 1px solid var(--line); flex: none; }
+.daily-notes-header {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 10px 3px;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; text-align: left;
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+}
+.daily-notes-header #daily-notes-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.daily-notes-header .count { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; }
+.daily-notes-list { max-height: 22vh; overflow-y: auto; padding: 2px 6px 6px; }
+.daily-note-item {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 6px; border: 0;
+  border-radius: var(--radius); background: transparent; color: var(--fg);
+  font-size: 13px; text-align: left;
+}
+.daily-note-item:hover { background: var(--accent-soft); }
+.daily-note-item.active .daily-note-link { font-weight: 600; color: var(--accent); }
+.daily-note-link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); text-decoration: none; }
+.daily-note-link:hover { color: var(--accent); }
+.trash-section { border-top: 1px solid var(--line); flex: none; }
+.trash-header { display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 0; }
+.trash-toggle {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 5px 10px 3px;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; text-align: left;
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+}
+.trash-toggle .count { font-weight: 400; text-transform: none; letter-spacing: 0; }
+.trash-header .btn.ghost-danger, .trash-item .btn.ghost-danger {
+  background: transparent; border-color: transparent; color: var(--danger);
+}
+.trash-header .btn.ghost-danger:hover, .trash-item .btn.ghost-danger:hover { background: var(--danger-bg); color: var(--danger); }
+.trash-sidebar-list { max-height: 22vh; overflow-y: auto; padding: 2px 6px 6px; }
+.trash-item { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: var(--radius); }
+.trash-item:hover { background: var(--accent-soft); }
+.trash-days-left { flex: none; width: 2em; text-align: right; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.trash-item .trash-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .bookmark-item { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: var(--radius); }
 .bookmark-item:hover { background: var(--hover); }
 .bookmark-item.active .bookmark-link { font-weight: 600; color: var(--accent); }
@@ -268,8 +378,22 @@ article#split-note { padding: 16px 20px 28px; }
 .bookmark-link:hover { color: var(--accent); }
 .bookmark-remove { opacity: 0; padding: 0 4px; font-size: 14px; line-height: 1; color: var(--muted); }
 .bookmark-item:hover .bookmark-remove { opacity: 1; }
+/* Sidebar section reordering (#115): unlocked in Settings → Sidebar,
+   the section's title becomes a drag handle (native HTML5 DnD — a
+   plain click still toggles the fold, drag-reorder only engages once
+   the pointer actually moves). Pins and the notebook tree never carry
+   [data-sidebar-section] and so are never affected by either rule. */
+body[data-sidebar-locked="off"] #daily-notes-section .daily-notes-header,
+body[data-sidebar-locked="off"] #tags-section .tags-header,
+body[data-sidebar-locked="off"] #trash-section .trash-toggle {
+  cursor: grab;
+}
+.sidebar-section-dragging { opacity: 0.4; }
 .tree-status { padding: 6px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .tree-empty { padding: 10px; font-size: 13px; }
+.tree-locked { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; text-align: center; }
+.tree-locked-icon { font-size: 28px; line-height: 1; }
+.tree-locked-msg { color: var(--muted); font-size: 13px; margin: 0; }
 .tree-scrim { display: none; }
 .drop-hint { display: none; }
 #sidebar.drop-target { outline: 2px dashed var(--accent); outline-offset: -6px; background: var(--accent-soft); }
@@ -307,12 +431,17 @@ article#split-note { padding: 16px 20px 28px; }
 .node.split-open .label::after {
   content: "◫"; margin-left: 6px; font-size: 11px; color: var(--muted);
 }
+/* Icon-only buttons (#84 follow-up), not text ("Move…", "Download",
+   "Delete"): the bar sits in a fixed-width sidebar and must always fit
+   regardless of how many digits the count grows to. */
 .multi-bar {
-  display: flex; align-items: center; gap: 6px; padding: 4px 8px;
+  display: flex; align-items: center; gap: 2px; padding: 4px 6px;
   border-bottom: 1px solid var(--line); background: var(--accent-soft);
-  font-size: 12px; color: var(--fg);
+  font-size: 12px; color: var(--fg); flex-wrap: nowrap;
 }
 .multi-bar .btn.ghost-danger { color: var(--danger); border-color: var(--danger); }
+.multi-count::before { content: "✓ "; color: var(--accent); font-weight: 700; }
+.multi-count { font-weight: 600; white-space: nowrap; }
 .node.dir.selected .label { text-decoration: underline; text-underline-offset: 3px; }
 .kids { margin-left: 12px; }
 /* Content lock: a locked node stays listed (its name is not secret) but is
@@ -359,8 +488,12 @@ article#split-note { padding: 16px 20px 28px; }
 
 /* --- reader ----------------------------------------------------------- */
 article {
+  /* Named so elements that need to break out of the measured reading
+     column (the PDF viewer below) can negate exactly this inset
+     instead of duplicating the formula. */
+  --note-pad-x: max(28px, calc((100% - var(--measure)) / 2));
   overflow-y: auto; flex: 1;
-  padding: 32px max(28px, calc((100% - var(--measure)) / 2)) 48px;
+  padding: 32px var(--note-pad-x) 48px;
   line-height: 1.7;
 }
 /* --- read-mode line-number column ---------------------------------------- */
@@ -372,19 +505,23 @@ article {
 article#note, article#split-note {
   counter-reset: readln;
   /* rem, not em: the strip is sized from the article while the numbers are
-     sized from their own 0.75rem font, and the two must agree. */
-  --read-gutter: 3.6rem; /* column width */
+     sized from their own 1rem font, and the two must agree. #124: the
+     column is wide enough to hold a 1rem number (this font-size is fixed,
+     never relative to the font-size of the block it counts — see the
+     ::before rule below). */
+  --read-gutter: 4.2rem; /* column width */
+  --read-content-gap: 14px; /* space between gutter line and note text */
 }
 /* The column hugs the text. On wide windows it fits inside the outer
    margin, which keeps the text centred; on narrower ones the left padding
    grows so the column always has room. */
 article#note {
   --read-gutter-x: max(calc(28px + var(--read-gutter)), calc((100% - var(--measure)) / 2));
-  padding-left: var(--read-gutter-x);
+  padding-left: calc(var(--read-gutter-x) + var(--read-content-gap));
 }
 article#split-note {
   --read-gutter-x: calc(20px + var(--read-gutter));
-  padding-left: var(--read-gutter-x);
+  padding-left: calc(var(--read-gutter-x) + var(--read-content-gap));
 }
 article#note, article#split-note {
   background-image:
@@ -411,10 +548,13 @@ article#split-note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::bef
   position: absolute;
   /* Centered inside the strip, with breathing room on both sides: the
      number sits in the column, a clear gap from the text it counts. */
-  left: calc(6px - var(--read-gutter));
+  left: calc(6px - var(--read-gutter) - var(--read-content-gap));
   width: calc(var(--read-gutter) - 16px);
   text-align: center; line-height: 1.2;
-  font-size: 0.75rem; font-family: var(--mono); color: var(--muted);
+  /* #124: large and fixed for readability — rem, not em, so it never
+     tracks a heading's much larger font-size, and never shrinks as a
+     side effect of some unrelated future font-scaling setting. */
+  font-size: 1rem; font-family: var(--mono); color: var(--muted);
   user-select: none; pointer-events: none; top: 0.25rem; opacity: 0.8;
 }
 /* ::before is placed against the block's padding box, so a left border
@@ -425,6 +565,31 @@ article h1, article h2, article h3 { line-height: 1.25; letter-spacing: -0.015em
 article h1 { font-size: 1.9em; margin: 0.2em 0 0.6em; }
 article h2 { font-size: 1.4em; margin: 1.6em 0 0.5em; }
 article h3 { font-size: 1.15em; margin: 1.4em 0 0.4em; }
+/* Read-mode heading folds (collapse a section until the next heading
+   of the same or shallower level). Inline-block, not flex: headings
+   already carry an absolutely-positioned ::before for the line-number
+   gutter, which must stay anchored to the heading's own box exactly
+   as it is for every other block — changing display type here is not
+   worth the risk to that positioning.
+   font-size is a fixed value (Settings → Appearance → Heading arrows),
+   not an em relative to the heading's own size (#97): h1..h6 have very
+   different font sizes, so an em-relative arrow looked different on
+   every heading level instead of being one consistent size. */
+.fold-caret {
+  display: inline-block; vertical-align: middle; background: none; border: 0;
+  padding: 0 6px 0 0; margin: 0; cursor: pointer; font-size: var(--fold-arrow-size); line-height: 1;
+  color: var(--muted);
+}
+.fold-caret:hover { color: var(--fg); }
+/* display:none would drop the block from the formatting model, so the
+   readln counter (#98) would skip it and renumber everything after it.
+   visibility:hidden keeps the box (and its counter-increment) in place
+   while zeroing out anything that would otherwise take space. */
+.fold-hidden {
+  display: block !important; visibility: hidden !important;
+  height: 0 !important; min-height: 0 !important; overflow: hidden !important;
+  margin: 0 !important; padding: 0 !important; border: 0 !important;
+}
 article a { color: var(--accent); }
 article pre {
   background: var(--subtle); border: 1px solid var(--line); padding: 12px 14px;
@@ -438,16 +603,61 @@ article pre > code { display: block; overflow-x: auto; }
 article pre:not(:has(> code)) { overflow-x: auto; }
 article code { font-family: var(--mono); background: var(--hover); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
 article pre code { background: none; padding: 0; font-size: 1em; }
-article img { max-width: 100%; border-radius: var(--radius); }
+
+/* highlight.js token colours (theme-aware via CSS vars) */
+.hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type, .hljs-doctag { color: #c678dd; }
+.hljs-string, .hljs-meta .hljs-string, .hljs-regexp { color: #98c379; }
+.hljs-number, .hljs-symbol, .hljs-bullet { color: #d19a66; }
+.hljs-title, .hljs-name, .hljs-section, .hljs-title.function_ { color: #61afef; }
+.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable { color: #e06c75; }
+.hljs-built_in, .hljs-builtin_name { color: #e6c07b; }
+.hljs-meta { color: #abb2bf; }
+.hljs-link { color: #61afef; text-decoration: underline; }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 700; }
+.hljs-prompt { color: #abb2bf; }
+article img { display: block; max-width: 100%; height: auto; border-radius: var(--radius); margin: 0.5em 0; cursor: zoom-in; }
+article p > img:only-child { margin: 0 auto; }
+/* image lightbox overlay */
+.img-lightbox { display: flex; position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.85); align-items: center; justify-content: center; }
+.img-lightbox[hidden] { display: none; }
+.img-lightbox-img { max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); border-radius: var(--radius); object-fit: contain; cursor: zoom-out; box-shadow: 0 8px 40px rgba(0,0,0,0.6); }
+.img-lightbox-close { position: absolute; top: 12px; right: 16px; background: none; border: 0; color: #fff; font-size: 22px; cursor: pointer; opacity: 0.8; line-height: 1; padding: 4px 8px; }
+.img-lightbox-close:hover { opacity: 1; }
 .mermaid-diagram { margin: 1em 0; overflow-x: auto; text-align: center; }
 .mermaid-diagram svg { max-width: 100%; height: auto; }
 pre.mermaid-error { border-color: var(--danger); }
 article video { display: block; max-width: 100%; margin: 1em 0; background: #000; border-radius: var(--radius); }
 article audio { display: block; max-width: 100%; margin: 1em 0; }
-article iframe.embed-pdf { display: block; width: 100%; height: 600px; border: none; margin: 1em 0; border-radius: var(--radius); }
+/* #116: a PDF needs its own page width to be legible, not the prose
+   measure text wraps to — break the frame out past the note content
+   column by negating the article's horizontal inset on both sides.
+   #124: that breakout must never reach past the gutter on the left, so
+   in #note/#split-note only the right-hand note-pad-x inset is negated;
+   the gutter's own padding-left is left alone. */
+article iframe.embed-pdf {
+  display: block;
+  width: calc(100% + 2 * var(--note-pad-x));
+  margin: 1em 0 1em calc(-1 * var(--note-pad-x));
+  height: 600px; border: none; border-radius: var(--radius);
+}
+article#note iframe.embed-pdf, article#split-note iframe.embed-pdf {
+  width: calc(100% + var(--note-pad-x));
+  margin-left: 0;
+}
+/* #121: fallback link for when the PDF frame itself can't render
+   (a misconfigured proxy, a host that strips the same-origin framing
+   exemption) — stays out of the way unless actually needed. */
+article .embed-pdf-fallback { margin: 0 0 1em; font-size: 0.9em; color: var(--muted); }
+article .embed-epub { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin: 1em 0; }
+article .embed-epub-icon { font-size: 1.4em; flex-shrink: 0; }
+article .embed-epub-link { font-weight: 500; word-break: break-all; }
 article blockquote { margin: 1em 0; padding: 2px 16px; border-left: 3px solid var(--line-strong); color: var(--muted); }
 article hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
-article table { border-collapse: collapse; margin: 1em 0; }
+article .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 1em 0; }
+article table { border-collapse: collapse; margin: 0; }
+article .table-scroll + * { margin-top: 0; }
 article th, article td { border: 1px solid var(--line); padding: 6px 10px; }
 article th { background: var(--subtle); text-align: left; }
 /* GFM task lists: the checkbox stands in for the bullet. An input the
@@ -522,6 +732,18 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 #editmirror  { font-size: var(--fs-editor); line-height: 1.65; padding: 16px 18px; }
 #splitmirror { font-size: var(--fs-editor); line-height: 1.6; padding: 12px 14px; }
 
+/* Show-whitespace overlay (#100): sits on top of the textarea, positioned
+   and sized to match it exactly (see updateWhitespaceOverlay in app.js).
+   overflow:hidden still allows the scrollTop/scrollLeft sync that keeps
+   it aligned while the textarea scrolls. */
+.ws-overlay {
+  position: absolute; overflow: hidden; pointer-events: none; z-index: 1;
+  box-sizing: border-box; overflow-wrap: break-word; tab-size: 4;
+  font-family: var(--mono);
+}
+#editws  { font-size: var(--fs-editor); line-height: 1.65; padding: 16px 18px; }
+#splitws { font-size: var(--fs-editor); line-height: 1.6; padding: 12px 14px; }
+
 #editbody {
   flex: 1; resize: none; padding: 16px 18px;
   font: var(--fs-editor)/1.65 var(--mono); tab-size: 4;
@@ -592,10 +814,12 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 .dialog-form { display: flex; flex-direction: column; }
 .dialog-message { margin-top: 0; }
 .dialog-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; font-size: 13px; font-weight: 500; }
-.dialog-field input, .dialog-field select { font-weight: 400; }
+.dialog-field input, .dialog-field select, .dialog-field textarea { font-weight: 400; }
 .dialog-field.dialog-check { flex-direction: row; align-items: center; gap: 8px; }
 .dialog-field.dialog-check input { width: auto; min-height: 0; }
 .dialog-field input[type="color"] { padding: 2px; height: 34px; width: 80px; }
+.dialog-field textarea { padding: 8px 10px; resize: vertical; min-height: 80px; }
+.dialog-field textarea.dialog-textarea-mono { font-family: var(--mono); font-size: 13px; }
 .dialog-field .help-text { font-weight: 400; margin: 0; }
 .dialog-preview {
   margin: -4px 0 14px; padding: 8px 10px; font: 13px/1.4 var(--mono); color: var(--muted);
@@ -644,17 +868,8 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 }
 .attach-note-item:hover, .attach-note-item:focus-visible { background: var(--accent-soft); outline: none; }
 
-/* Trash */
-.trash-list { list-style: none; margin: 0; padding: 0; }
-.trash-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.trash-list .trash-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.trash-list .trash-when { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.trash-list .trash-due { color: var(--warn); }
-.trash-list .btn.small.danger { background: transparent; color: var(--danger); border-color: var(--line); }
-.trash-list .btn.small.danger:hover { background: var(--danger-bg); border-color: var(--danger); }
-.trash-list li.trash-folder { font-weight: 600; border-bottom: none; padding-top: 12px; }
-.trash-list li.nested { padding-left: 18px; }
-#trash-retention-note { margin-top: -4px; color: var(--muted); }
+/* Trash settings (Settings → Trash: retention picker, Clean up…) */
+#retention-info { margin-top: -4px; color: var(--muted); }
 .attachments-list { overflow-x: auto; }
 .attachments-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .attachments-table th { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line-strong); color: var(--muted); font-weight: 600; white-space: nowrap; }
@@ -679,7 +894,7 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
   height: 118px; background: var(--subtle); display: flex; align-items: center; justify-content: center;
   overflow: hidden; color: var(--muted); font-size: 12px; text-align: center; padding: 6px;
 }
-.attach-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.attach-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; cursor: zoom-in; }
 .attach-thumb .attach-kind { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
 .attach-meta { padding: 7px 9px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .attach-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -690,6 +905,91 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 .attach-refs a { color: var(--accent); text-decoration: none; }
 .attach-refs a:hover { text-decoration: underline; }
 .attachments-empty { grid-column: 1 / -1; }
+
+/* Attachment manager: a scrollable list of rows (not a grid of cards) —
+   a fixed-width grid cell clipped long filenames and rendered badly at
+   odd widths; a full-width row lets the name wrap and only that row
+   grows, leaving the rest of the list's sizing untouched. */
+.attach-list { display: flex; flex-direction: column; gap: 6px; }
+.attach-row { border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); overflow: hidden; }
+
+/* Manager row-list pagination (#128): empty when everything fits on one page. */
+.attachments-pagination { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 10px; }
+.attachments-page-info { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.attach-row-main { display: flex; align-items: center; gap: 10px; padding: 7px 9px; min-width: 0; }
+.attach-row .attach-thumb {
+  height: 44px; width: 44px; flex: none; border-radius: var(--radius-sm);
+}
+.attach-row .attach-meta { flex: 1; min-width: 0; padding: 0; }
+.attach-row .attach-name {
+  white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+}
+.attach-row .attach-actions { flex: none; padding: 0; }
+.attach-status {
+  flex: none; width: 18px; height: 18px; border-radius: 50%; cursor: default;
+  display: flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1;
+}
+.attach-status.unknown { background: var(--subtle); color: var(--muted); }
+.attach-status.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.attach-status.bad { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); cursor: pointer; }
+.attach-status.error { background: var(--subtle); color: var(--muted); cursor: pointer; }
+.attach-status-hint {
+  font-size: 11px; color: var(--danger); padding: 0 9px 8px; display: none;
+}
+.attach-status-hint.shown { display: block; }
+.attach-refs-list {
+  font-size: 11px; padding: 6px 9px; border-top: 1px solid var(--line); background: var(--subtle);
+  max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+}
+.attach-refs-list a { color: var(--accent); text-decoration: none; }
+.attach-refs-list a:hover { text-decoration: underline; }
+.attach-refs-count { font-weight: 500; color: var(--fg); margin-bottom: 2px; }
+
+/* --- attachment verify progress ---------------------------------------- */
+.verify-progress { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.verify-progress-bar { width: 160px; height: 8px; border-radius: 4px; background: var(--subtle); overflow: hidden; flex: none; }
+.verify-progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.15s var(--ease); }
+.verify-progress-text { font-size: 12px; color: var(--muted); }
+
+/* --- broken attachment recovery (inline, in a rendered note) ---------- */
+.broken-attachment {
+  border: 1px dashed var(--danger); border-radius: var(--radius); padding: 10px 12px;
+  margin: 6px 0; display: flex; flex-direction: column; gap: 6px; background: color-mix(in srgb, var(--danger) 6%, transparent);
+}
+.broken-attachment-msg { font-size: 13px; color: var(--fg); }
+.broken-attachment-msg strong { color: var(--danger); }
+.broken-attachment-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Offline-and-uncached, not actually broken (#118): neutral, no actions. */
+.broken-attachment.offline {
+  border-style: solid; border-color: var(--line); background: transparent;
+  font-size: 13px; color: var(--muted);
+}
+
+/* --- offline / read-only status (#118) --------------------------------- */
+.net-status {
+  font: 600 11px/1 var(--font); text-transform: uppercase; letter-spacing: 0.06em;
+  padding: 5px 8px; border-radius: 999px; white-space: nowrap;
+}
+.net-status[data-state="offline"] { color: var(--warn); background: var(--warn-bg); }
+
+/* --- connectivity + per-note cache indicators (#119) -------------------- */
+/* Persistent (unlike .net-status above, which only appears offline):
+   a small dot to the left of the app title, green while online, red
+   once the browser/service worker has told us otherwise. */
+.online-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--ok); flex: 0 0 auto;
+}
+body.offline .online-dot { background: var(--danger); }
+
+/* A note row's offline-cache freshness, to the left of its title. */
+.cache-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  margin-right: 6px; flex: 0 0 auto;
+}
+.cache-dot.cache-fresh { background: var(--ok); }
+.cache-dot.cache-stale { background: var(--warn); }
+.cache-dot.cache-uncached { background: var(--subtle); border: 1px solid var(--line); }
 
 /* --- settings --------------------------------------------------------- */
 .settings-content { max-width: 840px; }
@@ -711,6 +1011,9 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 .setting-label small { font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .setting > select { min-width: 200px; }
 .setting > input[type="text"] { min-width: 200px; }
+.ws-char-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.ws-char-input { width: 44px; text-align: center; }
+.ws-char-controls input[type="color"] { width: 32px; height: 28px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }
 /* Switch: a checkbox styled as a toggle */
 .setting.switch { cursor: pointer; }
 .setting.switch input[type="checkbox"] {
@@ -858,6 +1161,13 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
   .brand, .topbar-sep { display: none; }
   #notebooks { max-width: 90px; min-width: 0; }
   #q { width: auto; flex: 1; min-width: 0; }
+}
+/* When topbar is very narrow the search input collapses to an icon button */
+@media (max-width: 480px) {
+  #q { display: none !important; }
+  #search-btn { display: inline-flex !important; }
+}
+@media (max-width: 720px) {
   main, body[data-tree] main { grid-template-columns: minmax(0, 1fr); }
   #sidebar, body[data-tree] #sidebar {
     display: flex; position: absolute; top: 0; bottom: 0; left: 0; z-index: 60;
@@ -951,11 +1261,21 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
    ==================================================================== */
 .node.dragging { opacity: 0.5; }
 .row.drop-target { outline: 2px dashed var(--accent); border-radius: var(--radius); background: var(--accent-soft); }
+/* Touch long-press (no native drag-and-drop or modifier-click on touch):
+   a brief highlight once the press has been held long enough to act,
+   then either the multi-select toggle fires or, if the finger moves,
+   the drag visual below takes over. */
+.node.long-pressed { background: var(--accent-soft); }
+.node.touch-dragging { opacity: 0.6; }
+.root-zone .root-node { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border-radius: var(--radius-sm); font-size: 14px; color: var(--muted); border: 1px dashed var(--border); background: none; cursor: default; }
+.root-zone .root-node .label { font-style: italic; }
 
 /* ====================================================================
    Plugin settings section
    ==================================================================== */
 .settings-subheading { font-size: 14px; font-weight: 600; margin: 1rem 0 0.4rem; color: var(--fg-muted); }
+.settings-subheading--spaced { margin-top: 1.5rem; }
+.setting--spaced { margin-top: 0.75rem; }
 .plugin-list { display: flex; flex-direction: column; gap: 8px; }
 .plugin-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--subtle); }
 .plugin-toggle-label { display: flex; align-items: center; gap: 8px; cursor: pointer; }

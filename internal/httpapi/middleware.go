@@ -4,22 +4,147 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"noteroot/internal/config"
+	rlog "noteroot/internal/log"
 )
+
+// SecurityHeaders sets conservative security response headers on every reply.
+// CSP is intentionally permissive enough to support the CDN-loaded highlight.js
+// and blob: URLs produced by the PDF/epub viewer and vim.wasm worker.
+// 'wasm-unsafe-eval' lets the browser compile vim.wasm — without it the
+// Vim editor never starts — and nothing else: JavaScript eval and inline
+// scripts stay blocked.
+// When S3 or Slink are configured the browser must fetch() their endpoints
+// directly (presigned PUTs, Slink uploads); those origins are added to
+// connect-src via extraConnectOrigins.
+func SecurityHeaders(next http.Handler) http.Handler {
+	return securityHeadersMW("'self'", next)
+}
+
+// SecurityHeadersFor returns a SecurityHeaders middleware that also allows
+// the given extra origins in connect-src (space-separated list appended
+// after 'self'). Origins that are empty or equal to 'self' are skipped.
+func SecurityHeadersFor(extraConnectOrigins string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		connectSrc := "'self'"
+		if extraConnectOrigins != "" {
+			connectSrc += " " + extraConnectOrigins
+		}
+		return securityHeadersMW(connectSrc, next)
+	}
+}
+
+func securityHeadersMW(connectSrc string, next http.Handler) http.Handler {
+	csp := "default-src 'none'; " +
+		"script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; " +
+		"style-src 'self'; " +
+		"img-src 'self' data: https: blob:; " +
+		"media-src 'self' blob:; " +
+		"connect-src " + connectSrc + "; " +
+		"font-src 'self'; " +
+		"worker-src 'self' blob:; " +
+		"object-src 'self' blob:; " +
+		"frame-src 'self' blob:; " +
+		"frame-ancestors 'self'; " +
+		"base-uri 'self'; " +
+		"form-action 'self'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", csp)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// connectOriginFor extracts the scheme+host from a URL string.
+// Returns "" for empty or unparseable URLs.
+func connectOriginFor(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
 
 type ctxKey string
 
 const (
-	keyRequestID ctxKey = "request_id"
 	keyUser      ctxKey = "user"
+	keyPrincipal ctxKey = "principal"
+	keyProxies   ctxKey = "proxies"
 )
+
+// principal is how an authenticating middleware tells Log, which wraps
+// it and so never sees the context it derives, who the request turned
+// out to be.
+type principal struct {
+	user string
+	// ignoredIdentity is set when an X-Auth-User header arrived from a
+	// peer that is not a trusted proxy and was therefore not believed.
+	ignoredIdentity bool
+}
+
+// setPrincipal records the identity a request authenticated as, for
+// the request log. Outside a logged request it does nothing.
+func setPrincipal(ctx context.Context, user string) {
+	if p, ok := ctx.Value(keyPrincipal).(*principal); ok {
+		p.user = user
+	}
+}
+
+// TrustProxies records which peers may vouch for forwarding headers
+// (NOTEROOT_TRUSTED_PROXIES) so clientIP and Auth can consult it. It
+// must sit outside Log so the request line sees the same decision.
+func TrustProxies(t config.ProxyTrust) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyProxies, &t)))
+		})
+	}
+}
+
+// proxyPolicy is the trust recorded by TrustProxies; without the
+// middleware every peer is trusted, as before the setting existed.
+func proxyPolicy(r *http.Request) *config.ProxyTrust {
+	t, _ := r.Context().Value(keyProxies).(*config.ProxyTrust)
+	return t
+}
+
+// peerTrusted reports whether the connecting peer may supply forwarding
+// headers and a forward-auth identity. A peer address that does not
+// parse is never trusted by a restricted policy.
+func peerTrusted(r *http.Request) bool {
+	t := proxyPolicy(r)
+	if t == nil || !t.Restricted() {
+		return true
+	}
+	addr, err := netip.ParseAddr(peerAddr(r))
+	return err == nil && t.Trusts(addr)
+}
+
+// peerAddr is the host the connection came from, whatever the
+// forwarding headers say.
+func peerAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
 
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,16 +152,22 @@ func RequestID(next http.Handler) http.Handler {
 		_, _ = rand.Read(b[:])
 		id := hex.EncodeToString(b[:])
 		w.Header().Set("X-Request-Id", id)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyRequestID, id)))
+		next.ServeHTTP(w, r.WithContext(rlog.WithRequestID(r.Context(), id)))
 	})
 }
+
+// requestIDFrom returns the ID RequestID stored on ctx ("" if none). The
+// id lives in internal/log's context key so the layers below httpapi (the
+// index, git, S3 and plugin traces) can read it too.
+func requestIDFrom(ctx context.Context) string { return rlog.RequestIDFrom(ctx) }
 
 func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					log.Error("panic", "err", rec, "path", r.URL.Path)
+					log.Error("panic", "err", fmt.Sprint(rec), "method", r.Method, "path", r.URL.Path,
+						"request_id", requestIDFrom(r.Context()), "stack", string(debug.Stack()))
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 				}
 			}()
@@ -47,71 +178,183 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 
 type statusWriter struct {
 	http.ResponseWriter
-	code int
+	code  int
+	bytes int64
+	// excerpt holds the start of a 5xx body (the client-facing error
+	// message) so the request line says why, even for the many handlers
+	// that return a 500 without logging the cause themselves.
+	excerpt []byte
 }
+
+const maxExcerpt = 256
 
 func (sw *statusWriter) WriteHeader(code int) {
 	sw.code = code
 	sw.ResponseWriter.WriteHeader(code)
 }
 
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// Take first IP in chain
-		for i := 0; i < len(xff); i++ {
-			if xff[i] == ',' {
-				ip := strings.TrimSpace(xff[:i])
-				if ip != "" {
-					return ip
-				}
-				break
-			}
+func (sw *statusWriter) Write(p []byte) (int, error) {
+	n, err := sw.ResponseWriter.Write(p)
+	sw.bytes += int64(n)
+	if sw.code >= 500 && len(sw.excerpt) < maxExcerpt {
+		room := maxExcerpt - len(sw.excerpt)
+		if room > n {
+			room = n
 		}
-		ip := strings.TrimSpace(xff)
-		if ip != "" {
-			return ip
-		}
+		sw.excerpt = append(sw.excerpt, p[:room]...)
 	}
-	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
-		ip := strings.TrimSpace(xrip)
-		if ip != "" {
-			return ip
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return n, err
 }
 
+// Flush keeps streaming handlers (SSE, exports) working through the logger.
+func (sw *statusWriter) Flush() {
+	if f, ok := sw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (sw *statusWriter) Unwrap() http.ResponseWriter { return sw.ResponseWriter }
+
+// maxLoggedHeader bounds client-controlled values (X-Auth-User,
+// X-Forwarded-For) that end up in the request log.
+const maxLoggedHeader = 128
+
+func clip(s string) string {
+	if len(s) > maxLoggedHeader {
+		return s[:maxLoggedHeader] + "..."
+	}
+	return s
+}
+
+// requestLogLevel grades a finished request: failures are loud (5xx
+// Error, 4xx Warn) so they survive a raised NOTEROOT_LOG_LEVEL, while
+// health probes and static-asset hits are Debug noise.
+func requestLogLevel(path string, status int) slog.Level {
+	switch {
+	case status >= 500:
+		return slog.LevelError
+	case status >= 400:
+		return slog.LevelWarn
+	case path == "/healthz" || path == "/readyz":
+		return slog.LevelDebug
+	}
+	for _, p := range []string{"/n/", "/api/", "/hooks/", "/admin/"} {
+		if strings.HasPrefix(path, p) {
+			return slog.LevelInfo
+		}
+	}
+	return slog.LevelDebug
+}
+
+// clientIP is the address the request claims to come from. With no
+// trusted-proxy restriction it is the first X-Forwarded-For hop, then
+// X-Real-IP, then the peer. With one, forwarding headers count only from
+// a trusted peer, and X-Forwarded-For is read from the right: hops added
+// by trusted proxies are skipped and the first one that is not trusted
+// is the client, so a hop the client forged on the left is never reached.
+func clientIP(r *http.Request) string {
+	if !peerTrusted(r) {
+		return peerAddr(r)
+	}
+	t := proxyPolicy(r)
+	restricted := t != nil && t.Restricted()
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		hops := strings.Split(xff, ",")
+		if !restricted {
+			if ip := strings.TrimSpace(hops[0]); ip != "" {
+				return ip
+			}
+		} else {
+			leftmost := ""
+			for i := len(hops) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(hops[i])
+				if ip == "" {
+					continue
+				}
+				leftmost = ip
+				if addr, err := netip.ParseAddr(ip); err != nil || !t.Trusts(addr) {
+					return ip
+				}
+			}
+			if leftmost != "" {
+				return leftmost
+			}
+		}
+	}
+	if xrip := strings.TrimSpace(r.Header.Get("X-Real-IP")); xrip != "" {
+		return xrip
+	}
+	return peerAddr(r)
+}
+
+// Log writes one line per request. user is the identity Auth or a
+// bearer token established, never the raw X-Auth-User header: Log runs
+// on every route, including the ones nothing authenticates. ip is the
+// client the forwarding headers claim and remote_addr the peer that
+// actually connected; only the second cannot be forged.
+//
+// Warn lines for 4xx answers are limited per peer (see warnLimiter) except
+// 401 and 403, which are the signal that someone is probing access and are
+// always kept; past its allowance a peer's lines drop to Debug and one
+// Warn line says so.
 func Log(log *slog.Logger) func(http.Handler) http.Handler {
+	return logWith(log, newWarnLimiter(time.Now, warnBurst, warnWindow))
+}
+
+func logWith(log *slog.Logger, lim *warnLimiter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			who := &principal{}
+			r = r.WithContext(context.WithValue(r.Context(), keyPrincipal, who))
 			sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+			finished := false
+			// Deferred so a panic (answered with a 500 by Recover, which sits
+			// outside this middleware) still leaves a request line.
+			defer func() {
+				status := sw.code
+				if !finished {
+					status = http.StatusInternalServerError
+				}
+				attrs := []any{"method", r.Method, "path", r.URL.Path,
+					"status", status, "dur_ms", time.Since(start).Milliseconds(),
+					"bytes", sw.bytes, "ip", clip(clientIP(r)), "remote_addr", clip(peerAddr(r)),
+					"request_id", requestIDFrom(r.Context())}
+				if who.user != "" {
+					attrs = append(attrs, "user", clip(who.user))
+				}
+				if who.ignoredIdentity {
+					attrs = append(attrs, "forwarded_identity_ignored", true)
+				}
+				if len(sw.excerpt) > 0 {
+					attrs = append(attrs, "response", string(sw.excerpt))
+				}
+				level := requestLogLevel(r.URL.Path, status)
+				if level == slog.LevelWarn && status != http.StatusUnauthorized && status != http.StatusForbidden {
+					ok, firstDrop, suppressed := lim.admit(peerAddr(r))
+					if suppressed > 0 {
+						attrs = append(attrs, "suppressed", suppressed)
+					}
+					if !ok {
+						level = slog.LevelDebug
+					}
+					if firstDrop {
+						log.Warn("request warnings rate limited", "peer", clip(peerAddr(r)),
+							"limit", lim.limit, "window", lim.window.String())
+					}
+				}
+				log.Log(r.Context(), level, "req", attrs...)
+			}()
 			next.ServeHTTP(sw, r)
-			user, _ := r.Context().Value(keyUser).(string)
-			ip := clientIP(r)
-			attrs := []any{"method", r.Method, "path", r.URL.Path,
-				"status", sw.code, "dur_ms", time.Since(start).Milliseconds(),
-				"ip", ip}
-			if user != "" {
-				attrs = append(attrs, "user", user)
-			} else if r.Header.Get("X-Auth-User") != "" {
-				attrs = append(attrs, "user", r.Header.Get("X-Auth-User"))
-			}
-			// Try to resolve hostname (best effort, short timeout not critical)
-			if host, err := net.LookupAddr(ip); err == nil && len(host) > 0 {
-				attrs = append(attrs, "hostname", strings.TrimSuffix(host[0], "."))
-			}
-			log.Info("req", attrs...)
+			finished = true
 		})
 	}
 }
 
 // Auth trusts Traefik forward-auth, which strips client-supplied
-// headers and sets X-Auth-User after successful authentication.
+// headers and sets X-Auth-User after successful authentication. When
+// NOTEROOT_TRUSTED_PROXIES is set (see TrustProxies) the header is
+// believed only from a listed peer.
 func Auth(mode config.AuthMode) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,10 +363,19 @@ func Auth(mode config.AuthMode) func(http.Handler) http.Handler {
 				return
 			}
 			user := r.Header.Get("X-Auth-User")
+			if user != "" && !peerTrusted(r) {
+				// A direct client (or an unlisted hop) cannot sign
+				// itself in; only the configured proxies can.
+				if p, ok := r.Context().Value(keyPrincipal).(*principal); ok {
+					p.ignoredIdentity = true
+				}
+				user = ""
+			}
 			if user == "" {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 				return
 			}
+			setPrincipal(r.Context(), user)
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyUser, user)))
 		})
 	}

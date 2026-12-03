@@ -434,13 +434,13 @@ func TestS3_policyEnforcedOnPresign(t *testing.T) {
 		t.Errorf("oversize status = %d, want 413", rec.Code)
 	}
 
-	// Bad MIME.
+	// Any MIME is now accepted (open policy).
 	rec = s3Presign(t, srv, sha256HexOf([]byte("y")), 10, "run.exe", "application/x-msdownload")
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Errorf("bad-mime status = %d, want 415", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Errorf("any-mime status = %d, want 200", rec.Code)
 	}
 
-	// Nothing was written to the remote store for rejected requests.
+	// Only the oversized request was rejected before reaching the store.
 	if f.puts != 0 {
 		t.Errorf("puts = %d, want 0", f.puts)
 	}
@@ -887,7 +887,13 @@ func TestS3_presignReadHonorsTTLConfig(t *testing.T) {
 func TestS3_corruptStateDBReturns500(t *testing.T) {
 	f := newS3Fake(t)
 	reg := resourceFixture(t)
-	srv := newS3Server(t, reg, f, nil)
+	// This test drives more consecutive failures against one notebook
+	// than the per-notebook circuit breaker's default threshold allows
+	// — raise it so every case below still reaches the handler and
+	// gets its own 500, instead of the breaker short-circuiting later
+	// cases with a 503. The breaker's own behavior is covered by
+	// breaker_test.go.
+	srv := newS3Server(t, reg, f, func(cfg *config.Config) { cfg.BreakerThreshold = 1000 })
 
 	nb, ok := reg.Get("work")
 	if !ok {
@@ -915,6 +921,7 @@ func TestS3_corruptStateDBReturns500(t *testing.T) {
 		{"GET", "/n/work/resources", "", ""},
 		{"GET", "/n/work/resources/stats", "", ""},
 		{"GET", "/n/work/resources/" + sha, "", ""},
+		{"GET", "/n/work/resources/" + sha + "/verify", "", ""},
 		{"GET", "/n/work/resources/" + sha + "/presign-read", "", ""},
 		{"DELETE", "/n/work/resources/" + sha, "", ""},
 		{"POST", "/n/work/resources/presign",

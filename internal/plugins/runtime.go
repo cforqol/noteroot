@@ -12,6 +12,7 @@ import (
 
 	"github.com/yuin/gopher-lua"
 
+	rlog "noteroot/internal/log"
 	"noteroot/internal/platform"
 )
 
@@ -133,6 +134,10 @@ type Plugin struct {
 	loadErr  string
 	invCtx   context.Context // current invocation ctx; set by invokeLocked
 
+	// print() rate limit; touched only from Lua, which runs under mu.
+	printWindowStart time.Time
+	printCount       int
+
 	hooks atomic.Pointer[map[string][]*lua.LFunction]
 
 	sendMu     sync.Mutex
@@ -238,7 +243,27 @@ func (p *Plugin) entryPath() string {
 // context-poll and capability Go calls both respect it. The live
 // context is published to p.invCtx while the call runs so capability
 // functions can derive their own child contexts from it.
-func (p *Plugin) invokeLocked(timeout time.Duration, what string, fn func(L *lua.LState) (lua.LValue, error)) (lua.LValue, error) {
+//
+// reqCtx contributes only its request id, for the trace lines and for
+// the capability calls the plugin makes. Its cancellation is not
+// inherited: an invocation is bounded by its own timeout and Close(), as
+// it was before the id was threaded through, so a client that hangs up
+// does not abort a plugin command halfway.
+func (p *Plugin) invokeLocked(reqCtx context.Context, timeout time.Duration, what string, fn func(L *lua.LState) (lua.LValue, error)) (lua.LValue, error) {
+	start := time.Now()
+	logCtx := rlog.WithRequestID(context.Background(), rlog.RequestIDFrom(reqCtx))
+	val, err := p.invoke(logCtx, timeout, what, fn)
+	if p.log.Enabled(logCtx, slog.LevelDebug) {
+		attrs := []any{"what", what, "dur_ms", time.Since(start).Milliseconds()}
+		if err != nil {
+			attrs = append(attrs, "err", err)
+		}
+		p.log.DebugContext(logCtx, "plugin invocation", attrs...)
+	}
+	return val, err
+}
+
+func (p *Plugin) invoke(logCtx context.Context, timeout time.Duration, what string, fn func(L *lua.LState) (lua.LValue, error)) (lua.LValue, error) {
 	if p.L == nil {
 		return lua.LNil, ErrNotLoaded
 	}
@@ -249,6 +274,8 @@ func (p *Plugin) invokeLocked(timeout time.Duration, what string, fn func(L *lua
 	// inside a blocking Go capability (note.write, kv.set, …).
 	ctx, cancel := context.WithTimeout(p.stopCtx, timeout)
 	defer cancel()
+	// Capability calls derive from ctx, so they carry the request id too.
+	ctx = rlog.WithRequestID(ctx, rlog.RequestIDFrom(logCtx))
 
 	p.invCtx = ctx
 	defer func() { p.invCtx = context.Background() }()
@@ -278,7 +305,7 @@ func (p *Plugin) invokeLocked(timeout time.Duration, what string, fn func(L *lua
 	stopping := p.stopCtx.Err() != nil
 	if (timedOut || panicked) && !stopping {
 		p.br.fail()
-		p.log.Warn("plugin invocation torn down",
+		p.log.WarnContext(logCtx, "plugin invocation torn down",
 			"what", what, "timeout", timedOut, "panic", panicked, "err", err)
 		if rErr := p.resetLocked(); rErr != nil {
 			p.log.Error("plugin reload failed", "err", rErr, "load_error", p.loadErr)
@@ -338,7 +365,7 @@ func (p *Plugin) RunCommand(ctx context.Context, cmd string, argsJSON []byte) (a
 	}
 	p.depth = 0
 	defer func() { p.depth = 0 }()
-	v, err := p.invokeLocked(p.cmdTimeout, "command "+cmd, func(L *lua.LState) (lua.LValue, error) {
+	v, err := p.invokeLocked(ctx, p.cmdTimeout, "command "+cmd, func(L *lua.LState) (lua.LValue, error) {
 		return callFn(L, fn, valueToLua(L, args))
 	})
 	if err != nil {
@@ -395,14 +422,15 @@ func (p *Plugin) handleEvent(ev platform.Event) {
 		return
 	}
 	fns := (*hooks)[ev.Type]
+	reqCtx := rlog.WithRequestID(context.Background(), ev.RequestID)
 	p.depth = ev.Depth
 	defer func() { p.depth = 0 }()
 	for _, fn := range fns {
-		_, err := p.invokeLocked(p.hookTimeout, "hook "+ev.Type, func(L *lua.LState) (lua.LValue, error) {
+		_, err := p.invokeLocked(reqCtx, p.hookTimeout, "hook "+ev.Type, func(L *lua.LState) (lua.LValue, error) {
 			return callFn(L, fn, eventTable(L, ev))
 		})
 		if err != nil {
-			p.log.Warn("plugin hook failed", "event", ev.Type, "path", ev.Path, "err", err)
+			p.log.WarnContext(reqCtx, "plugin hook failed", "event", ev.Type, "path", ev.Path, "err", err)
 		}
 	}
 }

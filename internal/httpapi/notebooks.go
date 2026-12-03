@@ -31,7 +31,7 @@ func (s *Server) createNotebook(w http.ResponseWriter, r *http.Request) {
 	slug := nb.Manifest.Slug
 	// Best-effort: a vault without a repo only loses autocommit history,
 	// never writes. The Flusher degrades quietly either way.
-	if err := git.Init(nb.Layout.Vault()); err != nil {
+	if err := git.Init(r.Context(), nb.Layout.Vault()); err != nil {
 		s.log.Warn("git init failed", "notebook", slug, "err", err)
 	}
 	if err := s.plug.Ensure(slug, nb.Layout, s.plat.Bus(slug)); err != nil {

@@ -8,6 +8,8 @@
  * `currentSha`.
  */
 
+import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
+
 const enc = encodeURIComponent;
 
 async function failure(r) {
@@ -23,11 +25,36 @@ async function failure(r) {
   return err;
 }
 
-async function request(method, url, { body, headers = {} } = {}, fetchImpl = globalThis.fetch) {
+/**
+ * Single chokepoint for every mutation (#118): a non-GET call is
+ * refused outright while offline, before it ever reaches the network,
+ * so trash/lock/notebook/import actions all read "offline" from one
+ * place. GETs pass through fetchImpl untouched — the service worker
+ * decides whether to answer from the network or its offline cache.
+ *
+ * A request's own failure never flips `isOnline()` to false here: an
+ * isolated network error (a flaky connection, a mocked-but-unexpected
+ * call in a test) is not proof the whole app is offline, only that
+ * this one call failed, and the caller already gets that failure as a
+ * normal rejected promise. Going offline is read from the browser's
+ * own online/offline events; coming back online is confirmed the
+ * moment any request succeeds without the service worker's
+ * offline-cache tag (syncOnlineFromResponse).
+ *
+ * `offlineCache: true` additionally mirrors a successful GET straight
+ * into the offline cache from here (#125) — only when the page isn't
+ * yet service-worker controlled (see cacheIfUncontrolled), which is
+ * exactly the case where sw.js's own fetch interception, which would
+ * otherwise do this, never gets a chance to run at all.
+ */
+async function request(method, url, { body, headers = {}, offlineCache = false } = {}, fetchImpl = globalThis.fetch) {
+  if (method !== 'GET' && !isOnline()) throw new OfflineError();
   const init = { method, headers: { Accept: 'application/json', ...headers } };
   if (body !== undefined) init.body = body;
   const r = await fetchImpl(url, init);
+  syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
+  if (offlineCache) await cacheIfUncontrolled(url, r);
   try {
     return await r.json();
   } catch {
@@ -38,14 +65,26 @@ async function request(method, url, { body, headers = {} } = {}, fetchImpl = glo
 const JSON_TYPE = { 'Content-Type': 'application/json' };
 const MARKDOWN_TYPE = { 'Content-Type': 'text/markdown; charset=utf-8' };
 
-/** GET the folder/note tree. */
+/**
+ * GET the folder/note tree.
+ *
+ * Deliberately not `{ offlineCache: true }` (#125) unlike getNote/
+ * getSource/listTags/getFolderPrefs below: this is the single
+ * hottest, most frequently re-fetched endpoint in the app (every
+ * tree refresh), and mirroring it directly from the page on an
+ * uncontrolled first load isn't worth the risk — once the service
+ * worker does take control (almost always well before a human
+ * finishes their first click, per #118's own measurements), its own
+ * interception covers it anyway. The note itself (what #125 was
+ * actually filed about) is what matters most to get right here.
+ */
 export function getTree(slug, f) {
   return request('GET', `/n/${enc(slug)}/tree`, {}, f);
 }
 
 /** Frontmatter tags: {tags: {tag: [note paths]}}. */
 export function listTags(slug, f) {
-  return request('GET', `/n/${enc(slug)}/tags`, {}, f);
+  return request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
 }
 
 /** Create a notebook: {slug, name, profile}. Slug is lowercase alnum+dash. */
@@ -71,7 +110,7 @@ export function deleteNotebook(slug, f) {
 
 /** A note's rendered view: {path, id, title, sha, html, outgoing, backlinks, ...}. */
 export function getNote(slug, path, f) {
-  return request('GET', `/n/${enc(slug)}/note?path=${enc(path)}`, {}, f);
+  return request('GET', `/n/${enc(slug)}/note?path=${enc(path)}`, { offlineCache: true }, f);
 }
 
 /** A note's exact source text. */
@@ -86,8 +125,11 @@ export async function getRaw(slug, path, f = globalThis.fetch) {
  * `text` with this `sha`, never with one read separately.
  */
 export async function getSource(slug, path, f = globalThis.fetch) {
-  const r = await f(`/n/${enc(slug)}/raw?path=${enc(path)}`);
+  const url = `/n/${enc(slug)}/raw?path=${enc(path)}`;
+  const r = await f(url);
+  syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
+  await cacheIfUncontrolled(url, r);
   const header = (name) => r.headers?.get?.(name) || '';
   const sha = header('ETag').replace(/^W\//, '').replace(/"/g, '') || null;
   const modified = Date.parse(header('Last-Modified')) || null;
@@ -135,6 +177,24 @@ export function moveFolder(slug, from, to, f) {
 /** Trash every note in a folder and remove the folder. */
 export function deleteFolder(slug, path, f) {
   return request('DELETE', `/n/${enc(slug)}/folder?path=${enc(path)}`, { headers: JSON_TYPE }, f);
+}
+
+/**
+ * {folderPath: {emoji, color}} for every folder with a user-assigned
+ * icon/color — the notebook's own server-side state, so it follows
+ * the user to any browser or device.
+ */
+export async function getFolderPrefs(slug, f) {
+  const data = await request('GET', `/n/${enc(slug)}/folder-prefs`, { offlineCache: true }, f);
+  return data.prefs || {};
+}
+
+/** Set (or, when both parts are empty, clear) a folder's icon and color. */
+export function setFolderPref(slug, path, { emoji = '', color = '' } = {}, f) {
+  return request('PUT', `/n/${enc(slug)}/folder-prefs`, {
+    headers: JSON_TYPE,
+    body: JSON.stringify({ path, emoji, color }),
+  }, f);
 }
 
 /**
@@ -196,6 +256,21 @@ export async function exportNotebook(slug, f = globalThis.fetch) {
 }
 
 /**
+ * A sidebar multi-selection (notes and/or whole folders) as a .zip Blob.
+ * `paths` may mix note and folder paths; the server expands folders to
+ * every note beneath them. `attachments` adds every referenced resource
+ * blob, deduplicated across the selection.
+ */
+export async function exportSelection(slug, paths, { attachments = false } = {}, f = globalThis.fetch) {
+  const q = new URLSearchParams();
+  for (const p of paths) q.append('path', p);
+  if (attachments) q.set('attachments', '1');
+  const r = await f(`/n/${enc(slug)}/export/selection?${q.toString()}`);
+  if (!r.ok) throw await failure(r);
+  return r.blob();
+}
+
+/**
  * Import a .tar.gz of notes: {dryRun, entries: [{path, size, sha, status,
  * message}]} with status created | updated | skipped | error. A dry run
  * only reports what would happen.
@@ -204,6 +279,151 @@ export function importNotebook(slug, file, { dryRun = false } = {}, f) {
   const form = new FormData();
   form.append('file', file, file.name || 'import.tar.gz');
   return request('POST', `/n/${enc(slug)}/import${dryRun ? '?dry_run=true' : ''}`, { body: form }, f);
+}
+
+// --- resumable notebook import/export (large notebooks) ---
+//
+// Export builds the archive server-side and resolves once it is ready
+// to download; the download itself is left to the browser (a multi-GB
+// archive has no business living in a JS Blob), whose own download
+// manager already resumes a dropped connection over Range, which the
+// download endpoint supports. Import uploads the archive in
+// offset-fenced chunks, so a dropped connection or a page left idle
+// mid-upload costs at most the in-flight chunk, never the bytes already
+// accepted — the same shape as the server's job model in transfer.go.
+
+/** Start a server-side export build: {id, status: "building"}. */
+export function createExportJob(slug, f) {
+  return request('POST', `/n/${enc(slug)}/export/jobs`, { headers: JSON_TYPE }, f);
+}
+
+/** One export job's state: {status, size?, error?}. */
+export function exportJobStatus(slug, id, f) {
+  return request('GET', `/n/${enc(slug)}/export/jobs/${enc(id)}`, {}, f);
+}
+
+/** The browser-downloadable URL for a finished export job. */
+export function exportJobDownloadUrl(slug, id) {
+  return `/n/${enc(slug)}/export/jobs/${enc(id)}/download`;
+}
+
+/** Cancel a build in progress, or discard a finished job's archive. */
+export function cancelExportJob(slug, id, f) {
+  return request('DELETE', `/n/${enc(slug)}/export/jobs/${enc(id)}`, { headers: JSON_TYPE }, f);
+}
+
+async function pollExportJob(slug, id, f, intervalMs) {
+  for (;;) {
+    const info = await exportJobStatus(slug, id, f);
+    if (info.status === 'done') return info;
+    if (info.status === 'error') throw new Error(info.error || 'export failed');
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+/**
+ * Build a notebook export and resolve once it is ready: {id, url, size}.
+ * `url` is a direct link the caller can hand to the browser (anchor
+ * click, `window.open`, drop into a download manager) to stream the
+ * finished archive without ever holding it in page memory.
+ */
+export async function exportNotebookReady(slug, f = globalThis.fetch, { intervalMs = 300 } = {}) {
+  const created = await createExportJob(slug, f);
+  const info = await pollExportJob(slug, created.id, f, intervalMs);
+  return { id: created.id, url: exportJobDownloadUrl(slug, created.id), size: info.size };
+}
+
+/** Start a resumable import upload session: {id, offset: 0}. */
+export function createImportJob(slug, f) {
+  return request('POST', `/n/${enc(slug)}/import/jobs`, { headers: JSON_TYPE }, f);
+}
+
+/** The offset a resuming upload should continue from: {id, offset}. */
+export function importJobStatus(slug, id, f) {
+  return request('GET', `/n/${enc(slug)}/import/jobs/${enc(id)}`, {}, f);
+}
+
+/** Cancel an upload in progress and discard its staged bytes. */
+export function cancelImportJob(slug, id, f) {
+  return request('DELETE', `/n/${enc(slug)}/import/jobs/${enc(id)}`, { headers: JSON_TYPE }, f);
+}
+
+/**
+ * Upload one chunk at `offset`. A 409 (the server disagrees with the
+ * caller's offset) resolves as `{conflict: true, offset}` instead of
+ * throwing, so importNotebookResumable can resync and retry without
+ * treating a stale offset as a hard failure.
+ */
+async function appendImportChunk(slug, id, offset, chunk, f) {
+  if (!isOnline()) throw new OfflineError();
+  const r = await f(`/n/${enc(slug)}/import/jobs/${enc(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Noteroot-Offset': String(offset) },
+    body: chunk,
+  });
+  if (r.status === 409) {
+    let data = {};
+    try { data = await r.json(); } catch { /* empty or non-JSON body */ }
+    return { conflict: true, offset: Number(data.offset) || 0 };
+  }
+  if (!r.ok) throw await failure(r);
+  const data = await r.json();
+  return { conflict: false, offset: Number(data.offset) };
+}
+
+/**
+ * Upload `file` as a notebook import archive in chunks of `chunkSize`
+ * bytes, surviving transient failures by resyncing to whatever offset
+ * the server reports — via the chunk response on a 409, or a status
+ * fetch after any other failure — rather than assuming the client's own
+ * count is still correct. Up to `maxRetries` consecutive failures are
+ * tolerated per chunk before giving up. Resolves to the job id, not yet
+ * applied or even validated — call completeImportJob next.
+ */
+export async function uploadImportArchive(
+  slug, file, { chunkSize = 8 << 20, maxRetries = 5 } = {}, f = globalThis.fetch,
+) {
+  const { id } = await createImportJob(slug, f);
+  let offset = 0;
+  let retries = 0;
+  while (offset < file.size) {
+    const end = Math.min(offset + chunkSize, file.size);
+    try {
+      const result = await appendImportChunk(slug, id, offset, file.slice(offset, end), f);
+      offset = result.offset;
+      retries = 0;
+    } catch (err) {
+      retries += 1;
+      if (retries > maxRetries) throw err;
+      const status = await importJobStatus(slug, id, f);
+      offset = status.offset;
+    }
+  }
+  return id;
+}
+
+/**
+ * Validate (dry run) or apply an uploaded import job: {dryRun, entries},
+ * the same shape as importNotebook. A dry run leaves the job in place —
+ * the bytes are already on the server, so confirming afterward calls
+ * this again with dryRun: false on the same id, never re-uploading.
+ */
+export function completeImportJob(slug, id, { dryRun = false } = {}, f) {
+  const q = dryRun ? '?dry_run=true' : '';
+  return request('POST', `/n/${enc(slug)}/import/jobs/${enc(id)}/complete${q}`, { headers: JSON_TYPE }, f);
+}
+
+/**
+ * Upload `file` and apply (or dry-run) it in one call: the shape most
+ * callers want when there is no separate review step between the
+ * upload and the decision to apply it. Resolves to the same {dryRun,
+ * entries} shape as importNotebook.
+ */
+export async function importNotebookResumable(
+  slug, file, { dryRun = false, chunkSize = 8 << 20, maxRetries = 5 } = {}, f = globalThis.fetch,
+) {
+  const id = await uploadImportArchive(slug, file, { chunkSize, maxRetries }, f);
+  return completeImportJob(slug, id, { dryRun }, f);
 }
 
 /** Server-side backup (git bundle + state snapshot): the backup manifest. */
@@ -221,9 +441,36 @@ export function listResources(slug, state = 'committed', f) {
   return request('GET', `/n/${enc(slug)}/resources?state=${enc(state)}&limit=500`, {}, f);
 }
 
+/** List every Karakeep-archived URL in the notebook and the notes that mention it. */
+export function listKarakeepBookmarks(slug, f) {
+  return request('GET', `/n/${enc(slug)}/integrations/karakeep/bookmarks`, {}, f);
+}
+
 /** Delete an uploaded resource by SHA. */
 export function deleteResource(slug, sha, f) {
   return request('DELETE', `/n/${enc(slug)}/resources/${enc(sha)}`, { headers: { Accept: 'application/json' } }, f);
+}
+
+/**
+ * Re-hash a stored blob and compare it to its sha (the content key):
+ * {sha, status: "ok" | "missing" | "corrupted", size}.
+ */
+export function verifyResource(slug, sha, f) {
+  return request('GET', `/n/${enc(slug)}/resources/${enc(sha)}/verify`, {}, f);
+}
+
+/**
+ * Ask the server to fetch an external URL and store it as a resource
+ * (#107 import attachment resolution). Same response shape as a direct
+ * upload: {sha, filename, size, mime, created}.
+ */
+export function fetchResourceFromUrl(slug, url, f) {
+  return request('POST', `/n/${enc(slug)}/resources/fetch`, { body: JSON.stringify({ url }), headers: JSON_TYPE }, f);
+}
+
+/** Vault-relative paths of every note that links to a resource. */
+export function listResourceRefs(slug, sha, f) {
+  return request('GET', `/n/${enc(slug)}/resources/${enc(sha)}/refs`, {}, f);
 }
 
 /**
@@ -241,11 +488,15 @@ export function lockStatus(slug, path = '', kind = '', f) {
 }
 
 /** Set or change the password on a notebook, folder or note. */
-export function setLock(slug, path, kind, password, f) {
-  return request('PUT', `/n/${enc(slug)}/contentlock`, {
+export async function setLock(slug, path, kind, password, f) {
+  const reply = await request('PUT', `/n/${enc(slug)}/contentlock`, {
     headers: JSON_TYPE,
     body: JSON.stringify({ path, kind, password }),
   }, f);
+  // Whatever was read before the lock existed must not stay readable
+  // offline behind it.
+  await purgeOfflineNotebook(slug);
+  return reply;
 }
 
 /** Remove a lock. Requires the path to be unlocked first. */
@@ -263,11 +514,13 @@ export function unlock(slug, path, password, kind = '', f) {
 }
 
 /** Re-lock a path, dropping the session that opened it. */
-export function relock(slug, path, kind = '', f) {
-  return request('POST', `/n/${enc(slug)}/contentlock/lock`, {
+export async function relock(slug, path, kind = '', f) {
+  const reply = await request('POST', `/n/${enc(slug)}/contentlock/lock`, {
     headers: JSON_TYPE,
     body: JSON.stringify({ path, kind }),
   }, f);
+  await purgeOfflineNotebook(slug);
+  return reply;
 }
 
 /** Get note history (git log for a file). */

@@ -62,16 +62,64 @@ func (ls *lockState) close() {
 // allows reports whether the current sessions unlock target, considering
 // every lock on an ancestor path.
 func (ls *lockState) allows(r *http.Request, target string) (bool, error) {
+	_, allowed, err := ls.check(r, target)
+	return allowed, err
+}
+
+// check is allows plus whether any lock covers target at all: a read
+// that is allowed *because a lock was opened* is still lock-protected
+// content, which matters to whoever might keep a copy of the response.
+func (ls *lockState) check(r *http.Request, target string) (protected, allowed bool, err error) {
 	locks, err := ls.db.LocksFor(r.Context(), target)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	for _, c := range locks {
 		if !lock.Covers(ls.sessions, c.Path) {
-			return false, nil
+			return true, false, nil
 		}
 	}
-	return true, nil
+	return len(locks) > 0, true, nil
+}
+
+// revealsLockedTree reports whether the request holds an open session on
+// a folder or notebook lock — the case where the tree lists what that
+// lock would otherwise hide. A note lock never changes the tree.
+func (ls *lockState) revealsLockedTree(r *http.Request) bool {
+	configs, err := ls.db.LockConfigs(r.Context())
+	if err != nil {
+		return false
+	}
+	for _, c := range configs {
+		if c.Kind != state.KindNote && lock.Covers(ls.sessions, c.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// The browser's service worker keeps opened notes for offline reading
+// (web/sw.js, #118). A response carrying this header is content from
+// behind a content lock: the worker must not keep it, or the copy would
+// still be served after the lock is re-engaged.
+const (
+	offlineCacheHeader = "X-Noteroot-Offline-Cache"
+	offlineCacheDeny   = "deny"
+)
+
+// notebookLocked reports whether this request's session cannot read
+// slug's notebook root — the same check every note read already makes
+// (lockGuard/allows), reused here so the notebook list can show a 🔒
+// for an already-locked notebook without the client needing a status
+// request per notebook just to populate the dropdown.
+func (s *Server) notebookLocked(r *http.Request, slug string) bool {
+	ls, ok := s.openLockState(r, slug)
+	if !ok {
+		return false
+	}
+	defer ls.close()
+	allowed, err := ls.allows(r, "")
+	return err == nil && !allowed
 }
 
 // lockGuard is the one enforcement point for request handlers. It opens
@@ -94,7 +142,7 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 		return true
 	}
 	defer ls.close()
-	allowed, err := ls.allows(r, target)
+	protected, allowed, err := ls.check(r, target)
 	if err != nil {
 		s.log.Warn("lock check skipped: read failed", "notebook", slug, "err", err)
 		return true
@@ -102,6 +150,9 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 	if !allowed {
 		writeLocked(w, target)
 		return false
+	}
+	if protected {
+		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
 	}
 	return true
 }
@@ -145,7 +196,7 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 	}
 	rel, err := lockPath(kind, req.Path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if len(req.Password) < lock.MinPasswordLen {
@@ -215,7 +266,7 @@ func (s *Server) deleteContentLock(w http.ResponseWriter, r *http.Request) {
 	k, _ := normalizeKind(kind, rel)
 	norm, err := lockPath(k, rel)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	if !s.lockGuard(w, r, slug, norm) {
@@ -262,7 +313,7 @@ func (s *Server) unlockContentLock(w http.ResponseWriter, r *http.Request) {
 	kind, _ := normalizeKind(req.Kind, req.Path)
 	norm, err := lockPath(kind, req.Path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -337,7 +388,7 @@ func (s *Server) relockContentLock(w http.ResponseWriter, r *http.Request) {
 	kind, _ := normalizeKind(req.Kind, req.Path)
 	norm, err := lockPath(kind, req.Path)
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	ls, ok := s.openLockState(r, slug)
@@ -385,7 +436,7 @@ func (s *Server) contentLockStatus(w http.ResponseWriter, r *http.Request) {
 	kind, _ := normalizeKind(r.URL.Query().Get("kind"), r.URL.Query().Get("path"))
 	rel, err := lockPath(kind, r.URL.Query().Get("path"))
 	if err != nil {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 	ls, ok := s.openLockState(r, slug)

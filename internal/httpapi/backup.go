@@ -22,7 +22,7 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
 		nb.Layout.Backups(),
 	)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "backup failed: " + err.Error()})
+		s.serverError(w, r, http.StatusInternalServerError, "backup failed", err, "notebook", nb.Manifest.Slug)
 		return
 	}
 

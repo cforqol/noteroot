@@ -230,7 +230,7 @@ test('user-assigned folder icon and color persist and follow a rename', async ({
   await expect(row(page, 'work').locator('.count')).toHaveText('[1]');
 });
 
-test('rename a note, then delete it, then restore it from the trash panel', async ({ page }) => {
+test('rename a note, then delete it, then restore it from the sidebar Trash section', async ({ page }) => {
   await openApp(page);
   await rowMenu(page, 'work/active/roadmap.md', 'Rename…');
   await fillDialog(page, { name: 'plan' });
@@ -244,20 +244,21 @@ test('rename a note, then delete it, then restore it from the trash panel', asyn
   await expect(row(page, 'work/plan.md')).toBeVisible();
 
   await row(page, 'work/plan.md').click();
-  await expect(page.locator('#note')).toContainText('roadmap'); // content is unchanged by the rename
+  // A sidebar rename carries the title and the H1 along: the note was
+  // only its "# roadmap" heading, which now reads "plan".
+  await expect(page.locator('#note h1')).toContainText('plan');
+  await expect(page.locator('#note')).not.toContainText('roadmap');
   await rowMenu(page, 'work/plan.md', 'Delete note');
   await expect(page.locator('.dialog-message')).toContainText('work/plan.md');
   await page.locator('.dialog button[type=submit]').click();
   await expect(row(page, 'work/plan.md')).toHaveCount(0);
   await expect(page.locator('#editbtn')).toBeHidden();
 
-  await page.click('#trash-btn');
-  await expect(page.locator('#trash-list .trash-path', { hasText: 'work/plan.md' })).toBeVisible();
-  await page.locator('#trash-list li', { hasText: 'work/plan.md' })
-    .getByRole('button', { name: 'Restore' }).click();
+  await expect(page.locator('#trash-sidebar-list .trash-path', { hasText: 'work/plan.md' })).toBeVisible();
+  await page.locator('#trash-sidebar-list .trash-item', { hasText: 'work/plan.md' })
+    .getByRole('button', { name: /^Restore/ }).click();
   await expect(row(page, 'work/plan.md')).toBeVisible();
-  await page.click('#trash-close');
-  await expect(page.locator('#trash-modal')).toBeHidden();
+  await expect(page.locator('#trash-sidebar-list .trash-path', { hasText: 'work/plan.md' })).toHaveCount(0);
 });
 
 test('deleting a folder trashes its notes; they restore into a recreated folder', async ({ page }) => {
@@ -268,14 +269,11 @@ test('deleting a folder trashes its notes; they restore into a recreated folder'
   await expect(row(page, 'work')).toHaveCount(0);
   await expect(page.locator('#tree-status')).toContainText('folder');
 
-  await page.click('#trash-btn');
-  // One folder header ("work") plus the nested note row.
-  await expect(page.locator('#trash-list li')).toHaveCount(2);
-  await expect(page.locator('#trash-list li.trash-folder .trash-path')).toContainText('work/');
-  await page.locator('#trash-list li.nested', { hasText: 'work/plan.md' })
-    .getByRole('button', { name: 'Restore' }).click();
+  await expect(page.locator('#trash-sidebar-list .trash-item')).toHaveCount(1);
+  await expect(page.locator('#trash-sidebar-list .trash-path')).toContainText('work/plan.md');
+  await page.locator('#trash-sidebar-list .trash-item', { hasText: 'work/plan.md' })
+    .getByRole('button', { name: /^Restore/ }).click();
   await expect(row(page, 'work/plan.md')).toBeVisible();
-  await page.click('#trash-close');
 });
 
 test('the editor blocks moving a note that is open for editing', async ({ page }) => {
@@ -300,9 +298,37 @@ test('theme: header button cycles and persists; dark really darkens the page', a
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(await bg()).toBe('rgb(22, 24, 29)');
+  await page.click('#themebtn'); // solarized-light
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'solarized-light');
+  await page.click('#themebtn'); // solarized-dark
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'solarized-dark');
   await page.click('#themebtn'); // auto
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.+/);
   expect(await bg()).toBe('rgb(255, 255, 255)');
+});
+
+test('#81: sidebar and note panel are visually distinct from the main background, in both themes', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await openApp(page);
+  const bgOf = (sel) => page.evaluate((s) => getComputedStyle(document.querySelector(s)).backgroundColor, sel);
+
+  const bodyLight = await bgOf('body');
+  const sidebarLight = await bgOf('#sidebar');
+  const readpaneLight = await bgOf('#readpane');
+  expect(sidebarLight).not.toBe(bodyLight);
+  expect(readpaneLight).not.toBe(bodyLight);
+  // Both panels should share the same surface, not just "differ somehow".
+  expect(sidebarLight).toBe(readpaneLight);
+
+  await page.click('#themebtn'); // light
+  await page.click('#themebtn'); // dark
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const bodyDark = await bgOf('body');
+  const sidebarDark = await bgOf('#sidebar');
+  const readpaneDark = await bgOf('#readpane');
+  expect(sidebarDark).not.toBe(bodyDark);
+  expect(readpaneDark).not.toBe(bodyDark);
+  expect(sidebarDark).toBe(readpaneDark);
 });
 
 test('theme: explicit light beats a dark OS preference; settings radio works', async ({ page }) => {
@@ -420,7 +446,7 @@ test('tablet/desktop breakpoints keep the tree docked', async ({ page }) => {
 test('homepage: adopt the open note, auto-open on load and after Esc, clear restores empty state', async ({ page }) => {
   await openApp(page);
   await row(page, 'work/plan.md').click();
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Adopt the open note via Settings → Startpage.
   await page.click('#settingsbtn');
@@ -432,19 +458,19 @@ test('homepage: adopt the open note, auto-open on load and after Esc, clear rest
 
   // Esc while ON the homepage is a no-op.
   await page.keyboard.press('Escape');
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Reload: the homepage opens by itself once the notebook is selected.
   await page.reload();
   await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
   await page.selectOption('#notebooks', SLUG);
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Esc from another note falls back to the homepage.
   await row(page, 'essay.md').click();
   await expect(page.locator('#note')).toContainText('alpha beta gamma');
   await page.keyboard.press('Escape');
-  await expect(page.locator('#note')).toContainText('roadmap');
+  await expect(page.locator('#note')).toContainText('plan');
 
   // Clearing the homepage restores the plain empty state.
   await page.click('#settingsbtn');
@@ -489,6 +515,7 @@ test('an old note can be saved, left and re-edited without a false conflict', as
   await row(page, 'aged.md').click();
   await expect(page.locator('#note')).toContainText('Original text.');
   await page.click('#editbtn');
+  await expect(page.locator('#editbody')).toBeVisible(); // press() would not wait for it
   await page.locator('#editbody').press('Control+End');
   await page.keyboard.type('First edit.\n');
   await page.click('#savebtn');
@@ -584,6 +611,7 @@ async function readColumn(page, id) {
           content: cs.content,
           left,
           right: left + (parseFloat(cs.width) || 0),
+          fontSize: cs.fontSize,
         };
       }),
     };
@@ -608,6 +636,10 @@ test('read mode numbers its blocks in a gutter column, one per pane', async ({ p
   for (const n of main.nums) {
     expect(n.right).toBeLessThanOrEqual(main.textLeft + 0.5); // never in the text
     expect(n.left).toBeGreaterThanOrEqual(main.paneLeft - 0.5); // never off the pane
+    // #124: the gutter's own numbers stay large and fixed — not an em
+    // relative to the heading/block's font size, which varies wildly
+    // (h1 vs a code block), and not something later styling can shrink.
+    expect(n.fontSize).toBe('16px');
   }
 
   // A split note gets a column of its own, numbered from 1 again.
@@ -643,15 +675,159 @@ test('read mode numbers its blocks in a gutter column, one per pane', async ({ p
   });
   const shot = (clip) => page.screenshot({ clip });
   const before = await Promise.all(clips.flatMap((c) => [shot(c.column), shot(c.text)]));
-  await page.addStyleTag({
-    content: '#note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before,'
-      + '#split-note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before { content: none !important; }',
+  // Through the CSSOM: the page's CSP (style-src 'self') refuses an injected
+  // <style> tag, so page.addStyleTag cannot be used here.
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('#note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before,'
+      + '#split-note > :is(p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr)::before { content: none !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   });
   const after = await Promise.all(clips.flatMap((c) => [shot(c.column), shot(c.text)]));
   expect(Buffer.compare(before[0], after[0])).not.toBe(0); // main column inked
   expect(Buffer.compare(before[2], after[2])).not.toBe(0); // split column inked
   expect(Buffer.compare(before[1], after[1])).toBe(0);     // text untouched
   expect(Buffer.compare(before[3], after[3])).toBe(0);
+});
+
+test('folding a heading does not renumber the gutter for blocks that follow it (#98)', async ({ page }) => {
+  // A complete header, so the note is rendered once: opening a note
+  // without one fixes the header and renders it again, and a fold made on
+  // the first render does not carry over (fold state lives on the DOM).
+  await put('fold-numbers.md',
+    '---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV00\ntitle: Title\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n'
+    + '# Title\n\n## Section A\n\nFirst paragraph of A.\n\n## Section B\n\nFirst paragraph of B.\n');
+  await openApp(page);
+  await row(page, 'fold-numbers.md').click();
+  await expect(page.locator('#note')).toContainText('First paragraph of B.');
+
+  await page.locator('#note h2', { hasText: 'Section A' }).locator('.fold-caret').click();
+  const foldedP = page.locator('#note p', { hasText: 'First paragraph of A.' });
+  await expect(foldedP).toBeHidden();
+
+  // A display:none fold would drop the block from the readln counter
+  // flow, shifting every following block's gutter number down by one.
+  // Folding must instead keep it in the counted flow while collapsing
+  // it to nothing on screen.
+  const metrics = await foldedP.evaluate((el) => ({
+    display: getComputedStyle(el).display,
+    visibility: getComputedStyle(el).visibility,
+    counterIncrement: getComputedStyle(el).counterIncrement,
+    height: el.getBoundingClientRect().height,
+  }));
+  expect(metrics.display).not.toBe('none');
+  expect(metrics.visibility).toBe('hidden');
+  expect(metrics.counterIncrement).toContain('readln');
+  expect(metrics.height).toBe(0);
+
+  // Section B, which comes after the folded section, stays on screen
+  // and unaffected.
+  await expect(page.locator('#note h2', { hasText: 'Section B' })).toBeVisible();
+});
+
+test('heading arrow size is a Settings choice, applies live and persists (#97)', async ({ page }) => {
+  await put('arrow-size.md', '# Title\n\n## Section A\n\nBody.\n');
+  await openApp(page);
+  await row(page, 'arrow-size.md').click();
+  const h1Caret = page.locator('#note h1 .fold-caret').first();
+  const h2Caret = page.locator('#note h2 .fold-caret').first();
+  // Same size by default despite h1 and h2 having very different font
+  // sizes — the bug being fixed is an arrow that scaled with the heading.
+  await expect(h1Caret).toHaveCSS('font-size', '22px');
+  await expect(h2Caret).toHaveCSS('font-size', '22px');
+
+  await page.click('#settingsbtn');
+  const select = page.locator('[data-setting="headingArrowSize"]');
+  await expect(select).toHaveValue('medium');
+  await select.selectOption('large');
+  await page.keyboard.press('Escape');
+  await expect(h1Caret).toHaveCSS('font-size', '32px');
+  await expect(h2Caret).toHaveCSS('font-size', '32px');
+
+  // Persists across a reload.
+  await page.reload();
+  await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+  await row(page, 'arrow-size.md').click();
+  await expect(page.locator('#note h1 .fold-caret').first()).toHaveCSS('font-size', '32px');
+  await page.click('#settingsbtn');
+  await expect(page.locator('[data-setting="headingArrowSize"]')).toHaveValue('large');
+});
+
+test('desktop: left-click and hold on a note toggles multi-select without opening it (#84)', async ({ page }) => {
+  await put('press-hold.md', '# Press hold\n\nBody.\n');
+  await put('press-hold-2.md', '# Press hold 2\n\nOther body.\n');
+  await openApp(page);
+  const note = row(page, 'press-hold.md');
+  const box = await note.boundingBox();
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  // Activates the moment the hold elapses, button still down (#84
+  // follow-up: "should activate ... instead of on left mouse button
+  // up") — asserted before mouse.up(), not after.
+  await expect(note).toHaveClass(/multi/, { timeout: 2000 });
+  await expect(page.locator('#multi-bar')).toBeVisible();
+  await page.mouse.up();
+
+  // The note was not opened as a side effect of the click a real
+  // browser fires right after mouseup.
+  await expect(page.locator('#note')).not.toContainText('Body.');
+
+  // The multi-bar's icon buttons (#84 follow-up: words don't reliably
+  // fit the fixed-width sidebar) stay on one line, inside the sidebar.
+  const bar = page.locator('#multi-bar');
+  const barBox = await bar.boundingBox();
+  const sidebarBox = await page.locator('#sidebar').boundingBox();
+  expect(barBox.height).toBeLessThan(40); // one row, not wrapped
+  expect(barBox.x + barBox.width).toBeLessThanOrEqual(sidebarBox.x + sidebarBox.width + 0.5);
+  for (const id of ['multi-clear', 'multi-move', 'multi-download', 'multi-delete']) {
+    await expect(page.locator(`#${id}`)).toBeVisible();
+  }
+
+  // While still active, a plain click on a different note adds it to
+  // the selection instead of opening it (#84 follow-up: only "Clear"
+  // may exit multi-select — a plain click used to do it silently).
+  await row(page, 'press-hold-2.md').click();
+  await expect(page.locator('#multi-bar')).toBeVisible();
+  await expect(row(page, 'press-hold-2.md')).toHaveClass(/multi/);
+  await expect(page.locator('#note')).not.toContainText('Other body.');
+
+  // Clear exits multi-select; a plain click afterwards opens normally.
+  await page.click('#multi-clear');
+  await expect(page.locator('#multi-bar')).toBeHidden();
+  await row(page, 'press-hold.md').click();
+  await expect(page.locator('#note')).toContainText('Body.');
+});
+
+test('import file… asks for a destination folder, defaulting to the notebook root (#95)', async ({ page }) => {
+  await put('elsewhere/placeholder.md', 'placeholder\n');
+  await openApp(page);
+  // Select a folder first: the dialog must still default to root, not
+  // to this selection, unlike New note's "default folder: <selected>".
+  await row(page, 'elsewhere').click();
+
+  await page.click('#new-more');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.locator('.ctx-menu .ctx-item', { hasText: 'Import file…' }).click(),
+  ]);
+  await chooser.setFiles({ name: 'imported.md', mimeType: 'text/markdown', buffer: Buffer.from('# Imported\n\nvia file picker.\n') });
+
+  const dlg = page.locator('.dialog');
+  await expect(dlg).toBeVisible();
+  const select = dlg.locator('select[name="dest"]');
+  await expect(select).toHaveValue(''); // notebook root, not "elsewhere"
+  await expect(select.locator('option[value=""]')).toHaveText('Notebook root');
+
+  // Change the destination to confirm the dropdown actually drives
+  // where the note lands, then import.
+  await select.selectOption('elsewhere');
+  await dlg.locator('button[type=submit]').click();
+  await expect(page.locator('#toast')).toContainText('Imported 1 note');
+  await expect(row(page, 'elsewhere/imported.md')).toBeVisible();
+  await expect(row(page, 'imported.md')).toHaveCount(0); // not at root
 });
 
 test('the folder icon picker scrolls inside its dialog instead of filling the screen', async ({ page }) => {
@@ -800,12 +976,58 @@ test('task list checkboxes render in read mode', async ({ page }) => {
   await expect(boxes.nth(1)).toBeChecked();
 
   // The checkbox stands in for the bullet rather than sitting next to it.
-  const marker = await boxes.first().evaluate((el) =>
-    getComputedStyle(el.closest('li')).getPropertyValue('list-style-type'));
-  expect(marker.trim()).toBe('none');
+  // (A retrying assertion: opening the note gives it frontmatter and
+  // renders it a second time, and a one-shot read can land on the first,
+  // already detached render.)
+  await expect(page.locator('#note li', { has: page.locator('input[type="checkbox"]') }).first())
+    .toHaveCSS('list-style-type', 'none');
 
   // Raw input HTML from a note never reaches the DOM.
   await row(page, 'rawinput.md').click();
   await expect(page.locator('#note')).toContainText('still here');
   await expect(page.locator('#note input')).toHaveCount(0);
+});
+
+// #115: Daily Notes/Tags/Trash can be reordered by dragging a section's
+// title, gated behind a lock setting; Pins and the notebook tree are
+// never part of it. Resets its own localStorage afterward so it never
+// leaks the unlocked state or a reordering into another test.
+test('sidebar sections: locked by default, draggable once unlocked, order persists', async ({ page }) => {
+  await put('tagged.md', '---\ntags: [demo]\n---\n# Tagged\n');
+  await put('trashme.md', '# Trash me\n');
+  await openApp(page);
+  await (await fetch(`${BASE}/n/${SLUG}/note?path=${encodeURIComponent('trashme.md')}`, { method: 'DELETE' }));
+  await page.reload();
+  await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
+
+  await page.waitForSelector('#tags-section:not([hidden])');
+  await page.waitForSelector('#trash-section:not([hidden])');
+
+  // Locked by default: a plain click still folds the section, not a drag.
+  await expect(page.locator('#daily-notes-toggle')).not.toHaveJSProperty('draggable', true);
+  const before = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+  expect(before).toEqual(['daily-notes', 'tags', 'trash']);
+
+  try {
+    await page.click('#settingsbtn');
+    await page.click('#settings-modal .settings-nav button[data-target="set-tree"]');
+    await page.uncheck('[data-setting="sidebarSectionsLocked"]');
+    await page.click('#settings-close');
+    await expect(page.locator('#trash-toggle')).toHaveJSProperty('draggable', true);
+
+    await page.locator('#trash-toggle').dragTo(page.locator('#tags-toggle'));
+    const after = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+    expect(after).toEqual(['daily-notes', 'trash', 'tags']);
+
+    // Persists across reload.
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
+    const afterReload = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+    expect(afterReload).toEqual(after);
+  } finally {
+    await page.evaluate(() => {
+      localStorage.removeItem('nr.sidebarSectionOrder');
+      localStorage.removeItem('nr.sidebarSectionsLocked');
+    });
+  }
 });

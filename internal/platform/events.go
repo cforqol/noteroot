@@ -20,6 +20,12 @@ type Event struct {
 	Depth  int            // extension hops so far (loop guard)
 	Count  int            // coalesced occurrences; set by the bus
 	Data   map[string]any // optional structured detail
+
+	// RequestID is the X-Request-Id of the request that caused the event
+	// ("" for work no request started). Hook deliveries run later on the
+	// plugin's own goroutine; it lets their Debug traces name the request.
+	// Bursts the bus coalesces keep the first occurrence's id.
+	RequestID string
 }
 
 // Handler receives one delivered event. Handlers run async with a

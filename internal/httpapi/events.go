@@ -50,5 +50,7 @@ func (s *Server) emitAs(ctx context.Context, actor, origin string, depth int,
 		Origin: origin,
 		Depth:  depth,
 		Data:   data,
+
+		RequestID: requestIDFrom(ctx),
 	})
 }

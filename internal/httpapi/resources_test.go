@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -87,6 +89,44 @@ func TestUpload_rawBody(t *testing.T) {
 	}
 }
 
+// A raw-body upload with no Content-Type at all already fell back to
+// sniffing by extension before this fix; the gap was specifically a
+// non-empty-but-generic Content-Type, which is what app.js's
+// uploadResource() actually sends (file.type || "application/octet-stream")
+// when a browser doesn't recognize the extension itself. Without the
+// fallback here too, the file is stored as application/octet-stream
+// forever — embedMedia() then renders it as a dead download link
+// instead of an <audio>/<video> player, or the image lightbox never
+// gets a kind to match.
+func TestUpload_rawBody_genericContentTypeSniffsExtension(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	rec := postResource(t, srv, "work", "clip.mp3", "application/octet-stream", []byte("not really mp3 bytes"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var raw map[string]any
+	decodeJSON(t, rec, &raw)
+	if raw["mime"] != "audio/mpeg" {
+		t.Errorf("mime = %v, want audio/mpeg (sniffed from .mp3, not left as the generic Content-Type)", raw["mime"])
+	}
+}
+
+// A genuinely ambiguous extension still ends up as octet-stream: the
+// fallback must only kick in for the generic/empty cases, never
+// override a real Content-Type the client already sent correctly.
+func TestUpload_rawBody_realMIMEIsNeverOverridden(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	rec := postResource(t, srv, "work", "clip.mp3", "audio/x-custom-codec", []byte("x"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var raw map[string]any
+	decodeJSON(t, rec, &raw)
+	if raw["mime"] != "audio/x-custom-codec" {
+		t.Errorf("mime = %v, want the client's own audio/x-custom-codec untouched", raw["mime"])
+	}
+}
+
 func TestUpload_multipart(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
 	content := []byte("multipart blob")
@@ -111,11 +151,11 @@ func TestUpload_missingFilename(t *testing.T) {
 	}
 }
 
-func TestUpload_rejectsBadMIME(t *testing.T) {
+func TestUpload_acceptsAnyMIME(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
-	rec := postResource(t, srv, "work", "evil.exe", "application/x-msdownload", []byte("MZ"))
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Errorf("status = %d, want 415", rec.Code)
+	rec := postResource(t, srv, "work", "data.bin", "application/x-msdownload", []byte("MZ"))
+	if rec.Code != http.StatusCreated {
+		t.Errorf("status = %d, want 201", rec.Code)
 	}
 }
 
@@ -193,6 +233,104 @@ func TestUpload_unknownSize_chargedPolicyMax(t *testing.T) {
 	}
 }
 
+// --- Corruption check via client-declared checksum (#114) ---
+
+func TestUpload_checksumMatch_succeeds(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	content := []byte("checksum me")
+	sum := sha256.Sum256(content)
+	sha := hex.EncodeToString(sum[:])
+
+	target := "/n/work/resources?filename=ok.txt"
+	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(content))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Content-SHA256", sha)
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var raw map[string]any
+	decodeJSON(t, rec, &raw)
+	if raw["sha"] != sha {
+		t.Errorf("sha = %v, want %v", raw["sha"], sha)
+	}
+}
+
+// A declared checksum that doesn't match what was actually received is
+// treated as a transfer corrupted in flight: the upload is rejected and
+// the newly-written blob is removed rather than left orphaned.
+func TestUpload_checksumMismatch_rejectedAndCleanedUp(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	content := []byte("actual bytes received")
+	wrongSHA := strings.Repeat("a", 64)
+
+	target := "/n/work/resources?filename=bad.txt"
+	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(content))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Content-SHA256", wrongSHA)
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422, body = %s", rec.Code, rec.Body.String())
+	}
+
+	sum := sha256.Sum256(content)
+	actualSHA := hex.EncodeToString(sum[:])
+	stats := httptest.NewRequest(http.MethodGet, "/n/work/resources/stats", nil)
+	srec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(srec, stats)
+	var resp map[string]any
+	decodeJSON(t, srec, &resp)
+	if used, _ := resp["usedBytes"].(float64); used != 0 {
+		t.Errorf("usedBytes = %v, want 0 (rejected upload must not count against quota)", resp["usedBytes"])
+	}
+
+	// The blob itself must have been removed, not left orphaned.
+	getReq := httptest.NewRequest(http.MethodGet, "/n/work/resources/"+actualSHA, nil)
+	getRec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusNotFound {
+		t.Errorf("GET of corrupted blob status = %d, want 404 (blob should have been deleted)", getRec.Code)
+	}
+}
+
+// A checksum mismatch on a dedup hit must not delete the pre-existing
+// blob: the bytes this request actually received hashed to content that
+// was already stored by someone else, and that content is fine.
+func TestUpload_checksumMismatch_dedupHitNotDeleted(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	content := []byte("shared content")
+	sum := sha256.Sum256(content)
+	sha := hex.EncodeToString(sum[:])
+
+	// First upload establishes the blob, no checksum header involved.
+	rec1 := postResource(t, srv, "work", "first.txt", "text/plain", content)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("first upload: %d", rec1.Code)
+	}
+
+	// Second upload: same bytes (so it's a dedup hit), but declares a
+	// wrong checksum.
+	target := "/n/work/resources?filename=second.txt"
+	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(content))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Content-SHA256", strings.Repeat("b", 64))
+	rec2 := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422, body = %s", rec2.Code, rec2.Body.String())
+	}
+
+	// The blob from the first (legitimate) upload must still be there.
+	getReq := httptest.NewRequest(http.MethodGet, "/n/work/resources/"+sha, nil)
+	getRec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Errorf("GET of pre-existing blob status = %d, want 200 (must not be deleted by an unrelated mismatch)", getRec.Code)
+	}
+}
+
 func TestUpload_unknownNotebook(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
 	rec := postResource(t, srv, "nope", "a.txt", "text/plain", []byte("x"))
@@ -246,6 +384,124 @@ func TestGetResource_notFound(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/n/work/resources/"+fake, nil)
 	rec := httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestVerifyResource_ok(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	up := postResource(t, srv, "work", "v.txt", "text/plain", []byte("verify me"))
+	var raw map[string]any
+	decodeJSON(t, up, &raw)
+	sha := raw["sha"].(string)
+
+	rec := get(t, srv, "/n/work/resources/"+sha+"/verify", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	decodeJSON(t, rec, &resp)
+	if resp["status"] != "ok" {
+		t.Errorf("status = %v, want ok", resp["status"])
+	}
+	if resp["size"].(float64) != float64(len("verify me")) {
+		t.Errorf("size = %v, want %d", resp["size"], len("verify me"))
+	}
+	if resp["sha"] != sha {
+		t.Errorf("sha = %v, want %s", resp["sha"], sha)
+	}
+}
+
+func TestVerifyResource_missing(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	fake := strings.Repeat("b", 64)
+	rec := get(t, srv, "/n/work/resources/"+fake+"/verify", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var resp map[string]any
+	decodeJSON(t, rec, &resp)
+	if resp["status"] != "missing" {
+		t.Errorf("status = %v, want missing", resp["status"])
+	}
+	if resp["size"].(float64) != 0 {
+		t.Errorf("size = %v, want 0", resp["size"])
+	}
+}
+
+// A blob whose on-disk bytes no longer match its sha (bit rot, a stray
+// write) is reported as corrupted rather than silently served as-is.
+func TestVerifyResource_corrupted(t *testing.T) {
+	reg := resourceFixture(t)
+	srv := newTestServer(t, config.AuthNone, reg)
+	up := postResource(t, srv, "work", "c.txt", "text/plain", []byte("original bytes"))
+	var raw map[string]any
+	decodeJSON(t, up, &raw)
+	sha := raw["sha"].(string)
+
+	nb, ok := reg.Get("work")
+	if !ok {
+		t.Fatal("no notebook work")
+	}
+	blobPath := filepath.Join(nb.Layout.Resources(), sha[:2], sha)
+	if err := os.WriteFile(blobPath, []byte("tampered bytes!!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := get(t, srv, "/n/work/resources/"+sha+"/verify", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var resp map[string]any
+	decodeJSON(t, rec, &resp)
+	if resp["status"] != "corrupted" {
+		t.Errorf("status = %v, want corrupted", resp["status"])
+	}
+	if resp["size"].(float64) != float64(len("tampered bytes!!")) {
+		t.Errorf("size = %v, want the actual (tampered) byte count", resp["size"])
+	}
+}
+
+// A blob path that is unreadable (here: a directory sits where the
+// blob file should be) surfaces as a 500 rather than a false "ok".
+func TestVerifyResource_readError(t *testing.T) {
+	reg := resourceFixture(t)
+	srv := newTestServer(t, config.AuthNone, reg)
+	up := postResource(t, srv, "work", "r.txt", "text/plain", []byte("x"))
+	var raw map[string]any
+	decodeJSON(t, up, &raw)
+	sha := raw["sha"].(string)
+
+	nb, ok := reg.Get("work")
+	if !ok {
+		t.Fatal("no notebook work")
+	}
+	blobPath := filepath.Join(nb.Layout.Resources(), sha[:2], sha)
+	if err := os.Remove(blobPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(blobPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := get(t, srv, "/n/work/resources/"+sha+"/verify", nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestVerifyResource_invalidSHA(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	rec := get(t, srv, "/n/work/resources/not-a-sha/verify", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestVerifyResource_unknownNotebook(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	rec := get(t, srv, "/n/nope/resources/"+strings.Repeat("a", 64)+"/verify", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
@@ -595,15 +851,15 @@ func TestPresignUpload_existsWhenBlobPresent(t *testing.T) {
 	}
 }
 
-func TestPresignUpload_rejectsBadMIME(t *testing.T) {
+func TestPresignUpload_acceptsAnyMIME(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
-	body := `{"sha":"` + strings.Repeat("b", 64) + `","size":100,"filename":"evil.exe","mime":"application/x-msdownload"}`
+	body := `{"sha":"` + strings.Repeat("b", 64) + `","size":100,"filename":"data.bin","mime":"application/x-msdownload"}`
 	req := httptest.NewRequest(http.MethodPost, "/n/work/resources/presign", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Errorf("status = %d, want 415", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
 	}
 }
 

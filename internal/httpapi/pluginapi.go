@@ -78,10 +78,13 @@ func (s *Server) runPluginCommand(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, plugins.ErrUnknownCommand):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case err != nil:
-		// Plugin-side failure (Lua error, timeout, bad args): 500 with
-		// the message — visible, isolated, breaker-counted.
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		// Plugin-side failure (Lua error, timeout, bad args): 500, visible,
+		// isolated, breaker-counted. The Lua error text names the plugin's
+		// script path and is not part of the API contract, so the response
+		// is fixed (plus a public cause) and the detail is logged under
+		// the request id.
+		s.serverError(w, r, http.StatusInternalServerError, "plugin command failed", err,
+			"notebook", slug, "plugin", r.PathValue("name"), "command", r.PathValue("command"))
 	}
 	if err != nil {
 		return

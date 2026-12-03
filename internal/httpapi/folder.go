@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"noteroot/internal/folderprefs"
 	"noteroot/internal/git"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/state"
@@ -48,7 +49,7 @@ func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, vault.ErrConflict):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "path already exists"})
 		default:
-			writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+			s.vaultError(w, r, err)
 		}
 		return
 	}
@@ -103,12 +104,16 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, vault.ErrEscapes):
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path escapes vault"})
 		default:
-			writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+			s.vaultError(w, r, err)
 		}
 		return
 	}
 
 	s.renameIdentityPrefix(r, nb, req.From, req.To)
+	if err := folderprefs.RenamePrefix(nb.Layout.FolderPrefs(), req.From, req.To); err != nil {
+		s.log.Warn("folder move: folder-prefs rename failed",
+			"notebook", nb.Manifest.Slug, "from", req.From, "to", req.To, "err", err)
+	}
 	s.reindex(r.Context(), nb, v)
 	s.markGitDirty(nb, git.Op{Action: "move", Path: req.To, Actor: actorFrom(r)})
 	s.emit(r, nb, "folder.rename", req.To, map[string]any{"from": req.From})
@@ -145,7 +150,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, vault.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such folder"})
 		} else {
-			writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+			s.vaultError(w, r, err)
 		}
 		return
 	}
@@ -158,7 +163,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	tr := vault.OpenTrash(v, nb.Layout.Trash())
 	entries, err := tr.Put(rel, vault.WriteOpts{Actor: actor})
 	if err != nil && !errors.Is(err, vault.ErrNotFound) {
-		writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+		s.vaultError(w, r, err)
 		return
 	}
 
@@ -170,6 +175,9 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("folder delete: remove failed", "notebook", nb.Manifest.Slug, "path", rel, "err", err)
 	}
 
+	if err := folderprefs.DeletePrefix(nb.Layout.FolderPrefs(), rel); err != nil {
+		s.log.Warn("folder delete: folder-prefs cleanup failed", "notebook", nb.Manifest.Slug, "path", rel, "err", err)
+	}
 	s.reindex(r.Context(), nb, v)
 	s.markGitDirty(nb, git.Op{Action: "delete", Path: rel, Actor: actor})
 	names := make([]string, 0, len(entries))

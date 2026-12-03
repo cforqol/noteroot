@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"noteroot/internal/frontmatter"
 	"noteroot/internal/markdown"
@@ -82,6 +83,13 @@ type Hit struct {
 
 // Build reindexes the whole vault from scratch in one transaction.
 func (x *Index) Build(ctx context.Context, v *vault.Vault) (Stats, error) {
+	start := time.Now()
+	stats, err := x.build(ctx, v)
+	trace(ctx, "index: build", start, err, statsAttrs(v.Root(), stats)...)
+	return stats, err
+}
+
+func (x *Index) build(ctx context.Context, v *vault.Vault) (Stats, error) {
 	notes, err := listNotes(v)
 	if err != nil {
 		return Stats{}, err
@@ -142,6 +150,13 @@ func (x *Index) Build(ctx context.Context, v *vault.Vault) (Stats, error) {
 // Update reindexes changed notes and drops indexed notes that are gone,
 // using stored mtime and size as the change signal.
 func (x *Index) Update(ctx context.Context, v *vault.Vault) (Stats, error) {
+	start := time.Now()
+	stats, err := x.update(ctx, v)
+	trace(ctx, "index: update", start, err, statsAttrs(v.Root(), stats)...)
+	return stats, err
+}
+
+func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 	notes, err := listNotes(v)
 	if err != nil {
 		return Stats{}, err
@@ -345,6 +360,14 @@ const defaultLimit = 50
 // Search returns ranked hits with snippets. Malformed FTS5 queries,
 // including unbalanced quotes, are reported as errors.
 func (x *Index) Search(ctx context.Context, query string, limit int) ([]Hit, error) {
+	start := time.Now()
+	hits, err := x.search(ctx, query, limit)
+	// The length, not the text: what someone searched for stays out of the log.
+	trace(ctx, "index: search", start, err, "query_len", len(query), "hits", len(hits))
+	return hits, err
+}
+
+func (x *Index) search(ctx context.Context, query string, limit int) ([]Hit, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
