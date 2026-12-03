@@ -133,4 +133,10 @@ describe('shortcutFor', () => {
     expect(shortcutFor(e({ key: '?' }), { bindings })).toBeNull();
     expect(shortcutFor(e({ key: 'x' }), { bindings, typing: true })).toBeNull();
   });
+
+  test('help says split view is desktop-only (#147)', () => {
+    const text = HELP_SECTIONS.find((s) => s.id === 'layout').items.join(' ');
+    expect(text).toMatch(/Split view is desktop-only/);
+    expect(text).toMatch(/not available on phones/);
+  });
 });

@@ -392,6 +392,12 @@ contents.
     open split closes when the window narrows to phone width.
   - The notebook picker moves from the top bar into the top of the sidebar
     drawer (`#sidebar-notebook`), and returns to the top bar on wider windows.
+  - The drawer also has a live search box (`#sidebar-q`) right below the
+    notebook picker (#146). Results (`#sidebar-results`) update as you type
+    (debounced, same search endpoint as the dialog); choosing a hit opens the
+    note and closes the drawer. The top-bar 🔍 button and its dialog still
+    work. The box is hidden on wider windows.
+  - The in-app help states that split view is desktop-only (#147).
   - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
     dropdown (`#noteactionsbtn`). On wider windows they are separate buttons
     (Edit now carries the ✎ icon).

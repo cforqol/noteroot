@@ -203,6 +203,7 @@ header.topbar.search-compact #search-btn { display: inline-flex !important; }
 .search-popup-row { display: flex; align-items: center; gap: 8px; }
 .search-popup-results { max-height: 60vh; overflow-y: auto; }
 .search-popup-results:empty { display: none; }
+.sidebar-search { display: none; }
 .search-popup input { flex: 1; min-width: 0; background: var(--subtle); }
 .search-popup input:focus { background: var(--surface); }
 .search-popup-close { flex-shrink: 0; }
@@ -1175,6 +1176,9 @@ body.offline .online-dot { background: var(--danger); }
   #splitbtn { display: none !important; }
   .sidebar-notebook:not(:empty) { padding: 8px; border-bottom: 1px solid var(--line); }
   .sidebar-notebook #notebooks { max-width: none; width: 100%; }
+  .sidebar-search { display: block; padding: 8px; border-bottom: 1px solid var(--line); }
+  .sidebar-search input { width: 100%; box-sizing: border-box; }
+  .sidebar-search .search-popup-results { max-height: 40vh; margin-top: 6px; }
 }
 @media (max-width: 720px) {
   main, body[data-tree] main { grid-template-columns: minmax(0, 1fr); }

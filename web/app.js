@@ -2689,25 +2689,38 @@ function closeSearchPopup() {
 
 // Live results in the phone search dialog: no submit, the existing search
 // endpoint, and a late reply never overwrites a newer query (#83).
-let popupSearchSeq = 0;
-const popupSearch = debounce(async (query) => {
-  const box = $("search-popup-results");
-  const text = query.trim();
-  const seq = ++popupSearchSeq;
-  if (!slug || !text) { renderSearchResults(box, null, "", () => {}); return; }
-  try {
-    const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=20`);
-    if (seq !== popupSearchSeq) return;
-    renderSearchResults(box, r.hits, text, (path) => { closeSearchPopup(); openNote(path, null); });
-  } catch (e) {
-    if (seq !== popupSearchSeq) return;
-    console.warn("[search] popup search failed", e);
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = `Search failed: ${e.message}`;
-    box.replaceChildren(p);
-  }
-}, 150);
+// Live search into a results box: one instance per box so a late reply
+// never overwrites a newer query (#83, #146).
+function makeLiveSearch(boxId, onPick) {
+  let seq = 0;
+  return debounce(async (query) => {
+    const box = $(boxId);
+    const text = query.trim();
+    const mine = ++seq;
+    if (!slug || !text) { renderSearchResults(box, null, "", () => {}); return; }
+    try {
+      const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=20`);
+      if (mine !== seq) return;
+      renderSearchResults(box, r.hits, text, onPick);
+    } catch (e) {
+      if (mine !== seq) return;
+      console.warn("[search] live search failed", e);
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = `Search failed: ${e.message}`;
+      box.replaceChildren(p);
+    }
+  }, 150);
+}
+const popupSearch = makeLiveSearch("search-popup-results", (path) => { closeSearchPopup(); openNote(path, null); });
+const sidebarSearch = makeLiveSearch("sidebar-results", (path) => {
+  const inp = $("sidebar-q");
+  if (inp) inp.value = "";
+  $("sidebar-results")?.replaceChildren();
+  setDrawer(false);
+  openNote(path, null);
+});
+$("sidebar-q")?.addEventListener("input", (e) => sidebarSearch(e.target.value));
 $("search-popup-q")?.addEventListener("input", (e) => popupSearch(e.target.value));
 
 // Popup search input: Enter submits, Escape closes.

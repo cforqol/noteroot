@@ -124,3 +124,16 @@ test('Copy, History and Edit sit behind one dropdown', async ({ page }) => {
   await page.locator('.ctx-item', { hasText: 'Edit' }).click();
   await expect(page.locator('#editor')).toBeVisible();
 });
+
+test('the sidebar has a live search box; picking a hit opens the note and closes the drawer (#146)', async ({ page }) => {
+  await openApp(page);
+  await openDrawer(page);
+  await expect(page.locator('#sidebar-q')).toBeVisible();
+  await page.fill('#sidebar-q', 'zebrafish');
+  const hit = page.locator('#sidebar-results button.hit');
+  await expect(hit).toHaveCount(1);
+  await hit.click();
+  await expect(page.locator('#note')).toContainText('zebrafish lives here');
+  expect(await page.evaluate(() => document.body.classList.contains('tree-open'))).toBe(false);
+  await expect(page.locator('#sidebar-q')).toHaveValue('');
+});

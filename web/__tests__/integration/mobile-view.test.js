@@ -149,6 +149,42 @@ describe('phone view (#83)', () => {
     expect(document.body.dataset.phone).toBe('on');
   });
 
+  test('sidebar search box gives live results; picking opens the note and closes the drawer (#146)', async () => {
+    await bootApp();
+    const box = $('sidebar-q');
+    expect($('sidebar').contains(box)).toBe(true);
+    expect(box.compareDocumentPosition($('sidebar-notebook')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    document.body.classList.add('tree-open');
+    typeInto(box, 'bar');
+    await until(() => $('sidebar-results').querySelector('button.hit'), 'sidebar results');
+    expect(searched).toContain('bar');
+    $('sidebar-results').querySelector('button.hit').click();
+    expect(document.body.classList.contains('tree-open')).toBe(false);
+    expect(box.value).toBe('');
+    expect($('sidebar-results').children.length).toBe(0);
+    await until(() => !$('note-bar').hidden, 'note opened');
+  });
+
+  test('sidebar search: blank clears, no matches and failure show messages (#146)', async () => {
+    await bootApp();
+    typeInto($('sidebar-q'), 'none');
+    await until(() => $('sidebar-results').textContent.includes('No matches'), 'empty msg');
+    typeInto($('sidebar-q'), '');
+    await until(() => $('sidebar-results').children.length === 0, 'cleared');
+    const ok = globalThis.fetch;
+    globalThis.fetch = window.fetch = async (url, ...r) => (String(url).includes('/search')
+      ? respond(500, { error: 'boom' })
+      : ok(url, ...r));
+    typeInto($('sidebar-q'), 'foo');
+    await until(() => $('sidebar-results').textContent.includes('Search failed'), 'error msg');
+  });
+
+  test('top-bar search button still opens the dialog (#146)', async () => {
+    await bootApp();
+    $('search-btn').click();
+    expect($('search-popup').hidden).toBe(false);
+  });
+
   test('notebook picker moves into the sidebar', async () => {
     await bootApp();
     expect($('sidebar').contains($('notebooks'))).toBe(true);
@@ -178,5 +214,7 @@ describe('desktop view is unchanged (#83)', () => {
     expect($('editbtn').hidden).toBe(false);
     expect($('noteactionsbtn').hidden).toBe(true);
     expect(document.body.dataset.phone).toBeUndefined();
+    // the sidebar search box exists but is hidden by CSS on desktop (#146)
+    expect($('sidebar-q')).not.toBeNull();
   });
 });
