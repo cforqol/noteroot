@@ -99,5 +99,33 @@ consequences for design decisions elsewhere.
   adversary 3: whoever holds the device's browser profile holds what was
   read on it. Originals, exports and backups are never cached, and offline
   is read-only — nothing is written or queued locally.
+- Error bodies and log lines are treated as a disclosure channel (#132). A
+  server-side failure answers with a fixed message (`store failed`,
+  `backup failed`, …, plus `no space left on device` or `timed out` when that
+  is the cause) and the full error goes to the log, tied to the response by
+  `X-Request-Id` — an arbitrary error's text carries filesystem paths.
+  Request URLs inside errors are cut to `scheme://host` before they are
+  logged or returned, because the URL is often the credential: a presigned
+  S3 link (signature, access key id), an integration's hook URL, an import
+  attachment's fetch target. The Debug traces follow the same rule — an S3
+  trace never carries the query string, a search trace only the query's
+  length. One deliberate exception: a failed plugin command answers with the
+  plugin's own error text. See [architecture.md](architecture.md),
+  "Logging".
+- The log is also somewhere untrusted text lands, so what reaches it is
+  bounded and attributed honestly. The request log's `user` is only an
+  identity forward-auth or a bearer token established, never a raw
+  `X-Auth-User` header on a route nothing authenticates or in auth mode
+  `none`; `ip` is what `X-Forwarded-For`/`X-Real-IP` claim (there is no
+  trusted-proxy setting, so treat it as a claim) and `remote_addr` is the
+  peer that actually connected. `POST /api/v1/client-errors` writes
+  browser-supplied text into the server log and, through the recent-errors
+  ring, into the diagnostics bundle: it requires the same access as any
+  mutation (forward-auth, CSRF checks), accepts one small fixed JSON shape
+  (8 KiB body; message clipped to 2048 bytes, page to 256), is limited to 30
+  requests per minute server-wide, and its text is JSON-escaped in the log
+  and quoted in `recent-errors.log`, so a report can neither forge a log
+  line nor flood the log. A Lua plugin's `print` is bounded the same way
+  (4096 bytes per call, 50 lines per second per plugin).
 - `/healthz` stays unauthenticated, accepting that it reveals that the service
   is running.

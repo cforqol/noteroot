@@ -253,7 +253,7 @@ is held to 100 % Jest coverage:
 | `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118); the shared `request()` helper takes an opt-in `offlineCache: true` that mirrors a successful GET into the offline cache itself via `cacheIfUncontrolled` (#125 reopened) — set on `getNote`, `getSource`/`getRaw`, `listTags` and `getFolderPrefs`, deliberately not `getTree` (see the comment on it there) |
 | `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure; also (#127) `pingServer` (one `GET /healthz` liveness check, updating `isOnline()` either way and never throwing) and `startHeartbeat`/`stopHeartbeat` (a `setInterval` wrapper around it, `HEARTBEAT_INTERVAL_MS` = 30 s, idempotent — restarting replaces rather than stacks a timer; per #26 ticks are skipped while `document.hidden`, and a `visibilitychange` listener pings once when the tab becomes visible again, so a background tab makes no periodic requests yet the status is current on return — `stopHeartbeat` removes the listener); also (#125 reopened) `cacheIfUncontrolled` (writes a response straight into `noteroot-offline-v1` from the page itself, for the window before the service worker has claimed control of it — a no-op once it has, since the worker's own interception already covers it then) |
 | `lib/frame.js` | `coalesceFrame(fn[, schedule, cancel])` (#26): collapses a burst of calls (one per keystroke) into a single run per animation frame (`requestAnimationFrame`, falling back to a 16 ms timeout), run with the latest call's arguments; the returned function has `flush()` to run a pending call immediately. The plain-text editor uses it so the gutter layout and whitespace-overlay rebuild happen once per frame rather than per input event — the line count itself stays synchronous. Listed in `sw.js` `STATIC_ASSETS` |
-| `lib/error-log.js` | `installGlobalErrorLogging` (#132): logs uncaught errors and unhandled promise rejections to `console.error` tagged `[global]`, rate-limited. Listed in `sw.js` `STATIC_ASSETS` |
+| `lib/error-log.js` | `installGlobalErrorLogging` (#132): logs uncaught errors and unhandled promise rejections to `console.error` tagged `[global]`, rate-limited, and hands each one it prints to an optional `send` callback; `serverReporter` is the callback `app.js` passes — it posts the report to `POST /api/v1/client-errors` (text cut to 2000 characters, at most 20 reports per page load, delivery failures dropped silently; see "Logging", §13–15). Listed in `sw.js` `STATIC_ASSETS` |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
@@ -503,9 +503,14 @@ is a transient one-probe window entered only by an actual request, not a
 readable third state) and quota usage, plus a global quota summary line
 (§6) when enabled. Also planned: alerts, remote backup targets.
 
-**Logging** (#132) — structured JSON via `log/slog`; `NOTEROOT_LOG_LEVEL`
-(`debug`/`info`/`warn`/`error`) sets the threshold, and an invalid value logs
-a Warn and falls back to `info` rather than doing so silently.
+**Logging** (#132) — structured JSON via `log/slog`, one line per record on
+stdout; `NOTEROOT_LOG_LEVEL` (`debug`/`info`/`warn`/`error`) sets the
+threshold, and an invalid value logs a Warn and falls back to `info` rather
+than doing so silently. The error that ends the process (configuration that
+won't load, a listener that won't start, a failed shutdown) is written the
+same way — one JSON line on stdout, level `ERROR`, msg `fatal`, attr `err`
+(`fatal`, `cmd/noteroot/main.go`) — rather than as plain text on stderr; the
+exit status is still 1.
 
 *Request log* (`internal/httpapi/middleware.go`) — every `req` line carries
 `request_id` and `bytes`. The level follows the status: 5xx Error, 4xx Warn,
@@ -514,8 +519,55 @@ probes and asset loads don't drown the log. A 5xx line also carries a
 `response` field with the first 256 bytes of the client-facing error body.
 The line is emitted from a `defer`, so a handler panic still produces a 500
 `req` line; the separate `panic` line carries `method`, `request_id` and the
-stack. `X-Auth-User` and the client IP are clipped to 128 characters before
-they are logged.
+stack. `request_id` is also sent back as the `X-Request-Id` response header.
+
+Who and where: `user` is present only when an authenticating middleware
+accepted an identity — the forward-auth `X-Auth-User` once `Auth` has let the
+request through (auth mode `forward`), or `token:<name>` once the bearer
+middleware on `/api/v1/n/{slug}/...` has accepted the token and its scope.
+The raw `X-Auth-User` header is never logged on its own: not on routes
+nothing authenticates (`/healthz`, `/readyz`, the static shell,
+`GET /api/v1/notebooks`, `/hooks/...`) and not in auth mode `none`, where any
+client can set it. `ip` is the client the forwarding headers claim (first
+`X-Forwarded-For` entry, else `X-Real-IP`, else the peer) and is unverified —
+there is no trusted-proxy setting; `remote_addr` is the peer that actually
+connected, which behind a reverse proxy is the proxy. All three are clipped
+to 128 characters before they are logged.
+
+*Error responses* (`internal/httpapi/errors.go`) — a server-side failure
+answers with a fixed message and keeps the detail in the log, because an
+arbitrary Go error's text carries filesystem paths and upstream URLs.
+`serverError` writes `{"error": "<msg>"}` and logs the full error at Error
+under the same msg with `err`, `method`, `path` and `request_id` (plus
+`notebook` and, where it applies, `upload`, `job` or `sha`), so the
+`X-Request-Id` header of a failed response leads to its line. It covers
+`backup failed`, `store failed` (direct upload, resumable-upload complete,
+URL fetch), `write failed` (a resumable-upload or import-job chunk),
+`presign failed` and `transform failed` (thumb/poster). `publicCause` appends
+the only two causes a client can act on: `: no space left on device`
+(`ENOSPC`) and `: timed out` (deadline exceeded). The same rule holds where
+the failure is not the HTTP status: a notebook or note import reports a
+per-entry `write failed` / `read failed` / `store failed` (plus public cause)
+and logs the detail at Error as `import: note failed` / `import: store
+failed`; and the export-job error marker — the text
+`GET /n/{slug}/export/jobs/{id}` answers with — is `export failed` (plus
+public cause), the detail being in the `export job failed` line. Unchanged on
+purpose: 4xx validation messages, the vault sentinels behind `publicError`,
+and a failed plugin command, which still answers 500 with the plugin's own
+error text (`internal/httpapi/pluginapi.go`).
+
+*URL redaction* (`internal/log/redact.go`) — `net/http` wraps every client
+failure in a `*url.Error` whose text is the whole request URL. `RedactURLs`
+cuts that URL to `scheme://host` (`[redacted url]` if it has no host) while
+still unwrapping to the original error. It is applied to every S3 request
+(`S3Store.do` — a presigned URL's query holds `X-Amz-Signature` and
+`X-Amz-Credential` with the access key id, which used to reach the log and
+`store failed: …` responses); to the import attachment fetch (§6: logged at
+Warn as `fetch resource: upstream error`, and the 502 `fetch failed: …` body
+names only the origin); to the Karakeep and Slink proxies (`… proxy: upstream
+error`, with `request_id`) and the S3/Slink/Karakeep `test` endpoints; and to
+outbound integration deliveries (`integration delivery failed`,
+`integration request build failed`), whose hook URL is itself a credential.
 
 *Recent errors* — the ring behind `recent-errors.log` in the diagnostics
 bundle, and `log.Entry`, keep each record's attrs (typically `err`,
@@ -529,17 +581,85 @@ bundle, and `log.Entry`, keep each record's attrs (typically `err`,
 - `state.SetLogger`: a corrupt `state.db`/`index.db` that is quarantined and
   rebuilt (ADR 0002) logs at Error with `db` and `quarantined_to`.
 - `openResources` failures log at Error with `notebook`. A failed streamed
-  export, a failed write of the export-job error marker, and a failed GC
+  export, a failed write of the export-job error marker (whose own text is
+  the generic `export failed`, see "Error responses" above), and a failed GC
   journal sweep are logged rather than dropped.
 - Error level is used for failures that lose or risk data: git autocommit
   failed, backup sweep partial error, index update failed, journal commit
   failed (3 sites), export job failed, export blob unreadable/copy failed
   (4 sites), import journal commit failed, trash retention save/empty failed,
   GC store failed. A successful `git autocommit` is Debug.
+- `undo` (`internal/httpapi/errors.go`): a best-effort follow-up step whose
+  own failure used to vanish — aborting a journal entry or deleting a
+  just-written blob after a failed or cancelled upload, import or URL fetch,
+  aborting the entry of a swept idle upload, soft-marking the journal after
+  a resource delete — is logged at Warn as `resource cleanup failed` with
+  `step` (`journal abort`, `blob delete`, `journal mark deleted`),
+  `notebook`, `entry` or `sha`, `err` and, inside a request, `request_id`.
+  An entry left pending holds quota and a blob left behind is an orphan,
+  both until GC. An abort that finds the entry already settled or gone
+  (`ErrBadState`, `ErrEntryNotFound`) is expected and not logged.
+- `vault.SetLogger` / `notebooks.SetLogger` (installed by `httpapi.New`,
+  like `state.SetLogger`) report best-effort steps that have no error to
+  return. Warn `vault: directory sync failed` (`dir`): the parent-directory
+  fsync after a write, rename, mkdir or folder removal. Error `vault:
+  rollback failed` (`after`, `stranded_at`, `belongs_at`): a note moved into
+  the trash could not be moved back after its sidecar write failed. Warn
+  `trash: sidecar not removed` (`sidecar`) and `trash: unreadable sidecar`
+  (`name`). Error `notebook rename rollback failed; directory and manifest
+  disagree` (`notebook`, `renamed_to`, `stranded_at`, `belongs_at`): the
+  notebook directory could not be renamed back after its manifest rewrite
+  failed.
+- Plugin `print` (`internal/plugins/capabilities.go`) logs at Info, msg
+  `print`, with the output in attr `text` (not `msg`, which is slog's own
+  message key) beside the plugin logger's `plugin` and `notebook`. It is
+  bounded both ways: one call is cut at 4096 bytes (`truncated_bytes` says
+  by how much), and a plugin gets at most 50 prints per second — the rest
+  are dropped, with one Warn `print output dropped: rate limit reached` per
+  window.
+
+*Debug tracing* — at `NOTEROOT_LOG_LEVEL=debug`, the package loggers
+`httpapi.New` installs (`index.SetLogger`, `git.SetLogger`,
+`resources.SetLogger`) and the plugin runtime add one line per operation,
+each with `dur_ms` and, on failure, `err`:
+- `index: build` / `index: update` — `vault` (its root path), `files`,
+  `updated`, `deleted`, `skipped`.
+- `index: search` — `query_len` and `hits`; never the query text.
+- `git` — one line per git command: `dir`, `args` (without `-C` and the
+  identity flags; clipped at 512 bytes, since a commit message is an
+  argument) and `exit` (-1 when git never ran).
+- `s3 request` — `method`, `host`, `key` (the URL path) and `status` or
+  `err`; never the query string, which on a presigned request is the
+  signature and the access key id.
+- `plugin invocation` — `what` (`command <name>` or `hook <event>`), beside
+  the plugin logger's `plugin` and `notebook`.
+
+*Client error reports* (`internal/httpapi/client_errors.go`) —
+`POST /api/v1/client-errors` lets the browser leave a trace of an uncaught
+error on the server, so a page that "just stopped working" can be diagnosed
+from the server side. Access is that of any mutation (`Auth` + `CSRF`: the
+forward-auth user in auth mode `forward`, a non-form content type and a
+matching `Origin`/`Referer`); it is not on the bearer-token surface. The body
+is `{"kind": "error" | "unhandledrejection", "message": "…", "page": "…"}`:
+unknown fields, trailing data, any other `kind` or an empty `message` are
+400, a body over 8 KiB is 413. An accepted report is answered 204 and logged
+at Warn as `client error` with `kind`, `message` (clipped to 2048 bytes),
+`page` (256), `user_agent` (128), `request_id` and, when authenticated,
+`user` — and, being Warn, it also lands in the recent-errors ring and so in
+the diagnostics bundle. Everything in a report is the browser's word, so the
+volume is bounded as well: 30 requests per minute for the whole server, the
+rest answered 429 without their text being logged, with one Warn `client
+error reports dropped: rate limit reached` per window.
 
 *Frontend* — `web/lib/error-log.js` `installGlobalErrorLogging` writes
 uncaught errors and unhandled promise rejections to `console.error`, tagged
-`[global]`, with rate limiting so a render loop can't flood the console.
+`[global]`, with rate limiting (an identical report is printed five times,
+then suppressed) so a render loop can't flood the console. `app.js` installs
+it with `serverReporter()` as its `send` callback, so every report that is
+printed is also posted to `POST /api/v1/client-errors` (above) with `page`
+set to `location.pathname`: the text is cut to 2000 characters, one page
+load sends at most 20 reports, and a report that cannot be delivered is
+dropped silently — reporting that failure would loop.
 Failures that were previously swallowed (mermaid load, split-pane refresh,
 integration status, service-worker registration) now emit `console.warn`.
 The module is listed in `sw.js` `STATIC_ASSETS`.
