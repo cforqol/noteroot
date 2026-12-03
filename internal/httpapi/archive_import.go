@@ -45,7 +45,7 @@ type archiveImportSummary struct {
 }
 
 // importForeignArchive handles POST /n/{slug}/import/archive: it accepts a
-// zip, rar, 7z, tar or tar.gz of notes written by some other application
+// zip, tar or tar.gz of notes written by some other application
 // (multipart "file" or raw body; optional ?dest=<folder>, ?dry_run=true).
 // Every note becomes a note under dest, attachments found in the archive
 // (in a resource folder of any name) are uploaded through the resource

@@ -70,7 +70,7 @@ token management, plugins and integrations. Those need a signed-in person.
 ## Archive import (browser API)
 
 `POST /n/{slug}/import/archive` (#140) imports notes and their attachments
-from a foreign archive (`.zip`, `.rar`, `.7z`, `.tar`, `.tar.gz`/`.tgz`).
+from a foreign archive (`.zip`, `.tar`, `.tar.gz`/`.tgz`; RAR and 7z are disabled for now).
 It is a forward-auth route used by the UI (CSRF-protected, not on the bearer
 token surface above); a noteroot export goes through `POST /n/{slug}/import`
 instead.

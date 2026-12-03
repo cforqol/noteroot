@@ -9,9 +9,9 @@ export function isArchive(name) {
   return /\.(tar\.gz|tgz)$/i.test(String(name ?? ''));
 }
 
-/** Archives from other apps (#140): zip, rar, 7z, tar. (.tar.gz is also tried; see isArchive.) */
+/** Archives from other apps (#140): zip, tar. (.tar.gz is also tried; see isArchive.) */
 export function isForeignArchive(name) {
-  return /\.(zip|rar|7z|tar)$/i.test(String(name ?? ''));
+  return /\.(zip|tar)$/i.test(String(name ?? ''));
 }
 
 /**

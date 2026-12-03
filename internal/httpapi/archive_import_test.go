@@ -154,10 +154,6 @@ func TestImportArchive_zipNotesAttachmentsAndBrokenLinks(t *testing.T) {
 }
 
 func TestImportArchive_allFormats(t *testing.T) {
-	sevenZ, err := os.ReadFile("../archiveimport/testdata/sample.7z")
-	if err != nil {
-		t.Fatal(err)
-	}
 	ms := []amember{
 		{"Notes/hello.md", "# Hello\n\n![pic](res/pic.png)\n"},
 		{"Notes/res/pic.png", "PNGDATA"},
@@ -166,7 +162,6 @@ func TestImportArchive_allFormats(t *testing.T) {
 		"zip":    zipOf(t, ms),
 		"tar":    tarOf(t, ms, false),
 		"tar.gz": tarOf(t, ms, true),
-		"7z":     sevenZ,
 	}
 	for format, data := range cases {
 		t.Run(format, func(t *testing.T) {
@@ -336,5 +331,22 @@ func TestImportArchive_logsEventsWithoutContent(t *testing.T) {
 	postArchive(t, srv, "", zipOf(t, []amember{{"../x.md", "x"}}))
 	if o := buf.String(); !strings.Contains(o, "import archive: rejected") || !strings.Contains(o, `"level":"WARN"`) {
 		t.Fatalf("rejection not logged at WARN:\n%s", o)
+	}
+}
+
+// RAR and 7z are disabled for now: they are refused like any unknown type.
+func TestImportArchive_rarAnd7zDisabled(t *testing.T) {
+	sevenZ, err := os.ReadFile("../archiveimport/testdata/sample.7z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"7z": sevenZ, "rar": []byte("Rar!\x1a\x07\x01\x00rest")} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := archiveServer(t, 0)
+			rec := postArchive(t, srv, "", data)
+			if rec.Code != http.StatusUnsupportedMediaType {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+			}
+		})
 	}
 }

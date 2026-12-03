@@ -470,7 +470,7 @@ export function fetchResourceFromUrl(slug, url, f) {
 }
 
 /**
- * Import a zip, rar, 7z, tar or tar.gz of notes from another app (#140).
+ * Import a zip, tar or tar.gz of notes from another app (#140).
  * Every note lands under `dest` (a folder, "" for the root); attachments
  * are uploaded and their links rewritten. `dryRun` previews without
  * writing. Resolves to {dryRun, format, notes[], summary}.

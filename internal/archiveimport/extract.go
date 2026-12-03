@@ -1,4 +1,4 @@
-// Package archiveimport unpacks foreign note archives (zip, rar, 7z, tar,
+// Package archiveimport unpacks foreign note archives (zip, tar,
 // tar.gz) into a scratch directory and plans how their notes and
 // attachments map into a notebook (#140).
 //
@@ -39,9 +39,14 @@ const (
 	FormatTarGz Format = "tar.gz"
 )
 
+// DisabledFormats lists containers whose support is switched off: Detect
+// reports them as ErrUnsupported. RAR and 7z are disabled for now; delete
+// the entries to re-enable them (the readers below are kept and tested).
+var DisabledFormats = map[Format]bool{FormatRar: true, Format7z: true}
+
 var (
 	// ErrUnsupported means the file is not one of the supported formats.
-	ErrUnsupported = errors.New("unsupported archive type (supported: zip, rar, 7z, tar, tar.gz)")
+	ErrUnsupported = errors.New("unsupported archive type (supported: zip, tar, tar.gz)")
 	// ErrEmpty means the archive held no regular files.
 	ErrEmpty = errors.New("archive contains no files")
 	// ErrUnsafe means an entry tried to escape the destination.
@@ -91,22 +96,30 @@ func Detect(srcPath, name string) (Format, error) {
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(f, head)
 	head = head[:n]
+	format := sniff(head, name)
+	if format == "" || DisabledFormats[format] {
+		return "", ErrUnsupported
+	}
+	return format, nil
+}
+
+func sniff(head []byte, name string) Format {
 	switch {
 	case bytes.HasPrefix(head, []byte("PK\x03\x04")), bytes.HasPrefix(head, []byte("PK\x05\x06")):
-		return FormatZip, nil
+		return FormatZip
 	case bytes.HasPrefix(head, []byte("Rar!\x1a\x07")):
-		return FormatRar, nil
+		return FormatRar
 	case bytes.HasPrefix(head, []byte{'7', 'z', 0xBC, 0xAF, 0x27, 0x1C}):
-		return Format7z, nil
+		return Format7z
 	case bytes.HasPrefix(head, []byte{0x1f, 0x8b}):
-		return FormatTarGz, nil
+		return FormatTarGz
 	case len(head) >= 262 && bytes.Equal(head[257:262], []byte("ustar")):
-		return FormatTar, nil
+		return FormatTar
 	}
-	if strings.HasSuffix(strings.ToLower(name), ".tar") && n > 0 {
-		return FormatTar, nil
+	if strings.HasSuffix(strings.ToLower(name), ".tar") && len(head) > 0 {
+		return FormatTar
 	}
-	return "", ErrUnsupported
+	return ""
 }
 
 // Result describes an extraction.

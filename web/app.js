@@ -6050,7 +6050,7 @@ async function importArchive(file) {
   });
 }
 
-// Notes exported by another app as a zip, rar, 7z, tar or tar.gz (#140).
+// Notes exported by another app as a zip, tar or tar.gz (#140).
 // The server unpacks and previews first (dry run), so nothing changes
 // until the user confirms; attachments are uploaded and links rewritten
 // there, and a link whose file is missing is left as written.
@@ -6250,7 +6250,7 @@ function importFiles(files) {
     // note(s)' own attachment references by filename.
     importMarkdown(list);
   } else {
-    toast("Import accepts .zip, .rar, .7z, .tar or .tar.gz archives, and .md or .txt files.", true);
+    toast("Import accepts .zip, .tar or .tar.gz archives, and .md or .txt files.", true);
   }
 }
 

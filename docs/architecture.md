@@ -473,7 +473,7 @@ unlocked encrypted notebook (§12a) yields plaintext; a locked one aborts.
 Importing an archive's git bundle into an encrypted notebook skips the history.
 
 **Foreign archive import** (#140) — `POST /n/{slug}/import/archive` imports
-notes and attachments from `.zip`/`.rar`/`.7z`/`.tar`/`.tar.gz` files that are
+notes and attachments from `.zip`/`.tar`/`.tar.gz` (RAR and 7z readers exist but are switched off via `DisabledFormats`) files that are
 not noteroot exports. `internal/archiveimport/extract.go` extracts safely into
 a scratch dir (limits 10000 entries / 50 MiB per entry / 2 GiB total; rejects
 path traversal, absolute paths, duplicates and password-protected archives;

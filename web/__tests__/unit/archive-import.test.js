@@ -5,11 +5,11 @@ import {
 import { importForeignArchive } from '../../lib/notes-api.js';
 
 describe('isForeignArchive (#140)', () => {
-  test('accepts zip, rar, 7z and tar case-insensitively', () => {
-    for (const n of ['a.zip', 'A.RAR', 'x.7z', 'b.tar']) expect(isForeignArchive(n)).toBe(true);
+  test('accepts zip and tar case-insensitively', () => {
+    for (const n of ['a.zip', 'A.ZIP', 'b.tar']) expect(isForeignArchive(n)).toBe(true);
   });
-  test('rejects tar.gz (the noteroot export path), notes and nullish', () => {
-    for (const n of ['a.tar.gz', 'a.tgz', 'a.md', 'a.zip.txt', null, undefined]) expect(isForeignArchive(n)).toBe(false);
+  test('rejects tar.gz (the noteroot export path), rar and 7z (disabled), notes and nullish', () => {
+    for (const n of ['a.tar.gz', 'a.tgz', 'a.rar', 'a.7z', 'a.md', 'a.zip.txt', null, undefined]) expect(isForeignArchive(n)).toBe(false);
   });
 });
 
@@ -80,8 +80,8 @@ describe('importForeignArchive', () => {
 
   test('omits dest and dry_run by default', async () => {
     const f = ok({});
-    await importForeignArchive('nb', { name: 'a.7z' }, undefined, f);
-    expect(f.mock.calls[0][0]).toBe('/n/nb/import/archive?name=a.7z');
+    await importForeignArchive('nb', { name: 'a.tar' }, undefined, f);
+    expect(f.mock.calls[0][0]).toBe('/n/nb/import/archive?name=a.tar');
   });
 
   test('surfaces the server error', async () => {
