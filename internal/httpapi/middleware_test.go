@@ -44,7 +44,7 @@ func TestRequestID_unique(t *testing.T) {
 func TestRequestID_storesInContext(t *testing.T) {
 	var ctxID string
 	h := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if v, ok := r.Context().Value(keyRequestID).(string); ok {
+		if v, ok := requestIDFrom(r.Context()), requestIDFrom(r.Context()) != ""; ok {
 			ctxID = v
 		}
 	}))

@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -37,7 +38,7 @@ func TestTrace_commandsAreLoggedAtDebug(t *testing.T) {
 	dir := initRepo(t)
 	buf := traceLog(t, slog.LevelDebug)
 
-	if err := Init(dir); err != nil {
+	if err := Init(context.Background(), dir); err != nil {
 		t.Fatal(err)
 	}
 	lines := traceLines(t, buf)
@@ -60,7 +61,7 @@ func TestTrace_failedCommandCarriesItsError(t *testing.T) {
 	dir := initRepo(t)
 	buf := traceLog(t, slog.LevelDebug)
 
-	if _, err := DiffFile(dir, "a.md", "nope1", "nope2"); err == nil {
+	if _, err := DiffFile(context.Background(), dir, "a.md", "nope1", "nope2"); err == nil {
 		t.Fatal("diff of unknown revisions should fail")
 	}
 	lines := traceLines(t, buf)
@@ -85,15 +86,15 @@ func TestTrace_coversEveryEntryPoint(t *testing.T) {
 	if err := f.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := LogFile(dir, "a.md", 10, ""); err != nil {
+	if _, _, err := LogFile(context.Background(), dir, "a.md", 10, ""); err != nil {
 		t.Fatal(err)
 	}
 	head := gitOut(t, dir, "rev-parse", "HEAD")
-	if _, err := GetCommit(dir, head); err != nil {
+	if _, err := GetCommit(context.Background(), dir, head); err != nil {
 		t.Fatal(err)
 	}
 	var bundle bytes.Buffer
-	if err := Bundle(dir, &bundle); err != nil {
+	if err := Bundle(context.Background(), dir, &bundle); err != nil {
 		t.Fatal(err)
 	}
 
@@ -117,14 +118,14 @@ func TestTrace_coversEveryEntryPoint(t *testing.T) {
 func TestTrace_isDebugOnly(t *testing.T) {
 	dir := initRepo(t)
 	buf := traceLog(t, slog.LevelInfo)
-	if err := Init(dir); err != nil {
+	if err := Init(context.Background(), dir); err != nil {
 		t.Fatal(err)
 	}
 	if buf.Len() != 0 {
 		t.Errorf("logged above debug: %s", buf)
 	}
 	SetLogger(nil)
-	if err := Init(dir); err != nil {
+	if err := Init(context.Background(), dir); err != nil {
 		t.Fatal(err)
 	}
 }

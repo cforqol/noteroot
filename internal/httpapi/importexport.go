@@ -405,7 +405,7 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 
 	gz, err := gzip.NewReader(archiveReader)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a gzip archive: " + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "not a gzip archive", err)})
 		return
 	}
 	defer func() { _ = gz.Close() }()
@@ -454,7 +454,7 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if nextErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "corrupt archive: " + nextErr.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "corrupt archive", nextErr)})
 			return
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != 0 {
@@ -499,7 +499,7 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 		content, readErr := io.ReadAll(io.LimitReader(tr, maxEntrySize+1))
 		if readErr != nil {
 			entry.Status = "error"
-			entry.Message = "read error: " + readErr.Error()
+			entry.Message = s.archiveFault(r, "read failed", readErr)
 			results = append(results, entry)
 			continue
 		}
@@ -603,7 +603,7 @@ func (s *Server) exportNotebook(w http.ResponseWriter, r *http.Request) {
 	includeHistory := r.URL.Query().Get("include_history") != "false"
 	// Headers are already sent, so the client just sees a truncated
 	// archive; the log is the only place the failure surfaces.
-	s.logExportResult(nb.Manifest.Slug, s.buildExportArchive(nb, w, includeHistory))
+	s.logExportResult(nb.Manifest.Slug, s.buildExportArchive(r.Context(), nb, w, includeHistory))
 }
 
 func (s *Server) logExportResult(slug string, err error) {
@@ -620,7 +620,7 @@ func (s *Server) logExportResult(slug string, err error) {
 // (transfer.go), which streams to a file on disk and reports a write
 // failure — e.g. disk full — as the job's error state instead of
 // silently producing a truncated archive.
-func (s *Server) buildExportArchive(nb *notebooks.Notebook, out io.Writer, includeHistory bool) error {
+func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook, out io.Writer, includeHistory bool) error {
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 
@@ -663,7 +663,7 @@ func (s *Server) buildExportArchive(nb *notebooks.Notebook, out io.Writer, inclu
 	}
 
 	if includeHistory {
-		s.exportHistoryBundle(nb.Layout.Vault(), tw)
+		s.exportHistoryBundle(ctx, nb.Layout.Vault(), tw)
 	}
 
 	if err := tw.Close(); err != nil {
@@ -674,9 +674,9 @@ func (s *Server) buildExportArchive(nb *notebooks.Notebook, out io.Writer, inclu
 
 // exportHistoryBundle writes the git history as a bundle entry into tw.
 // Errors are logged and skipped so a missing/empty history never aborts export.
-func (s *Server) exportHistoryBundle(vaultDir string, tw *tar.Writer) {
+func (s *Server) exportHistoryBundle(ctx context.Context, vaultDir string, tw *tar.Writer) {
 	var buf bytes.Buffer
-	if err := git.Bundle(vaultDir, &buf); err != nil {
+	if err := git.Bundle(ctx, vaultDir, &buf); err != nil {
 		if err != git.ErrNoHistory {
 			s.log.Warn("export: git bundle failed", "err", err)
 		}
@@ -742,7 +742,7 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb *notebooks.Notebook, archiveReader io.Reader, dryRun bool) (ok bool) {
 	gz, err := gzip.NewReader(archiveReader)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a gzip archive: " + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "not a gzip archive", err)})
 		return false
 	}
 	defer func() { _ = gz.Close() }()
@@ -800,7 +800,7 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 			break
 		}
 		if nextErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "corrupt archive: " + nextErr.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": s.archiveFault(r, "corrupt archive", nextErr)})
 			return false
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != 0 {
@@ -869,7 +869,7 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 		content, readErr := io.ReadAll(io.LimitReader(tr, maxEntrySize+1))
 		if readErr != nil {
 			entry.Status = "error"
-			entry.Message = "read error: " + readErr.Error()
+			entry.Message = s.archiveFault(r, "read failed", readErr)
 			results = append(results, entry)
 			continue
 		}
@@ -943,7 +943,7 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 	// working tree matches what the bundle's commits expect. A failure here
 	// is non-fatal: the note writes are truth, history is recovery.
 	if len(historyBundle) > 0 {
-		if err := s.applyHistoryBundle(nb, historyBundle); err != nil {
+		if err := s.applyHistoryBundle(r.Context(), nb, historyBundle); err != nil {
 			s.log.Warn("import: history bundle apply failed", "notebook", nb.Manifest.Slug, "err", err)
 		}
 	}
@@ -960,9 +960,9 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 // into the notebook's vault git repo, grafting the imported history onto it.
 // The repo is (re)initialised first so unbundle works on a notebook whose
 // git repo was never created.
-func (s *Server) applyHistoryBundle(nb *notebooks.Notebook, bundle []byte) error {
+func (s *Server) applyHistoryBundle(ctx context.Context, nb *notebooks.Notebook, bundle []byte) error {
 	vaultDir := nb.Layout.Vault()
-	if err := git.Init(vaultDir); err != nil {
+	if err := git.Init(ctx, vaultDir); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp("", "noteroot-history-*.bundle")
@@ -978,7 +978,7 @@ func (s *Server) applyHistoryBundle(nb *notebooks.Notebook, bundle []byte) error
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return git.Unbundle(vaultDir, tmpPath)
+	return git.Unbundle(ctx, vaultDir, tmpPath)
 }
 
 func sha256Hex(b []byte) string {
@@ -1044,7 +1044,7 @@ func (s *Server) importResource(
 		// been read yet. A dry run must not write to the store.
 		h := sha256.New()
 		if _, err := io.Copy(h, io.LimitReader(tr, maxSize+1)); err != nil {
-			return fail("read failed: " + err.Error())
+			return fail(s.archiveFault(r, "read failed", err))
 		}
 		if hex.EncodeToString(h.Sum(nil)) != sha {
 			return fail("content does not match its name")

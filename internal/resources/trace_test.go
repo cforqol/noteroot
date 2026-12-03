@@ -3,6 +3,7 @@ package resources
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	rlog "noteroot/internal/log"
 )
 
 func traceLog(t *testing.T, level slog.Level) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
-	SetLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level})))
+	SetLogger(slog.New(rlog.WithRequestIDs(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}))))
 	t.Cleanup(func() { SetLogger(nil) })
 	return &buf
 }
@@ -114,5 +117,50 @@ func TestS3_traceIsDebugOnly(t *testing.T) {
 	SetLogger(nil)
 	if _, _, _, err := s.Put(strings.NewReader("silent")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// #135: a store bound to a request's context puts that request's id on
+// every trace line, whether the call takes a context itself (Ping) or not.
+func TestS3_boundStoreTracesCarryTheRequestID(t *testing.T) {
+	f := newFakeS3(t)
+	base := newS3StoreFor(t, f)
+	buf := traceLog(t, slog.LevelDebug)
+	ctx := rlog.WithRequestID(context.Background(), "req-1")
+	bound := BindRequest(base, ctx)
+
+	sha, _, _, err := bound.Put(strings.NewReader("with id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bound.Has(sha) {
+		t.Fatal("object should exist")
+	}
+	if err := bound.(*S3Store).Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lines := traceLines(t, buf, "s3 request")
+	if len(lines) < 3 {
+		t.Fatalf("lines = %s", buf)
+	}
+	for _, l := range lines {
+		if l["request_id"] != "req-1" {
+			t.Errorf("line lacks the request id: %v", l)
+		}
+	}
+
+	// The unbound store, and a local store, are unaffected.
+	buf.Reset()
+	if !base.Has(sha) {
+		t.Fatal("object should exist")
+	}
+	for _, l := range traceLines(t, buf, "s3 request") {
+		if _, has := l["request_id"]; has {
+			t.Errorf("unbound store invented a request id: %v", l)
+		}
+	}
+	local, _ := NewLocalStore(t.TempDir())
+	if BindRequest(local, ctx) != Store(local) {
+		t.Error("a local store must come back as is")
 	}
 }

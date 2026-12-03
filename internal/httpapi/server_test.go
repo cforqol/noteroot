@@ -198,15 +198,18 @@ func TestListNotebooks_withNotebook(t *testing.T) {
 	}
 }
 
-func TestListNotebooks_unauthenticated_in_forward_mode(t *testing.T) {
-	// GET /api/v1/notebooks is intentionally unauthenticated so the first-run
-	// wizard can detect an empty install without a proxy in place.
-	srv := newTestServer(t, config.AuthForward, nil)
+// Notebook slugs, names and lock state are metadata about the user's
+// notes, so the listing needs the same access as everything else (#134).
+func TestListNotebooks_requiresAuth_in_forward_mode(t *testing.T) {
+	srv := newTestServer(t, config.AuthForward, openTestRegistry(t, "work"))
 	rec := httptest.NewRecorder()
 	srv.http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/notebooks", nil))
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200", rec.Code)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "work") {
+		t.Errorf("401 body leaks a notebook: %s", rec.Body)
 	}
 }
 

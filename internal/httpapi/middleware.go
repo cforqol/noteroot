@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime/debug"
 	"strings"
 	"time"
 
 	"noteroot/internal/config"
+	rlog "noteroot/internal/log"
 )
 
 // SecurityHeaders sets conservative security response headers on every reply.
@@ -81,15 +83,20 @@ func connectOriginFor(rawURL string) string {
 type ctxKey string
 
 const (
-	keyRequestID ctxKey = "request_id"
 	keyUser      ctxKey = "user"
 	keyPrincipal ctxKey = "principal"
+	keyProxies   ctxKey = "proxies"
 )
 
 // principal is how an authenticating middleware tells Log, which wraps
 // it and so never sees the context it derives, who the request turned
 // out to be.
-type principal struct{ user string }
+type principal struct {
+	user string
+	// ignoredIdentity is set when an X-Auth-User header arrived from a
+	// peer that is not a trusted proxy and was therefore not believed.
+	ignoredIdentity bool
+}
 
 // setPrincipal records the identity a request authenticated as, for
 // the request log. Outside a logged request it does nothing.
@@ -97,6 +104,36 @@ func setPrincipal(ctx context.Context, user string) {
 	if p, ok := ctx.Value(keyPrincipal).(*principal); ok {
 		p.user = user
 	}
+}
+
+// TrustProxies records which peers may vouch for forwarding headers
+// (NOTEROOT_TRUSTED_PROXIES) so clientIP and Auth can consult it. It
+// must sit outside Log so the request line sees the same decision.
+func TrustProxies(t config.ProxyTrust) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyProxies, &t)))
+		})
+	}
+}
+
+// proxyPolicy is the trust recorded by TrustProxies; without the
+// middleware every peer is trusted, as before the setting existed.
+func proxyPolicy(r *http.Request) *config.ProxyTrust {
+	t, _ := r.Context().Value(keyProxies).(*config.ProxyTrust)
+	return t
+}
+
+// peerTrusted reports whether the connecting peer may supply forwarding
+// headers and a forward-auth identity. A peer address that does not
+// parse is never trusted by a restricted policy.
+func peerTrusted(r *http.Request) bool {
+	t := proxyPolicy(r)
+	if t == nil || !t.Restricted() {
+		return true
+	}
+	addr, err := netip.ParseAddr(peerAddr(r))
+	return err == nil && t.Trusts(addr)
 }
 
 // peerAddr is the host the connection came from, whatever the
@@ -115,15 +152,14 @@ func RequestID(next http.Handler) http.Handler {
 		_, _ = rand.Read(b[:])
 		id := hex.EncodeToString(b[:])
 		w.Header().Set("X-Request-Id", id)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyRequestID, id)))
+		next.ServeHTTP(w, r.WithContext(rlog.WithRequestID(r.Context(), id)))
 	})
 }
 
-// requestIDFrom returns the ID RequestID stored on ctx ("" if none).
-func requestIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(keyRequestID).(string)
-	return id
-}
+// requestIDFrom returns the ID RequestID stored on ctx ("" if none). The
+// id lives in internal/log's context key so the layers below httpapi (the
+// index, git, S3 and plugin traces) can read it too.
+func requestIDFrom(ctx context.Context) string { return rlog.RequestIDFrom(ctx) }
 
 func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -210,28 +246,43 @@ func requestLogLevel(path string, status int) slog.Level {
 	return slog.LevelDebug
 }
 
+// clientIP is the address the request claims to come from. With no
+// trusted-proxy restriction it is the first X-Forwarded-For hop, then
+// X-Real-IP, then the peer. With one, forwarding headers count only from
+// a trusted peer, and X-Forwarded-For is read from the right: hops added
+// by trusted proxies are skipped and the first one that is not trusted
+// is the client, so a hop the client forged on the left is never reached.
 func clientIP(r *http.Request) string {
+	if !peerTrusted(r) {
+		return peerAddr(r)
+	}
+	t := proxyPolicy(r)
+	restricted := t != nil && t.Restricted()
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// Take first IP in chain
-		for i := 0; i < len(xff); i++ {
-			if xff[i] == ',' {
-				ip := strings.TrimSpace(xff[:i])
-				if ip != "" {
+		hops := strings.Split(xff, ",")
+		if !restricted {
+			if ip := strings.TrimSpace(hops[0]); ip != "" {
+				return ip
+			}
+		} else {
+			leftmost := ""
+			for i := len(hops) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(hops[i])
+				if ip == "" {
+					continue
+				}
+				leftmost = ip
+				if addr, err := netip.ParseAddr(ip); err != nil || !t.Trusts(addr) {
 					return ip
 				}
-				break
+			}
+			if leftmost != "" {
+				return leftmost
 			}
 		}
-		ip := strings.TrimSpace(xff)
-		if ip != "" {
-			return ip
-		}
 	}
-	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
-		ip := strings.TrimSpace(xrip)
-		if ip != "" {
-			return ip
-		}
+	if xrip := strings.TrimSpace(r.Header.Get("X-Real-IP")); xrip != "" {
+		return xrip
 	}
 	return peerAddr(r)
 }
@@ -241,7 +292,16 @@ func clientIP(r *http.Request) string {
 // on every route, including the ones nothing authenticates. ip is the
 // client the forwarding headers claim and remote_addr the peer that
 // actually connected; only the second cannot be forged.
+//
+// Warn lines for 4xx answers are limited per peer (see warnLimiter) except
+// 401 and 403, which are the signal that someone is probing access and are
+// always kept; past its allowance a peer's lines drop to Debug and one
+// Warn line says so.
 func Log(log *slog.Logger) func(http.Handler) http.Handler {
+	return logWith(log, newWarnLimiter(time.Now, warnBurst, warnWindow))
+}
+
+func logWith(log *slog.Logger, lim *warnLimiter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -263,10 +323,27 @@ func Log(log *slog.Logger) func(http.Handler) http.Handler {
 				if who.user != "" {
 					attrs = append(attrs, "user", clip(who.user))
 				}
+				if who.ignoredIdentity {
+					attrs = append(attrs, "forwarded_identity_ignored", true)
+				}
 				if len(sw.excerpt) > 0 {
 					attrs = append(attrs, "response", string(sw.excerpt))
 				}
-				log.Log(r.Context(), requestLogLevel(r.URL.Path, status), "req", attrs...)
+				level := requestLogLevel(r.URL.Path, status)
+				if level == slog.LevelWarn && status != http.StatusUnauthorized && status != http.StatusForbidden {
+					ok, firstDrop, suppressed := lim.admit(peerAddr(r))
+					if suppressed > 0 {
+						attrs = append(attrs, "suppressed", suppressed)
+					}
+					if !ok {
+						level = slog.LevelDebug
+					}
+					if firstDrop {
+						log.Warn("request warnings rate limited", "peer", clip(peerAddr(r)),
+							"limit", lim.limit, "window", lim.window.String())
+					}
+				}
+				log.Log(r.Context(), level, "req", attrs...)
 			}()
 			next.ServeHTTP(sw, r)
 			finished = true
@@ -275,7 +352,9 @@ func Log(log *slog.Logger) func(http.Handler) http.Handler {
 }
 
 // Auth trusts Traefik forward-auth, which strips client-supplied
-// headers and sets X-Auth-User after successful authentication.
+// headers and sets X-Auth-User after successful authentication. When
+// NOTEROOT_TRUSTED_PROXIES is set (see TrustProxies) the header is
+// believed only from a listed peer.
 func Auth(mode config.AuthMode) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +363,14 @@ func Auth(mode config.AuthMode) func(http.Handler) http.Handler {
 				return
 			}
 			user := r.Header.Get("X-Auth-User")
+			if user != "" && !peerTrusted(r) {
+				// A direct client (or an unlisted hop) cannot sign
+				// itself in; only the configured proxies can.
+				if p, ok := r.Context().Value(keyPrincipal).(*principal); ok {
+					p.ignoredIdentity = true
+				}
+				user = ""
+			}
 			if user == "" {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 				return

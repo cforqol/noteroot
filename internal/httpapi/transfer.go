@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -108,7 +109,9 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeHistory := r.URL.Query().Get("include_history") != "false"
-	go s.runExportJob(nb, dir, includeHistory)
+	// The build outlives this request: keep its id for the traces, not
+	// its cancellation.
+	go s.runExportJob(context.WithoutCancel(r.Context()), nb, dir, includeHistory)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": "building"})
 }
@@ -116,14 +119,14 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 // runExportJob builds the archive into dir in the background. It always
 // writes to the ".part" name first and renames into place on success, so
 // a status check never observes a half-written archive as "done".
-func (s *Server) runExportJob(nb *notebooks.Notebook, dir string, includeHistory bool) {
+func (s *Server) runExportJob(ctx context.Context, nb *notebooks.Notebook, dir string, includeHistory bool) {
 	partPath := filepath.Join(dir, exportPartName)
 	f, err := os.Create(partPath)
 	if err != nil {
 		s.failExportJob(dir, err)
 		return
 	}
-	buildErr := s.buildExportArchive(nb, f, includeHistory)
+	buildErr := s.buildExportArchive(ctx, nb, f, includeHistory)
 	closeErr := f.Close()
 	if buildErr == nil {
 		buildErr = closeErr
@@ -342,7 +345,7 @@ func (s *Server) appendImportJob(w http.ResponseWriter, r *http.Request) {
 
 	chunk, readErr := io.ReadAll(io.LimitReader(r.Body, maxImportChunkSize+1))
 	if readErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read failed: " + readErr.Error()})
+		s.serverError(w, r, http.StatusInternalServerError, "read failed", readErr, "notebook", r.PathValue("slug"))
 		return
 	}
 	if int64(len(chunk)) > maxImportChunkSize {

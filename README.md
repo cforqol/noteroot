@@ -58,9 +58,9 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 ### Core infrastructure
 
 - Notebook registry discovered from disk; **one broken notebook never takes down the app**
-- `/healthz` (unauthenticated) and `/readyz` (unauthenticated, returns notebook count)
+- `/healthz` (unauthenticated) and `/readyz` (unauthenticated, returns notebook count); `GET /api/v1/notebooks` is authenticated like every other API route (see the route table under Authentication)
 - Forward-auth integration via Traefik
-- Structured JSON logging on stdout, panic recovery; every `req` line has `request_id` (also returned as the `X-Request-Id` response header) and `bytes`, with level by status (5xx Error, 4xx Warn, otherwise Info; health probes and static assets Debug), a `response` excerpt on 5xx, and a 500 line plus stack even when a handler panics; `user` is only an identity that was actually authenticated (the forward-auth user, or `token:<name>` on the token API), `ip` is the client claimed by `X-Forwarded-For`/`X-Real-IP` and `remote_addr` the peer that connected; data-risking failures (autocommit, journal commit, export, GC, DB quarantine, a rollback that itself failed) log at Error, and failed best-effort cleanup steps at Warn; a fatal startup error is one JSON line (`msg` `fatal`) with exit status 1; `NOTEROOT_LOG_LEVEL=debug` traces index passes, searches (length only), git commands, S3 requests and plugin invocations; the browser logs uncaught errors and unhandled rejections to the console tagged `[global]` and reports them to the server log through `POST /api/v1/client-errors` (size-bounded and rate-limited), so they also show up in the diagnostics bundle — see "Logging" in [architecture.md](docs/architecture.md)
+- Structured JSON logging on stdout, panic recovery; every `req` line has `request_id` (also returned as the `X-Request-Id` response header) and `bytes`, with level by status (5xx Error, 4xx Warn, otherwise Info; health probes and static assets Debug), a `response` excerpt on 5xx, and a 500 line plus stack even when a handler panics; `user` is only an identity that was actually authenticated (the forward-auth user, or `token:<name>` on the token API), `ip` is the client claimed by `X-Forwarded-For`/`X-Real-IP` (honoured only from peers listed in `NOTEROOT_TRUSTED_PROXIES`; otherwise it is the peer address) and `remote_addr` the peer that connected; 4xx lines (429 included) are limited to 20 Warn lines per minute per connecting peer, the excess dropping to Debug with one `request warnings rate limited` Warn and a `suppressed=N` count on the next window's first line (401, 403 and 5xx are never limited); data-risking failures (autocommit, journal commit, export, GC, DB quarantine, a rollback that itself failed) log at Error, and failed best-effort cleanup steps at Warn; a fatal startup error is one JSON line (`msg` `fatal`) with exit status 1; `NOTEROOT_LOG_LEVEL=debug` traces index passes, searches (length only), git commands, S3 requests and plugin invocations, each carrying the `request_id` of the request that caused it (background work such as autocommit flushes, GC and backups has none); the browser logs uncaught errors and unhandled rejections to the console tagged `[global]` and reports them to the server log through `POST /api/v1/client-errors` (size-bounded and rate-limited), so they also show up in the diagnostics bundle — see "Logging" in [architecture.md](docs/architecture.md)
 - Server-side failures answer with a generic message (`store failed`, `backup failed`, …, plus `: no space left on device` or `: timed out` when that is the cause) instead of the raw error; the detail is in the log line carrying the response's `X-Request-Id`. URLs inside errors — presigned S3 links, webhook and fetch targets — are cut to `scheme://host` in both logs and responses
 - Embedded, forward-only, idempotent migrations, run automatically at open
 - Corrupt databases quarantined rather than repaired
@@ -275,7 +275,7 @@ Then:
 
 ```bash
 curl localhost:8080/healthz
-curl localhost:8080/api/v1/notebooks
+curl localhost:8080/readyz
 ```
 
 ### Container
@@ -292,7 +292,7 @@ Open `http://localhost:8080` in a browser. On the first visit with no data, a **
 
 The image is Alpine with `git` (vault autocommits and backup bundles shell out to it) and `ffmpeg`/`ffprobe` (image, video and audio transforms), runs as non-root uid 1000, and publishes `127.0.0.1:8080` only. `data/` is bind-mounted to `/data` — create it with `mkdir -p data` before the first start so Docker doesn't create it root-owned. Every variable in [Configuration](#configuration) is declared as an `ENV` with its documented default, so `docker inspect` shows the whole surface; the health check follows `NOTEROOT_LISTEN` rather than a hardcoded port.
 
-Auth defaults to `forward`: everything except `/healthz`, `/readyz`, and the static shell returns 401 until a proxy sets `X-Auth-User`. For a local look without a proxy, set `NOTEROOT_AUTH_MODE=none`. A containerized reverse proxy should attach to the `noteroot_default` network instead of going through the published port; TLS stays your proxy's job.
+Auth defaults to `forward`: everything except `/healthz`, `/readyz`, the static shell and the HMAC-signed `/hooks/...` receiver returns 401 until a proxy sets `X-Auth-User` (that includes `GET /api/v1/notebooks`). Set `NOTEROOT_TRUSTED_PROXIES` to your proxy's address so a client that reaches the port directly cannot supply that header itself. For a local look without a proxy, set `NOTEROOT_AUTH_MODE=none`. A containerized reverse proxy should attach to the `noteroot_default` network instead of going through the published port; TLS stays your proxy's job.
 
 #### Docker Compose examples
 
@@ -335,7 +335,7 @@ services:
       - "traefik.http.routers.noteroot.middlewares=my-forward-auth@file"
 ```
 
-CI (`.github/workflows/ci.yml`) runs the Go and web suites, lints the Dockerfile, smoke-tests the image — anonymous calls must 401 under `forward`, `/healthz`, `/api/v1/notebooks` and the shell must answer under `none` — then publishes to `ghcr.io/cforqol/noteroot`, tagged by branch, semver and sha.
+CI (`.github/workflows/ci.yml`) runs the Go and web suites, lints the Dockerfile, smoke-tests the image — anonymous calls must 401 under `forward`, `/healthz`, `/readyz` and the shell must answer under `forward` and `none` alike, and `/api/v1/notebooks` must answer under `none` — then publishes to `ghcr.io/cforqol/noteroot`, tagged by branch, semver and sha.
 
 ## Development
 
@@ -359,6 +359,7 @@ All configuration is environment variables.
 | `NOTEROOT_LISTEN` | `:8080` | Listen address. |
 | `NOTEROOT_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. An invalid value logs a warning and falls back to `info`. `debug` adds one trace line per index build/update/search, git command, S3 request and plugin invocation, plus the request lines for health probes and static assets. |
 | `NOTEROOT_AUTH_MODE` | `forward` | Authentication mode. `forward` — a reverse proxy (e.g. Traefik) authenticates the user and sets the `X-Auth-User` request header; noteroot trusts that header. This is the right mode for Traefik/step-ca and similar setups — **you do not need to set this explicitly**, the default is already correct. `none` — no authentication at all; use only on localhost or behind a firewall you control. |
+| `NOTEROOT_TRUSTED_PROXIES` | `` (unset: every peer trusted) | Comma-separated IPs/CIDRs (IPv4 or IPv6), or `none`, naming the peers allowed to supply `X-Forwarded-For`, `X-Real-IP` and `X-Auth-User`. **Unset keeps the legacy behaviour: every connecting peer is trusted.** When set, those headers are honoured only when the connecting peer (`remote_addr`) is listed; from any other peer they are ignored — `ip` falls back to the peer address, and an `X-Auth-User` identity is not accepted (401, the request line is Warn with `forwarded_identity_ignored=true`). `X-Forwarded-For` is then read right to left, skipping trusted hops; the first untrusted hop is the client. `none` trusts no peer. A malformed value fails startup; the `started` log line reports `trusted_proxies`. **Recommended in `forward` mode**, set to the proxy's address or network. |
 | `NOTEROOT_PUBLIC_ORIGIN` | `` (same host) | The exact `scheme://host[:port]` that the browser uses to reach noteroot, e.g. `https://notes.example.com`. Used to validate the `Origin`/`Referer` header on every mutating request (CSRF protection). **With standard Traefik settings (`passHostHeader: true`, the default) you do not need to set this** — Traefik forwards the original `Host` header unchanged, so noteroot derives the allowed origin from the request itself. Only set it if your proxy rewrites or strips the `Host` header to an internal value (e.g. `noteroot:8080`); in that case the browser's `Origin: https://notes.example.com` would no longer match, and every save/create/delete would return 403 until you set this variable. |
 | `NOTEROOT_S3_ENDPOINT` | `` (disabled) | S3-compatible endpoint URL. S3 config is all-or-nothing: all five `NOTEROOT_S3_*` required together. |
 | `NOTEROOT_S3_BUCKET` | `` | Bucket name. |
@@ -378,7 +379,16 @@ All configuration is environment variables.
 | `PUID` | `1000` | *(Docker only)* uid the server process runs as inside the container. Set to your host user's uid (`id -u`) so the container can write to a bind-mounted data directory. |
 | `PGID` | `1000` | *(Docker only)* gid the server process runs as inside the container. Set to your host user's gid (`id -g`). |
 
-**Authentication.** noteroot does not implement a login page or manage user passwords. It relies on an external reverse proxy (e.g. Traefik, Caddy, nginx) to perform authentication and set the `X-Auth-User` request header on success; noteroot trusts that header as it arrives — it does not strip a client-supplied value itself, so the proxy must. Set `NOTEROOT_AUTH_MODE=none` for local development or trusted-LAN deployments where no proxy is involved. Mutations are CSRF-gated server-side (content-type gate + Origin/Referer allowlist; no CORS is ever granted, no application session cookie exists). `/healthz`, `/readyz`, and `GET /api/v1/notebooks` are deliberately **unauthenticated** so orchestrators and the first-run setup wizard can reach them directly.
+**Authentication.** noteroot does not implement a login page or manage user passwords. It relies on an external reverse proxy (e.g. Traefik, Caddy, nginx) to perform authentication and set the `X-Auth-User` request header on success; noteroot trusts that header as it arrives — it does not strip a client-supplied value itself, so the proxy must — and with `NOTEROOT_TRUSTED_PROXIES` set to the proxy's address, noteroot also refuses the header from any other peer, so a client that bypasses the proxy gets 401 instead of choosing its own identity (unset, every peer is trusted, as before). Set `NOTEROOT_AUTH_MODE=none` for local development or trusted-LAN deployments where no proxy is involved. Mutations are CSRF-gated server-side (content-type gate + Origin/Referer allowlist; no CORS is ever granted, no application session cookie exists). Only `/healthz`, `/readyz` and the static shell are deliberately **unauthenticated**, so orchestrators can reach them. `GET /api/v1/notebooks` requires authentication like every other API route (slugs, names and lock state are metadata about notes; behind forward-auth the browser request carries the identity anyway), so unauthenticated callers such as monitoring get 401 — probe `/readyz` instead. The route table is enforced by `internal/httpapi/route_audit_test.go`, which parses `server.go`:
+
+| Routes | Access |
+|---|---|
+| `GET /healthz`, `GET /readyz`, static shell `/` | open |
+| `POST /hooks/{slug}/{name}` | open to the network, HMAC-signed: a bad or missing signature is rejected, an unknown hook is 404 |
+| `/api/v1/n/{slug}/...` | bearer token with scopes (no forward-auth, no CSRF) |
+| everything else, including `GET /api/v1/notebooks` | forward-auth `X-Auth-User` (plus CSRF checks on mutations) |
+
+A browser that loads the shell without an authenticated identity shows "Could not start".
 
 **With Traefik (and most standard reverse proxies), you typically need zero noteroot-specific configuration** — `AUTH_MODE=forward` is the default, and `PUBLIC_ORIGIN` can be left unset as long as Traefik forwards the original `Host` header (`passHostHeader: true`, which is Traefik's default). noteroot then derives the CSRF allowlist from the request's own `Host` header, which already matches what the browser sends as `Origin`.
 

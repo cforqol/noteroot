@@ -65,6 +65,7 @@ func (s *Server) openResourcesRaw(ctx context.Context, nb *notebooks.Notebook) (
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open store: %w", err)
 	}
+	store = resources.BindRequest(store, ctx)
 	db, rebuilt, err := state.Open(ctx, nb.Layout.StateDB())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open state: %w", err)

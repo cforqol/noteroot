@@ -57,6 +57,24 @@ type S3Store struct {
 	cfg S3Config
 	hc  *http.Client
 	now func() time.Time
+
+	// traceCtx is the context BindRequest attached. It supplies the
+	// request id for trace lines only; no request is ever made with it,
+	// so it cannot cancel or time anything out.
+	traceCtx context.Context
+}
+
+// BindRequest returns st with ctx attached for tracing: an S3 store's
+// Debug lines then carry ctx's request id even for the calls (Put, Get,
+// Has, ...) that take no context. Other stores come back unchanged.
+func BindRequest(st Store, ctx context.Context) Store {
+	s3, ok := st.(*S3Store)
+	if !ok {
+		return st
+	}
+	bound := *s3
+	bound.traceCtx = ctx
+	return &bound
 }
 
 // NewS3Store validates the config and returns a store.
@@ -411,7 +429,11 @@ func (s *S3Store) do(req *http.Request) (*http.Response, error) {
 	start := time.Now()
 	resp, err := s.hc.Do(req)
 	err = rlog.RedactURLs(err)
-	traceRequest(req, resp, err, time.Since(start))
+	ctx := req.Context()
+	if rlog.RequestIDFrom(ctx) == "" && s.traceCtx != nil {
+		ctx = s.traceCtx
+	}
+	traceRequest(ctx, req, resp, err, time.Since(start))
 	return resp, err
 }
 

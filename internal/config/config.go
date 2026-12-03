@@ -24,6 +24,10 @@ type Config struct {
 	LogLevel     string
 	AuthMode     AuthMode
 	PublicOrigin string
+	// TrustedProxies (NOTEROOT_TRUSTED_PROXIES) limits which connecting
+	// peers may supply X-Forwarded-For, X-Real-IP and X-Auth-User. Unset
+	// trusts every peer; see ProxyTrust.
+	TrustedProxies ProxyTrust
 
 	// Object storage (stage 7). When S3Endpoint is set, blobs are stored
 	// in S3-compatible storage instead of the local filesystem.
@@ -203,6 +207,11 @@ func Load() (Config, error) {
 	default:
 		return c, fmt.Errorf("unknown NOTEROOT_AUTH_MODE %q", c.AuthMode)
 	}
+	tp, err := ParseProxyTrust(os.Getenv("NOTEROOT_TRUSTED_PROXIES"))
+	if err != nil {
+		return c, err
+	}
+	c.TrustedProxies = tp
 	if c.QuotaBytes < 0 {
 		return c, fmt.Errorf("NOTEROOT_QUOTA_BYTES must be >= 0, got %d", c.QuotaBytes)
 	}

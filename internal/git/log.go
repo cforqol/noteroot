@@ -27,11 +27,22 @@ func clipArgs(args []string) string {
 	return s
 }
 
+// bounded derives the context a request-triggered git command runs under:
+// ctx's values (the request id the trace line carries) with its own
+// timeout, and deliberately none of ctx's cancellation. These commands
+// ran detached from the request before the id was threaded through, and
+// a client that hangs up mid-commit must not leave a half-finished
+// import or a killed bundle behind.
+func bounded(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+}
+
 // gitCmd is one git invocation in a repository. Running it through
 // Run, Output or CombinedOutput leaves a Debug line with its
 // arguments, exit status and duration.
 type gitCmd struct {
 	*exec.Cmd
+	ctx  context.Context // for the trace line's request_id
 	dir  string
 	args []string // as traced: without -C and identity flags
 }
@@ -39,6 +50,7 @@ type gitCmd struct {
 func command(ctx context.Context, dir string, args ...string) *gitCmd {
 	return &gitCmd{
 		Cmd:  exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...),
+		ctx:  ctx,
 		dir:  dir,
 		args: args,
 	}
@@ -67,7 +79,7 @@ func (c *gitCmd) CombinedOutput() ([]byte, error) {
 
 func (c *gitCmd) trace(start time.Time, err error) {
 	l := pkgLog.Load()
-	if l == nil || !l.Enabled(context.Background(), slog.LevelDebug) {
+	if l == nil || !l.Enabled(c.ctx, slog.LevelDebug) {
 		return
 	}
 	// -1 when git never ran (missing binary, cancelled before start).
@@ -76,5 +88,5 @@ func (c *gitCmd) trace(start time.Time, err error) {
 	if err != nil {
 		attrs = append(attrs, "err", err)
 	}
-	l.Debug("git", attrs...)
+	l.DebugContext(c.ctx, "git", attrs...)
 }

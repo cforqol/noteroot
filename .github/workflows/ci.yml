@@ -160,7 +160,7 @@ jobs:
 
           docker run -d --name auth -p 127.0.0.1:18081:8080 "$LOCAL_IMAGE"
           timeout 30s sh -c 'until curl -fsS -o /dev/null http://127.0.0.1:18081/healthz; do sleep 1; done'
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/api/v1/notebooks)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/api/v1/notebooks)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/n/any/tree)" = 401
 
           docker run -d --name app -e NOTEROOT_AUTH_MODE=none -p 127.0.0.1:18080:8080 "$LOCAL_IMAGE"

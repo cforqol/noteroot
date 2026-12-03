@@ -86,7 +86,10 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// every logger derived from this one (s.plug, s.integ, s.plat, and
 	// every s.log.Warn/Error call below) is captured too.
 	recentLogs := rlog.NewRecent(rlog.DefaultRecentCapacity)
-	log = slog.New(rlog.Tee(log.Handler(), recentLogs))
+	// WithRequestIDs sits outermost so a *Context call made on behalf of
+	// a request (the index, git, S3 and plugin traces) gains its
+	// request_id before the ring and the real handler both see it.
+	log = slog.New(rlog.WithRequestIDs(rlog.Tee(log.Handler(), recentLogs)))
 
 	state.SetLogger(log)
 	vault.SetLogger(log)
@@ -141,10 +144,11 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	nbMutating := func(h http.HandlerFunc) http.Handler {
 		return Chain(h, Auth(cfg.AuthMode), CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
 	}
-	// Listing notebooks is unauthenticated: the wizard shown on first visit
-	// needs it to detect an empty install, and /readyz already leaks the
-	// count unauthed. Actual note content still requires auth.
-	mux.HandleFunc("GET /api/v1/notebooks", s.listNotebooks)
+	// Listing notebooks needs auth like every other route (#134): slugs,
+	// names and lock state describe the user's notes. Behind forward-auth
+	// the first-run wizard's request carries the identity already; only
+	// /healthz, /readyz and the static shell are open (see route_audit_test.go).
+	mux.Handle("GET /api/v1/notebooks", auth(s.listNotebooks))
 	mux.Handle("POST /api/v1/client-errors", mutating(s.clientError))
 	mux.Handle("POST /api/v1/notebooks", mutating(s.createNotebook))
 	mux.Handle("PATCH /api/v1/notebooks/{slug}", mutating(s.renameNotebook))
@@ -334,7 +338,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		extraConnect = append(extraConnect, o)
 	}
 	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
-	h := Chain(mux, RequestID, Recover(log), Log(log), SharedArrayBuffer, secHdrs, Gzip)
+	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), SharedArrayBuffer, secHdrs, Gzip)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,

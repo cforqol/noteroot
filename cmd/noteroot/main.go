@@ -52,7 +52,7 @@ func run() error {
 	for _, p := range problems {
 		logger.Warn("notebook problem", "err", p)
 	}
-	logger.Info("started", "notebooks", len(reg.List()), "auth", cfg.AuthMode)
+	logger.Info("started", "notebooks", len(reg.List()), "auth", cfg.AuthMode, "trusted_proxies", cfg.TrustedProxies.String())
 
 	srv := httpapi.New(cfg, logger, reg)
 

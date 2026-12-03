@@ -21,12 +21,21 @@ service, `127.0.0.1:8080`, `data/` → `/data`). `git` ships in the image
 because vault autocommit and backup bundles shell out to it — that is why
 the image is Alpine rather than distroless. The compose file publishes
 localhost only and bundles no reverse proxy; a proxy terminates TLS and
-sets `X-Auth-User` outside it (or attach to the compose network).
+sets `X-Auth-User` outside it (or attach to the compose network);
+`NOTEROOT_TRUSTED_PROXIES` should name it (see §2).
 
 ## 2. Auth
 
 Forward-auth sets `X-Auth-User`; Traefik strips client-supplied values.
-`/healthz` and `/readyz` are unauthenticated. CSRF is enforced on mutating
+`NOTEROOT_TRUSTED_PROXIES` (`config.ProxyTrust`, `internal/config/proxytrust.go`;
+comma list of IPs/CIDRs or `none`; unset trusts every peer, the legacy
+behaviour) makes the `TrustProxies` middleware (`internal/httpapi/middleware.go`)
+honour `X-Forwarded-For`/`X-Real-IP`/`X-Auth-User` only from a listed peer; an
+unlisted peer's `X-Auth-User` is not accepted (401). Only `/healthz`,
+`/readyz` and the static shell are unauthenticated; `POST /hooks/{slug}/{name}`
+is open but HMAC-signed; `/api/v1/n/{slug}/...` is bearer-only; everything
+else, `GET /api/v1/notebooks` included (#134), is forward-auth. The split is
+enforced by `route_audit_test.go`, which parses `server.go`. CSRF is enforced on mutating
 routes: form content types rejected, Origin/Referer allowlist checked, no
 CORS granted, no application session cookie. Scoped API tokens on
 `/api/v1`: SHA-256-hashed at rest, plaintext shown once, `resource:action
@@ -527,12 +536,25 @@ request through (auth mode `forward`), or `token:<name>` once the bearer
 middleware on `/api/v1/n/{slug}/...` has accepted the token and its scope.
 The raw `X-Auth-User` header is never logged on its own: not on routes
 nothing authenticates (`/healthz`, `/readyz`, the static shell,
-`GET /api/v1/notebooks`, `/hooks/...`) and not in auth mode `none`, where any
-client can set it. `ip` is the client the forwarding headers claim (first
-`X-Forwarded-For` entry, else `X-Real-IP`, else the peer) and is unverified —
-there is no trusted-proxy setting; `remote_addr` is the peer that actually
-connected, which behind a reverse proxy is the proxy. All three are clipped
+`/hooks/...`) and not in auth mode `none`, where any
+client can set it. `ip` is the client the forwarding headers claim. With
+`NOTEROOT_TRUSTED_PROXIES` unset every peer is trusted: first
+`X-Forwarded-For` entry, else `X-Real-IP`, else the peer — unverified. When
+set, the headers count only if the connecting peer is listed;
+`X-Forwarded-For` is then read right to left skipping trusted hops (the first
+untrusted hop is the client), and an unlisted peer's headers are ignored, so
+`ip` is the peer and a forwarded `X-Auth-User` is rejected with 401 (request
+line Warn, `forwarded_identity_ignored=true`). `remote_addr` is the peer that
+actually connected, which behind a reverse proxy is the proxy. The `started`
+line reports `trusted_proxies`. All three are clipped
 to 128 characters before they are logged.
+
+Warn volume (`internal/httpapi/warn_limit.go`): 4xx lines (429 included) are
+limited per connecting peer to 20 Warn lines per minute. The excess is logged
+at Debug, one Warn `request warnings rate limited` (`peer`, `limit`,
+`window`) marks the first drop, and the next window's first line carries
+`suppressed=N`. 401, 403 and 5xx are never limited; the peer table is bounded
+at 1024.
 
 *Error responses* (`internal/httpapi/errors.go`) — a server-side failure
 answers with a fixed message and keeps the detail in the log, because an
@@ -551,10 +573,17 @@ per-entry `write failed` / `read failed` / `store failed` (plus public cause)
 and logs the detail at Error as `import: note failed` / `import: store
 failed`; and the export-job error marker — the text
 `GET /n/{slug}/export/jobs/{id}` answers with — is `export failed` (plus
-public cause), the detail being in the `export job failed` line. Unchanged on
-purpose: 4xx validation messages, the vault sentinels behind `publicError`,
-and a failed plugin command, which still answers 500 with the plugin's own
-error text (`internal/httpapi/pluginapi.go`).
+public cause), the detail being in the `export job failed` line. A failed
+plugin command answers a fixed `plugin command failed` (plus public cause:
+`timed out` / `no space`); the full Lua error is logged at Error with
+`plugin`, `command`, `notebook` and `request_id` — plugin error text is not
+part of the API contract (`internal/httpapi/pluginapi.go`). Import archive
+read errors: format errors (gzip, tar, flate, unexpected EOF, body too large)
+keep the library text; I/O errors answer `read failed` (plus public cause)
+and the detail is logged at Warn as `import: archive read failed` with
+`request_id`; an import-job chunk read failure answers 500 `read failed` and
+logs Error. Unchanged on purpose: 4xx validation messages and the vault
+sentinels behind `publicError`.
 
 *URL redaction* (`internal/log/redact.go`) — `net/http` wraps every client
 failure in a `*url.Error` whose text is the whole request URL. `RedactURLs`
@@ -633,6 +662,18 @@ each with `dur_ms` and, on failure, `err`:
   signature and the access key id.
 - `plugin invocation` — `what` (`command <name>` or `hook <event>`), beside
   the plugin logger's `plugin` and `notebook`.
+
+*Request id propagation* (`internal/log/reqid.go`, #135) — the request id
+travels in the context: `WithRequestID`/`RequestIDFrom`, and the
+`WithRequestIDs` slog handler adds `request_id` from the context to any record
+that does not set it explicitly (and none when the context has none). So the
+Debug traces above carry it: index passes, git (`Init`, `LogFile`, `DiffFile`,
+`GetCommit`, `Bundle`, `Unbundle` take a `ctx`), S3 (`resources.BindRequest(store,
+ctx)`), and plugin invocations (command and hook; `platform.Event` has a
+`RequestID`, and a coalesced burst keeps the first). The id is carried as a
+value only (`context.WithoutCancel`/`bounded()`): git, S3 and plugin
+invocations do not inherit request cancellation, as before. Background work —
+the git autocommit flusher, GC, backups, startup — has no `request_id`.
 
 *Client error reports* (`internal/httpapi/client_errors.go`) —
 `POST /api/v1/client-errors` lets the browser leave a trace of an uncaught

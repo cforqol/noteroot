@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"archive/tar"
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"syscall"
 
@@ -74,4 +78,34 @@ func (s *Server) undo(ctx context.Context, slug, step string, err error, attrs .
 		args = append(args, "request_id", id)
 	}
 	s.log.Warn("resource cleanup failed", args...)
+}
+
+// archiveFormatError reports whether err says the uploaded bytes are not
+// a well-formed archive. Those messages are fixed strings of the gzip,
+// flate and tar packages and describe the client's upload, so they are
+// safe to return and useful to the client.
+func archiveFormatError(err error) bool {
+	var corrupt flate.CorruptInputError
+	var tooBig *http.MaxBytesError
+	return errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) ||
+		errors.Is(err, tar.ErrHeader) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &corrupt) || errors.As(err, &tooBig)
+}
+
+// archiveFault is the client-facing text for a failed read of an
+// uploaded archive. A malformed archive is described as prefix plus the
+// library's own message. Anything else is an I/O error whose text can
+// carry a server path (an import job's archive is read back from disk),
+// so the response says only prefix, plus a public cause, and the detail
+// goes to the log under the request id.
+func (s *Server) archiveFault(r *http.Request, prefix string, err error) string {
+	if archiveFormatError(err) {
+		return prefix + ": " + err.Error()
+	}
+	s.log.Warn("import: archive read failed", "what", prefix, "notebook", r.PathValue("slug"),
+		"err", rlog.RedactURLs(err), "request_id", requestIDFrom(r.Context()))
+	if cause := publicCause(err); cause != "" {
+		return "read failed: " + cause
+	}
+	return "read failed"
 }

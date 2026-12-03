@@ -376,7 +376,7 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	commits, hasMore, err := git.LogFile(nb.Layout.Vault(), path, limit, before)
+	commits, hasMore, err := git.LogFile(r.Context(), nb.Layout.Vault(), path, limit, before)
 	if err != nil {
 		s.log.Warn("note history failed", "notebook", slug, "path", path, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "history unavailable"})
@@ -424,7 +424,7 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	diff, err := git.DiffFile(nb.Layout.Vault(), path, from, to)
+	diff, err := git.DiffFile(r.Context(), nb.Layout.Vault(), path, from, to)
 	if err != nil {
 		s.log.Warn("note diff failed", "notebook", slug, "path", path, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "diff unavailable"})
@@ -433,11 +433,11 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 
 	fromInfo := map[string]any{"hash": from}
 	toInfo := map[string]any{"hash": to}
-	if c, cerr := git.GetCommit(nb.Layout.Vault(), from); cerr == nil && c != nil {
+	if c, cerr := git.GetCommit(r.Context(), nb.Layout.Vault(), from); cerr == nil && c != nil {
 		fromInfo["date"] = c.Date.Unix()
 		fromInfo["message"] = c.Message
 	}
-	if c, cerr := git.GetCommit(nb.Layout.Vault(), to); cerr == nil && c != nil {
+	if c, cerr := git.GetCommit(r.Context(), nb.Layout.Vault(), to); cerr == nil && c != nil {
 		toInfo["date"] = c.Date.Unix()
 		toInfo["message"] = c.Message
 	}

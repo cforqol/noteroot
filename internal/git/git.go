@@ -49,8 +49,8 @@ func New(dir string, log *slog.Logger) *Flusher {
 // Init creates a git repository in dir when one does not exist yet.
 // A failure only means autocommit history will be missing — the caller
 // logs it and carries on, because the write path never depends on git.
-func Init(dir string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+func Init(ctx context.Context, dir string) error {
+	ctx, cancel := bounded(ctx, commandTimeout)
 	defer cancel()
 	cmd := command(ctx, dir, "init", "-q")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -187,14 +187,14 @@ type Commit struct {
 }
 
 // LogFile returns commits affecting a file, newest first.
-func LogFile(dir, path string, limit int, before string) ([]Commit, bool, error) {
+func LogFile(ctx context.Context, dir, path string, limit int, before string) ([]Commit, bool, error) {
 	args := []string{"log", "--oneline", "--follow", fmt.Sprintf("-%d", limit), "--pretty=format:%H|%h|%ct|%an|%s|%p"}
 	if before != "" {
 		args = append(args, before+"..")
 	}
 	args = append(args, "--", path)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := bounded(ctx, 10*time.Second)
 	defer cancel()
 	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
@@ -241,8 +241,8 @@ func LogFile(dir, path string, limit int, before string) ([]Commit, bool, error)
 
 // Bundle creates a git bundle of the entire repo and writes it to w.
 // Returns ErrNoHistory when the repo has no commits yet.
-func Bundle(dir string, w io.Writer) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+func Bundle(ctx context.Context, dir string, w io.Writer) error {
+	ctx, cancel := bounded(ctx, 60*time.Second)
 	defer cancel()
 	cmd := command(ctx, dir, "bundle", "create", "-", "--all")
 	cmd.Stdout = w
@@ -271,8 +271,8 @@ var ErrNoHistory = fmt.Errorf("no git history")
 // refs/heads/*, with HEAD repointed at the branch the bundle carried when its
 // name differs from the local default (main vs master). A repo that already
 // has commits keeps its own history — the bundle is dropped.
-func Unbundle(dir, bundlePath string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+func Unbundle(ctx context.Context, dir, bundlePath string) error {
+	ctx, cancel := bounded(ctx, 60*time.Second)
 	defer cancel()
 
 	// A repo that already has commits keeps its own history: nothing to graft.
@@ -351,9 +351,9 @@ func gitRun(ctx context.Context, dir string, args ...string) error {
 }
 
 // DiffFile returns the unified diff between two commits for a file.
-func DiffFile(dir, path, from, to string) (string, error) {
+func DiffFile(ctx context.Context, dir, path, from, to string) (string, error) {
 	args := []string{"diff", from, to, "--", path}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := bounded(ctx, 10*time.Second)
 	defer cancel()
 	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
@@ -364,9 +364,9 @@ func DiffFile(dir, path, from, to string) (string, error) {
 }
 
 // GetCommit returns commit info for a given hash.
-func GetCommit(dir, hash string) (*Commit, error) {
+func GetCommit(ctx context.Context, dir, hash string) (*Commit, error) {
 	args := []string{"show", "-s", "--pretty=format:%H|%h|%ct|%an|%s|%p", hash}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := bounded(ctx, 10*time.Second)
 	defer cancel()
 	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
