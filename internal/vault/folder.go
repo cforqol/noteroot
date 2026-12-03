@@ -53,10 +53,7 @@ func (v *Vault) Mkdir(rel string) error {
 		}
 		return err
 	}
-	if d, err := os.Open(parent); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	syncDir(parent)
 	return nil
 }
 
@@ -128,16 +125,10 @@ func (v *Vault) RenameDir(src, dst string) error {
 	if err := os.Rename(srcAbs, dstAbs); err != nil {
 		return err
 	}
-	if d, err := os.Open(dstParent); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	syncDir(dstParent)
 	srcParent := filepath.Dir(srcAbs)
 	if srcParent != dstParent {
-		if d, err := os.Open(srcParent); err == nil {
-			_ = d.Sync()
-			_ = d.Close()
-		}
+		syncDir(srcParent)
 	}
 	return nil
 }
@@ -220,9 +211,6 @@ func (v *Vault) RemoveDir(rel string) error {
 			return err
 		}
 	}
-	if d, err := os.Open(filepath.Dir(abs)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	syncDir(filepath.Dir(abs))
 	return nil
 }

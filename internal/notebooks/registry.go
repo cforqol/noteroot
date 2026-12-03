@@ -258,7 +258,7 @@ func (r *Registry) Rename(oldSlug, newSlug string) (*Notebook, error) {
 	}
 	if err := writeManifestKey(newLayout, "slug", newSlug); err != nil {
 		// Roll the directory back so disk and memory stay consistent.
-		_ = os.Rename(newLayout.Root(), old.Layout.Root())
+		rollbackRename(newLayout.Root(), old.Layout.Root(), oldSlug, newSlug)
 		return nil, err
 	}
 	m := old.Manifest

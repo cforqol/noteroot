@@ -3,6 +3,7 @@ package vault
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -180,7 +181,7 @@ func (t *Trash) move(abs, rel, actor string) (TrashEntry, error) {
 		return TrashEntry{}, err
 	}
 	if err := writeSidecar(filepath.Join(t.dir, e.Name+".json"), e); err != nil {
-		_ = os.Rename(filepath.Join(t.dir, e.Name), abs)
+		rollbackRename(filepath.Join(t.dir, e.Name), abs, "trash: sidecar write failed")
 		return TrashEntry{}, err
 	}
 	return e, nil
@@ -233,7 +234,9 @@ func (t *Trash) List() ([]TrashEntry, error) {
 func (t *Trash) entry(name string) TrashEntry {
 	e := TrashEntry{Name: name}
 	if b, err := os.ReadFile(filepath.Join(t.dir, name+".json")); err == nil {
-		_ = json.Unmarshal(b, &e)
+		if err := json.Unmarshal(b, &e); err != nil {
+			report(slog.LevelWarn, "trash: unreadable sidecar", "name", name, "err", err)
+		}
 		e.Name = name
 	} else if fi, err := os.Stat(filepath.Join(t.dir, name)); err == nil {
 		e.Size = fi.Size()
@@ -374,7 +377,7 @@ func (t *Trash) Restore(name string) (string, error) {
 	if err := os.Rename(src, filepath.Join(parent, path.Base(clean))); err != nil {
 		return "", err
 	}
-	_ = os.Remove(src + ".json")
+	removeSidecar(src + ".json")
 	return clean, nil
 }
 
@@ -402,7 +405,7 @@ func (t *Trash) Delete(name string) error {
 		}
 		return err
 	}
-	_ = os.Remove(filepath.Join(t.dir, name+".json"))
+	removeSidecar(filepath.Join(t.dir, name+".json"))
 	return nil
 }
 
@@ -424,7 +427,7 @@ func (t *Trash) removeWhere(due func(TrashEntry) bool) (int, error) {
 			errs = append(errs, err)
 			continue
 		}
-		_ = os.Remove(filepath.Join(t.dir, e.Name+".json"))
+		removeSidecar(filepath.Join(t.dir, e.Name+".json"))
 		n++
 	}
 	return n, errors.Join(errs...)

@@ -87,6 +87,8 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	log = slog.New(rlog.Tee(log.Handler(), recentLogs))
 
 	state.SetLogger(log)
+	vault.SetLogger(log)
+	notebooks.SetLogger(log)
 	s := &Server{cfg: cfg, log: log, reg: reg, recentLogs: recentLogs, plat: platform.NewManager(log)}
 	if tr, err := cfg.BuildTransport(); err != nil {
 		log.Error("custom TLS transport failed, falling back to default", "err", err)
