@@ -193,13 +193,16 @@ header.topbar.search-compact #search-btn { display: inline-flex !important; }
 /* Search popup — slides down below the topbar */
 .search-popup {
   position: fixed; top: 49px; left: 0; right: 0; z-index: 200;
-  display: flex; align-items: center; gap: 8px;
+  display: flex; flex-direction: column; gap: 8px;
   padding: 10px 14px; background: var(--bg);
   border-bottom: 2px solid var(--accent);
   box-shadow: var(--shadow);
   animation: slideDown 0.12s var(--ease);
 }
 .search-popup:not([hidden]) { display: flex; }
+.search-popup-row { display: flex; align-items: center; gap: 8px; }
+.search-popup-results { max-height: 60vh; overflow-y: auto; }
+.search-popup-results:empty { display: none; }
 .search-popup input { flex: 1; min-width: 0; background: var(--subtle); }
 .search-popup input:focus { background: var(--surface); }
 .search-popup-close { flex-shrink: 0; }
@@ -1164,10 +1167,14 @@ body.offline .online-dot { background: var(--danger); }
   #notebooks { max-width: 90px; min-width: 0; }
   #q { width: auto; flex: 1; min-width: 0; }
 }
-/* When topbar is very narrow the search input collapses to an icon button */
-@media (max-width: 480px) {
+/* Phone view (#83): search is a dialog, split view is gone, the notebook
+   picker lives in the sidebar. */
+@media (max-width: 720px) {
   #q { display: none !important; }
   #search-btn { display: inline-flex !important; }
+  #splitbtn { display: none !important; }
+  .sidebar-notebook:not(:empty) { padding: 8px; border-bottom: 1px solid var(--line); }
+  .sidebar-notebook #notebooks { max-width: none; width: 100%; }
 }
 @media (max-width: 720px) {
   main, body[data-tree] main { grid-template-columns: minmax(0, 1fr); }

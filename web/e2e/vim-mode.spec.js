@@ -132,7 +132,7 @@ test.describe('Editor mode detection', () => {
     await page.waitForSelector('.node');
     await page.click('.node');
 
-    await page.click('#editbtn');
+    await page.click('#noteactionsbtn'); await page.click('.ctx-item:has-text("Edit")'); // phone view: Edit is in the dropdown (#83)
     await expect(page.locator('#editormode')).toHaveText('plain text');
     await expect(page.locator('#editbody')).toBeVisible();
     await expect(page.locator('#vim-container')).toBeHidden();
@@ -170,7 +170,7 @@ test.describe('Editor mode detection', () => {
     await page.waitForSelector('.node');
     await page.click('.node');
 
-    await page.click('#editbtn');
+    await page.click('#noteactionsbtn'); await page.click('.ctx-item:has-text("Edit")'); // phone view: Edit is in the dropdown (#83)
     // Should attempt vim even on narrow viewport
     await expect(page.locator('#editormode')).toHaveText('vim', { timeout: 10000 });
   });

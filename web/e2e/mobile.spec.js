@@ -1,0 +1,126 @@
+// E2E for #83: the phone view (search dialog, no split view, notebook picker
+// in the sidebar, one note-actions dropdown) against the real binary.
+// Run with: npx playwright test --config web/playwright.config.js e2e/mobile.spec.js
+// Requires `make build`.
+
+import { test, expect } from '@playwright/test';
+import { spawn, execSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const PORT = 18640;
+const BASE = `http://127.0.0.1:${PORT}`;
+const SLUG = 'mobilenb';
+const ROOT = join(import.meta.dirname, '..', '..');
+let serverProc = null;
+let dataDir = null;
+
+async function put(path, body) {
+  const r = await fetch(`${BASE}/n/${SLUG}/note?path=${encodeURIComponent(path)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+    body,
+  });
+  if (!r.ok) throw new Error(`seed ${path}: ${r.status}`);
+}
+
+test.beforeAll(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'nr-e2e-mobile-'));
+  execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${SLUG}`, { cwd: ROOT });
+  serverProc = spawn(join(ROOT, 'bin/noteroot'), [], {
+    env: {
+      ...process.env,
+      NOTEROOT_DATA_DIR: dataDir,
+      NOTEROOT_LISTEN: `127.0.0.1:${PORT}`,
+      NOTEROOT_AUTH_MODE: 'none',
+    },
+    stdio: 'ignore',
+  });
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('server start timeout')), 15000);
+    const poll = setInterval(async () => {
+      try {
+        if ((await fetch(`${BASE}/healthz`)).ok) {
+          clearInterval(poll);
+          clearTimeout(timeout);
+          resolve();
+        }
+      } catch { /* not ready */ }
+    }, 200);
+  });
+  await put('a.md', '# Alpha\n\nzebrafish lives here\n');
+  await put('b.md', '# Beta\n\nsecond note\n');
+});
+
+test.afterAll(async () => {
+  if (serverProc) serverProc.kill();
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+});
+
+test.use({ viewport: { width: 400, height: 800 } });
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('nr.editorPref', 'textarea');
+    localStorage.setItem('nr.helpSeen', '1');
+  });
+});
+
+async function openApp(page) {
+  await page.goto(BASE);
+  await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+  await page.selectOption('#notebooks', SLUG);
+  await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
+}
+
+async function openDrawer(page) {
+  const open = await page.evaluate(() => document.body.classList.contains('tree-open'));
+  if (!open) await page.click('#treebtn');
+}
+
+test('the search box is a button that opens a dialog with live results', async ({ page }) => {
+  await openApp(page);
+  await expect(page.locator('#q')).toBeHidden();
+  await expect(page.locator('#search-btn')).toBeVisible();
+  await page.click('#search-btn');
+  await expect(page.locator('#search-popup')).toBeVisible();
+  await page.fill('#search-popup-q', 'zebrafish');
+  const hit = page.locator('#search-popup-results button.hit');
+  await expect(hit).toHaveCount(1);
+  await hit.click();
+  await expect(page.locator('#search-popup')).toBeHidden();
+  await expect(page.locator('#note')).toContainText('zebrafish lives here');
+});
+
+test('Escape closes the search dialog without picking', async ({ page }) => {
+  await openApp(page);
+  await page.click('#search-btn');
+  await page.fill('#search-popup-q', 'zebrafish');
+  await page.press('#search-popup-q', 'Escape');
+  await expect(page.locator('#search-popup')).toBeHidden();
+});
+
+test('no split button, no split menu item; notebook picker is in the sidebar', async ({ page }) => {
+  await openApp(page);
+  await expect(page.locator('#splitbtn')).toBeHidden();
+  await expect(page.locator('#sidebar #notebooks')).toHaveCount(1);
+  await openDrawer(page);
+  await page.locator('#tree [data-path="a.md"]').click({ button: 'right' });
+  await expect(page.locator('.ctx-item', { hasText: 'Open' }).first()).toBeVisible();
+  await expect(page.locator('.ctx-item', { hasText: 'Open in split pane' })).toHaveCount(0);
+});
+
+test('Copy, History and Edit sit behind one dropdown', async ({ page }) => {
+  await openApp(page);
+  await openDrawer(page);
+  await page.locator('#tree [data-path="a.md"]').click();
+  await expect(page.locator('#note')).toContainText('zebrafish');
+  await expect(page.locator('#copybtn')).toBeHidden();
+  await expect(page.locator('#historybtn')).toBeHidden();
+  await expect(page.locator('#editbtn')).toBeHidden();
+  await page.click('#noteactionsbtn');
+  await expect(page.locator('.ctx-item')).toHaveText(['⧉ Copy', '🕐 History', '✎ Edit']);
+  await page.locator('.ctx-item', { hasText: 'Edit' }).click();
+  await expect(page.locator('#editor')).toBeVisible();
+});

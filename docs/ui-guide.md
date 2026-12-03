@@ -64,7 +64,7 @@ and in code comments:
   [Offline mode](#offline-mode), below.
 - **Daily Notes** entries behave like tree notes: the same cache-status dot,
   plus a ⋯ button and right-click menu that is the regular note menu (Open,
-  Open in split pane, Pin, Rename, Move, Set source URL, Download, the lock
+  Open in split pane (not on phones), Pin, Rename, Move, Set source URL, Download, the lock
   items, *Delete note…*). Deleting moves the note to the trash with the
   usual confirmation, and the Daily Notes list, its count and the Trash
   section update.
@@ -383,6 +383,18 @@ contents.
   settings) opened with ☰ and closed by choosing a note or tapping outside it.
   The app opens on the note list. The status bar drops characters,
   paragraphs and reading time. Row actions (⋯) are always visible on touch.
+  Also on phones (#83):
+  - The top-bar search box becomes a 🔍 button that opens a search dialog
+    (`#search-popup`). Results update as you type (debounced); choosing one
+    opens the note and closes the dialog, as do **Esc** and **✕**.
+  - Split view is unavailable: the ◫ button is hidden, **Open in split pane**
+    is missing from the note menu, the split shortcut does nothing, and an
+    open split closes when the window narrows to phone width.
+  - The notebook picker moves from the top bar into the top of the sidebar
+    drawer (`#sidebar-notebook`), and returns to the top bar on wider windows.
+  - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
+    dropdown (`#noteactionsbtn`). On wider windows they are separate buttons
+    (Edit now carries the ✎ icon).
 
 ## Offline mode
 

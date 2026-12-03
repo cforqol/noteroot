@@ -37,6 +37,7 @@ import {
   folderChoices, displayName, renameTarget, moveTarget,
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
+import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
   isValidLinkUrl, buildLinkMarkdown, buildNoteLinkMarkdown,
@@ -1425,9 +1426,12 @@ function setView(next) {
   $("content").classList.toggle("editing", editingView);
   // Edit belongs to reading only: while the editor is open, Done is the
   // way out, and nothing else on screen is an editable note.
-  $("editbtn").hidden = next !== "read";
-  $("historybtn").hidden = next !== "read";
-  $("copybtn").hidden = next !== "read";
+  // On a phone, Copy / History / Edit fold into the one dropdown (#83).
+  const inline = next === "read" && !isPhone();
+  $("editbtn").hidden = !inline;
+  $("historybtn").hidden = !inline;
+  $("copybtn").hidden = !inline;
+  $("noteactionsbtn").hidden = !(next === "read" && isPhone());
   $("notereloadbtn").hidden = next !== "read";
   $("note-bar").hidden = next !== "read";
   if (next === "read") $("note-path").textContent = current || "";
@@ -2087,6 +2091,7 @@ const SPLIT_MIN_WIDTH = 900;
  * editor on the side chosen in Settings, a live read view on the other.
  */
 async function toggleSplit() {
+  if (isPhone()) return; // no split view on a phone (#83)
   if (splitOpen) { await setSplitOpen(false); return; }
   if (window.innerWidth < SPLIT_MIN_WIDTH) {
     toast("The screen is too narrow for split view.", true);
@@ -2665,7 +2670,7 @@ function openSearchBar() {
   const popupEl = $("search-popup");
   // Check CSS visibility, not just the [hidden] attribute; compact mode hides
   // #q via a CSS class/media query without setting the attribute.
-  const qVisible = qEl && getComputedStyle(qEl).display !== "none";
+  const qVisible = qEl && !isPhone() && getComputedStyle(qEl).display !== "none";
   if (qVisible) {
     qEl.focus();
     qEl.select?.();
@@ -2681,6 +2686,29 @@ function closeSearchPopup() {
   const p = $("search-popup");
   if (p) p.hidden = true;
 }
+
+// Live results in the phone search dialog: no submit, the existing search
+// endpoint, and a late reply never overwrites a newer query (#83).
+let popupSearchSeq = 0;
+const popupSearch = debounce(async (query) => {
+  const box = $("search-popup-results");
+  const text = query.trim();
+  const seq = ++popupSearchSeq;
+  if (!slug || !text) { renderSearchResults(box, null, "", () => {}); return; }
+  try {
+    const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=20`);
+    if (seq !== popupSearchSeq) return;
+    renderSearchResults(box, r.hits, text, (path) => { closeSearchPopup(); openNote(path, null); });
+  } catch (e) {
+    if (seq !== popupSearchSeq) return;
+    console.warn("[search] popup search failed", e);
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = `Search failed: ${e.message}`;
+    box.replaceChildren(p);
+  }
+}, 150);
+$("search-popup-q")?.addEventListener("input", (e) => popupSearch(e.target.value));
 
 // Popup search input: Enter submits, Escape closes.
 $("search-popup-q")?.addEventListener("keydown", (e) => {
@@ -4995,7 +5023,7 @@ function showNodeMenu(node, x, y) {
       const bulkN = multiSelected.size;
       return [
         { label: "Open", onSelect: () => openNote(node.path, null) },
-        { label: "Open in split pane", onSelect: () => openInSplit(node.path) },
+        ...(isPhone() ? [] : [{ label: "Open in split pane", onSelect: () => openInSplit(node.path) }]),
         { label: pinned ? "Remove pin" : "Pin", onSelect: () => { toggleBookmark(slug, node.path); drawBookmarks(); } },
         { label: "Rename…", onSelect: () => actionRename(node) },
         { label: bulk ? `Move ${bulkN} notes…` : "Move…", onSelect: () => (bulk ? moveMultiNotes() : actionMove(node)) },
@@ -6336,6 +6364,39 @@ $("tree-scrim")?.addEventListener("click", () => setDrawer(false));
 window.matchMedia("(max-width: 720px)").addEventListener?.("change", (e) => {
   if (!e.matches) setDrawer(false);
   syncPlacementUI();
+  syncPhoneLayout();
+});
+
+// Phone view (#83): the notebook picker moves into the sidebar, split view
+// closes, the search dialog closes when leaving, and the note bar swaps
+// between inline actions and the dropdown.
+function syncPhoneLayout() {
+  const phone = isPhone();
+  const sel = $("notebooks");
+  const home = phone ? $("sidebar-notebook") : document.querySelector("header.topbar");
+  if (sel && home && sel.parentElement !== home) {
+    if (phone) home.append(sel);
+    else $("notebook-lock-btn")?.before(sel);
+  }
+  if (phone) {
+    document.body.dataset.phone = "on";
+    if (splitOpen) setSplitOpen(false);
+  } else {
+    delete document.body.dataset.phone;
+    closeSearchPopup();
+  }
+  setView(view);
+}
+syncPhoneLayout();
+
+$("noteactionsbtn")?.addEventListener("click", () => {
+  const btn = $("noteactionsbtn");
+  const r = btn.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, noteActionItems({
+    copy: () => $("copybtn").click(),
+    history: () => $("historybtn").click(),
+    edit: () => $("editbtn").click(),
+  }));
 });
 
 qa('input[name="theme"]').forEach((r) => r.addEventListener("change", () => chooseTheme(r.value)));

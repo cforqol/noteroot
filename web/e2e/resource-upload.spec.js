@@ -84,7 +84,7 @@ async function openEditor(page) {
   await page.waitForSelector('.node', { timeout: 10000 });
   await page.click('.node');
   await expect(page.locator('#note')).toContainText('Drop files here', { timeout: 10000 });
-  await page.click('#editbtn');
+  await page.click('#noteactionsbtn'); await page.click('.ctx-item:has-text("Edit")'); // phone view: Edit is in the dropdown (#83)
   await expect(page.locator('#editbody')).toBeVisible({ timeout: 10000 });
   await expect(page.locator('#editormode')).toHaveText('plain text');
 }
