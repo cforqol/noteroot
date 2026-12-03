@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"noteroot/internal/config"
@@ -289,9 +290,29 @@ func TestSecurityHeaders_allowsSameOriginFramingOnly(t *testing.T) {
 }
 
 // capture returns a logger writing JSON lines into the returned buffer.
+//
+// Writes take capturedLogMu so a test can read or reset the buffer
+// (via the *Locked helpers) while background goroutines such as plugin
+// event loops are still logging.
 func captureLogger() (*slog.Logger, *bytes.Buffer) {
 	var buf bytes.Buffer
-	return slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})), &buf
+	return slog.New(slog.NewJSONHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug})), &buf
+}
+
+var capturedLogMu sync.Mutex
+
+type lockedWriter struct{ buf *bytes.Buffer }
+
+func (w lockedWriter) Write(p []byte) (int, error) {
+	capturedLogMu.Lock()
+	defer capturedLogMu.Unlock()
+	return w.buf.Write(p)
+}
+
+func resetCapturedLog(buf *bytes.Buffer) {
+	capturedLogMu.Lock()
+	defer capturedLogMu.Unlock()
+	buf.Reset()
 }
 
 func lastLine(buf *bytes.Buffer) map[string]any {

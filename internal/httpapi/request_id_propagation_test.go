@@ -19,7 +19,10 @@ import (
 func logLines(t *testing.T, buf *bytes.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for _, l := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+	capturedLogMu.Lock()
+	data := bytes.Clone(buf.Bytes())
+	capturedLogMu.Unlock()
+	for _, l := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
 		m := map[string]any{}
 		if json.Unmarshal(l, &m) == nil && m["msg"] == msg {
 			out = append(out, m)
@@ -66,7 +69,7 @@ func TestRequestID_reachesIndexGitS3AndPluginTraces(t *testing.T) {
 	}
 
 	call := func(method, target, body string) string {
-		buf.Reset()
+		resetCapturedLog(buf)
 		rec := doReq(t, srv, method, target, body, map[string]string{"Content-Type": "application/json"})
 		id := rec.Header().Get("X-Request-Id")
 		if id == "" {
@@ -89,7 +92,7 @@ func TestRequestID_reachesIndexGitS3AndPluginTraces(t *testing.T) {
 		wantRequestID(t, "s3 request", logLines(t, buf, "s3 request"), id)
 	})
 	t.Run("s3 object requests", func(t *testing.T) {
-		buf.Reset()
+		resetCapturedLog(buf)
 		rec := postResource(t, srv, "work", "x.txt", "text/plain", []byte("s3 body"))
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("upload = %d %s", rec.Code, rec.Body)
