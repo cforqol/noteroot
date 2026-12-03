@@ -243,6 +243,19 @@ func (p *Plugin) entryPath() string {
 // context is published to p.invCtx while the call runs so capability
 // functions can derive their own child contexts from it.
 func (p *Plugin) invokeLocked(timeout time.Duration, what string, fn func(L *lua.LState) (lua.LValue, error)) (lua.LValue, error) {
+	start := time.Now()
+	val, err := p.invoke(timeout, what, fn)
+	if p.log.Enabled(context.Background(), slog.LevelDebug) {
+		attrs := []any{"what", what, "dur_ms", time.Since(start).Milliseconds()}
+		if err != nil {
+			attrs = append(attrs, "err", err)
+		}
+		p.log.Debug("plugin invocation", attrs...)
+	}
+	return val, err
+}
+
+func (p *Plugin) invoke(timeout time.Duration, what string, fn func(L *lua.LState) (lua.LValue, error)) (lua.LValue, error) {
 	if p.L == nil {
 		return lua.LNil, ErrNotLoaded
 	}

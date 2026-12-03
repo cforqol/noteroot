@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +52,7 @@ func New(dir string, log *slog.Logger) *Flusher {
 func Init(dir string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "init", "-q")
+	cmd := command(ctx, dir, "init", "-q")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git init: %w\n%s", err, out)
 	}
@@ -134,7 +133,7 @@ func (f *Flusher) restore(ops []Op) {
 func (f *Flusher) clean() (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", f.dir, "status", "--porcelain")
+	cmd := command(ctx, f.dir, "status", "--porcelain")
 	out, err := cmd.Output()
 	if err != nil {
 		return false, fmt.Errorf("git status: %w", err)
@@ -166,11 +165,11 @@ func commitMessage(ops []Op) string {
 func (f *Flusher) run(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	full := append([]string{"-C", f.dir,
+	cmd := command(ctx, f.dir, append([]string{
 		"-c", "user.name=noteroot",
 		"-c", "user.email=noteroot@local",
-	}, args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
+	}, args...)...)
+	cmd.args = args
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git %v: %w\n%s", args, err, out)
 	}
@@ -197,7 +196,7 @@ func LogFile(dir, path string, limit int, before string) ([]Commit, bool, error)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		// If the file doesn't exist in history, return empty
@@ -245,7 +244,7 @@ func LogFile(dir, path string, limit int, before string) ([]Commit, bool, error)
 func Bundle(dir string, w io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "bundle", "create", "-", "--all")
+	cmd := command(ctx, dir, "bundle", "create", "-", "--all")
 	cmd.Stdout = w
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -277,22 +276,19 @@ func Unbundle(dir, bundlePath string) error {
 	defer cancel()
 
 	// A repo that already has commits keeps its own history: nothing to graft.
-	headErr := exec.CommandContext(ctx, "git", "-C", dir,
-		"rev-parse", "--verify", "HEAD").Run()
+	headErr := command(ctx, dir, "rev-parse", "--verify", "HEAD").Run()
 	if headErr == nil {
 		return nil
 	}
 
 	// Stage the bundle's branches under a temporary namespace.
-	stage := exec.CommandContext(ctx, "git", "-C", dir,
-		"fetch", bundlePath, "+refs/heads/*:refs/import/*")
+	stage := command(ctx, dir, "fetch", bundlePath, "+refs/heads/*:refs/import/*")
 	if out, err := stage.CombinedOutput(); err != nil {
 		return fmt.Errorf("git fetch bundle: %w\n%s", err, out)
 	}
 
 	// List the staged refs with their commits.
-	out, err := exec.CommandContext(ctx, "git", "-C", dir,
-		"for-each-ref", "--format=%(refname) %(objectname)", "refs/import/").Output()
+	out, err := command(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/import/").Output()
 	if err != nil {
 		return nil // Nothing staged; nothing to graft.
 	}
@@ -347,7 +343,7 @@ func pickBranch(names []string) string {
 
 // gitRun runs git in dir with the given args, returning a descriptive error.
 func gitRun(ctx context.Context, dir string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd := command(ctx, dir, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git %v: %w\n%s", args, err, out)
 	}
@@ -359,7 +355,7 @@ func DiffFile(dir, path, from, to string) (string, error) {
 	args := []string{"diff", from, to, "--", path}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git diff: %w\n%s", err, out)
@@ -372,7 +368,7 @@ func GetCommit(dir, hash string) (*Commit, error) {
 	args := []string{"show", "-s", "--pretty=format:%H|%h|%ct|%an|%s|%p", hash}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("git show: %w\n%s", err, out)

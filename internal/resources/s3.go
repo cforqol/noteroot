@@ -408,8 +408,11 @@ func (s *S3Store) Ping(ctx context.Context) error {
 // for a presigned request that is the signature and the access key id —
 // so the returned error names the endpoint's origin and nothing more.
 func (s *S3Store) do(req *http.Request) (*http.Response, error) {
+	start := time.Now()
 	resp, err := s.hc.Do(req)
-	return resp, rlog.RedactURLs(err)
+	err = rlog.RedactURLs(err)
+	traceRequest(req, resp, err, time.Since(start))
+	return resp, err
 }
 
 // Presign generates a presigned URL for the given method and object key.
