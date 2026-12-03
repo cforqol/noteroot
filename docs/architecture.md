@@ -98,6 +98,29 @@ hint is planned). One scanner feeds FTS, refs, and identity. Caches:
 per-notebook disk with content-hash keys (transform outputs), ETags on note
 reads; in-process LRU and singleflight are planned.
 
+**Static assets and compression** (#26) — `StaticHandler`
+(`internal/httpapi/static.go`, mounted on `/` in `server.go`) serves the
+embedded web UI. `embed.FS` has a zero modtime, so the stock file server never
+emitted `Last-Modified`/`ETag` and every revalidation was a full download.
+`StaticHandler` instead computes a content-hash ETag per file (SHA-256,
+first 32 hex chars, computed once and memoised — the embedded content is
+immutable for the life of the process) and sends `Cache-Control: no-cache`:
+browsers always revalidate, so a new deploy is picked up at once, while an
+unchanged file costs a `304`. That is what makes the service worker's
+per-load refresh of cached assets (`app.js`, the ~881 KB `vim.wasm`) cheap.
+`If-None-Match` uses weak comparison. `/index.html` (which the file server
+redirects) and directory paths are passed through untagged.
+
+The `Gzip` middleware (same file; innermost wrapper in the chain built in `server.go`, so the
+request-ID, logging and security-header layers see the response around it) compresses
+text types, `+json`/`+xml`, JSON, JavaScript, `application/wasm` and
+`image/svg+xml` for clients sending `Accept-Encoding: gzip`, and always adds
+`Vary: Accept-Encoding`. It leaves alone `HEAD` and `Range` requests, SSE
+(`text/event-stream`), `204`/`304`/`206` and `1xx` statuses, responses that
+already carry a `Content-Encoding`, and binary/already-compressed types. A
+strong ETag on a compressed response is sent as weak (`W/"…"`), since the
+bytes differ from the stored representation.
+
 ## 6. Resources
 
 Pure `Policy` → `Pipeline` → `ResourceStore` / `Transformer`. `LocalStore` in
@@ -228,7 +251,8 @@ is held to 100 % Jest coverage:
 | `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder; `renderTree` takes an opt-in `ctx.cacheTimestamps` map (#119) that, when given, adds a fresh/stale/uncached offline-cache dot to each note row — omitted entirely otherwise, so existing callers are unaffected |
 | `lib/prefs.js` | browser-local theme, tree placement, collapsed state |
 | `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118); the shared `request()` helper takes an opt-in `offlineCache: true` that mirrors a successful GET into the offline cache itself via `cacheIfUncontrolled` (#125 reopened) — set on `getNote`, `getSource`/`getRaw`, `listTags` and `getFolderPrefs`, deliberately not `getTree` (see the comment on it there) |
-| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure; also (#127) `pingServer` (one `GET /healthz` liveness check, updating `isOnline()` either way and never throwing) and `startHeartbeat`/`stopHeartbeat` (a `setInterval` wrapper around it, `HEARTBEAT_INTERVAL_MS` = 30 s, idempotent — restarting replaces rather than stacks a timer); also (#125 reopened) `cacheIfUncontrolled` (writes a response straight into `noteroot-offline-v1` from the page itself, for the window before the service worker has claimed control of it — a no-op once it has, since the worker's own interception already covers it then) |
+| `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure; also (#127) `pingServer` (one `GET /healthz` liveness check, updating `isOnline()` either way and never throwing) and `startHeartbeat`/`stopHeartbeat` (a `setInterval` wrapper around it, `HEARTBEAT_INTERVAL_MS` = 30 s, idempotent — restarting replaces rather than stacks a timer; per #26 ticks are skipped while `document.hidden`, and a `visibilitychange` listener pings once when the tab becomes visible again, so a background tab makes no periodic requests yet the status is current on return — `stopHeartbeat` removes the listener); also (#125 reopened) `cacheIfUncontrolled` (writes a response straight into `noteroot-offline-v1` from the page itself, for the window before the service worker has claimed control of it — a no-op once it has, since the worker's own interception already covers it then) |
+| `lib/frame.js` | `coalesceFrame(fn[, schedule, cancel])` (#26): collapses a burst of calls (one per keystroke) into a single run per animation frame (`requestAnimationFrame`, falling back to a 16 ms timeout), run with the latest call's arguments; the returned function has `flush()` to run a pending call immediately. The plain-text editor uses it so the gutter layout and whitespace-overlay rebuild happen once per frame rather than per input event — the line count itself stays synchronous. Listed in `sw.js` `STATIC_ASSETS` |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
@@ -297,7 +321,8 @@ calls `startHeartbeat()` once at boot (#127): `pingServer` does one `GET
 /healthz` — unauthenticated, trivial, and never served from the service
 worker's cache (see above) — every `HEARTBEAT_INTERVAL_MS` (30 s,
 deliberately conservative to avoid meaningful request volume or
-battery/radio impact), and calls the same `setOnline` either way. This is
+battery/radio impact; paused while the tab is hidden, with one ping on
+return), and calls the same `setOnline` either way. This is
 what catches the case the events and read self-correction can't: the
 network interface staying up while the server itself is unreachable (a
 captive portal, a dead upstream, the server down), with nothing else to

@@ -411,7 +411,8 @@ a write can land (ADR 0001).
 Connectivity is read from the browser's own online/offline signal, corrected
 both ways by reads (a note served from its saved copy switches the app to
 offline, and any read the server answers switches it back), and by a small
-heartbeat that pings the server every 30 seconds on its own — so the dot and
+heartbeat that pings the server every 30 seconds on its own (paused while the
+tab is in the background, with one ping as soon as you return to it) — so the dot and
 badge above also catch a dead or recovered connection between note reads,
 e.g. the network interface staying up while the server itself isn't
 answering. Offline reading needs a browser that runs
