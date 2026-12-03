@@ -105,7 +105,35 @@ removes entries past their expiry.
 Scanner with mtime as truth, walking `vault/` only (fsnotify as a change
 hint is planned). One scanner feeds FTS, refs, and identity. Caches:
 per-notebook disk with content-hash keys (transform outputs), ETags on note
-reads; in-process LRU and singleflight are planned.
+reads; a general in-process LRU and singleflight are still planned, but one
+in-process cache exists today: the open-index cache below.
+
+**Open-index cache and throttled refresh** (#137, refs #26) —
+`internal/httpapi/indexcache.go` keeps one open `index.Index` (`index.db` +
+`state.db`) per *plain* notebook for the life of the process, keyed by the
+notebook slug, so a request no longer re-opens both databases. Note `GET` and
+`GET /n/{slug}/tags` use a *throttled* refresh: if the last successful refresh
+is younger than `indexRefreshTTL` (2 s) the vault walk is skipped. Search and
+every mutation (`Server.reindex`) force a full `Update`. Consequence: edits
+made behind the server's back (files changed on disk directly) can be stale
+for up to 2 s on note open and tags; API mutations are never stale. Encrypted
+notebooks bypass the cache — their index is a volatile in-memory database
+freed on lock, which a cached handle would outlive. The cached handle is
+dropped on notebook rename/delete (`dropNotebookRuntime`) and on every
+`SetEncryption` call, and everything is closed in `Server.Shutdown`.
+Benchmark (3000 notes, AMD A10-7850K, `BenchmarkIndexRefresh_*`): a refresh
+per request cost ~803 ms; within the TTL it is ~1 µs.
+
+**Tags from the index** (#138, refs #26) — `GET /n/{slug}/tags` no longer
+scans note files. The index has a `doc_tags(path, tag)` table (migration 5,
+which clears `docs`/`docs_fts` so the next `Update` re-reads every note and
+backfills it), read through `Index.Tags(ctx)`. Tags are normalized (trimmed,
+leading `#` stripped, de-duplicated). The old 5000-file cap and 3 s timeout
+are gone, so results are complete; the first request on a large, never-indexed
+vault pays the one-off index build (~17 s measured for 5100 tiny notes).
+A locked encrypted notebook still returns `{"tags":{}}`. Index failures
+return `500` (`index unavailable` / `index update failed`). Benchmark, 3000
+notes: 252 ms → 23 ms.
 
 **Static assets and compression** (#26) — `StaticHandler`
 (`internal/httpapi/static.go`, mounted on `/` in `server.go`) serves the

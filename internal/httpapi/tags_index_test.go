@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"os"
 	"reflect"
 	"testing"
 
@@ -69,5 +70,27 @@ func TestListTags_indexFailureIs500(t *testing.T) {
 	_ = h.Index().Close()
 	if rec := get(t, srv, "/n/work/tags", nil); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 on a broken index", rec.Code)
+	}
+}
+
+func TestListTags_vaultGoneAndIndexUnwritableAre500(t *testing.T) {
+	reg := notesFixture(t, map[string]string{"a.md": "x"})
+	nb, _ := reg.Get("work")
+	if err := os.RemoveAll(nb.Layout.Vault()); err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServer(t, config.AuthNone, reg)
+	if rec := get(t, srv, "/n/work/tags", nil); rec.Code != http.StatusInternalServerError {
+		t.Errorf("vault gone: status = %d, want 500", rec.Code)
+	}
+
+	reg2 := notesFixture(t, map[string]string{"a.md": "x"})
+	nb2, _ := reg2.Get("work")
+	if err := os.WriteFile(nb2.Layout.App(), []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv2 := newTestServer(t, config.AuthNone, reg2)
+	if rec := get(t, srv2, "/n/work/tags", nil); rec.Code != http.StatusInternalServerError {
+		t.Errorf("index unwritable: status = %d, want 500", rec.Code)
 	}
 }
