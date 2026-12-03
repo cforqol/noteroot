@@ -258,6 +258,7 @@ func (s *Server) bearer(resource, action string, qf func(*http.Request) string, 
 		if !breakerGuard(s.breakers, nb.Manifest.Slug, w) {
 			return
 		}
+		setPrincipal(r.Context(), "token:"+t.Name)
 		ctx := context.WithValue(r.Context(), keyUser, "token:"+t.Name)
 		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
 		h(sw, r.WithContext(ctx))

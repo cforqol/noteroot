@@ -83,7 +83,31 @@ type ctxKey string
 const (
 	keyRequestID ctxKey = "request_id"
 	keyUser      ctxKey = "user"
+	keyPrincipal ctxKey = "principal"
 )
+
+// principal is how an authenticating middleware tells Log, which wraps
+// it and so never sees the context it derives, who the request turned
+// out to be.
+type principal struct{ user string }
+
+// setPrincipal records the identity a request authenticated as, for
+// the request log. Outside a logged request it does nothing.
+func setPrincipal(ctx context.Context, user string) {
+	if p, ok := ctx.Value(keyPrincipal).(*principal); ok {
+		p.user = user
+	}
+}
+
+// peerAddr is the host the connection came from, whatever the
+// forwarding headers say.
+func peerAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
 
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,17 +233,20 @@ func clientIP(r *http.Request) string {
 			return ip
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return peerAddr(r)
 }
 
+// Log writes one line per request. user is the identity Auth or a
+// bearer token established, never the raw X-Auth-User header: Log runs
+// on every route, including the ones nothing authenticates. ip is the
+// client the forwarding headers claim and remote_addr the peer that
+// actually connected; only the second cannot be forged.
 func Log(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			who := &principal{}
+			r = r.WithContext(context.WithValue(r.Context(), keyPrincipal, who))
 			sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
 			finished := false
 			// Deferred so a panic (answered with a 500 by Recover, which sits
@@ -229,16 +256,12 @@ func Log(log *slog.Logger) func(http.Handler) http.Handler {
 				if !finished {
 					status = http.StatusInternalServerError
 				}
-				user, _ := r.Context().Value(keyUser).(string)
-				if user == "" {
-					user = r.Header.Get("X-Auth-User")
-				}
 				attrs := []any{"method", r.Method, "path", r.URL.Path,
 					"status", status, "dur_ms", time.Since(start).Milliseconds(),
-					"bytes", sw.bytes, "ip", clip(clientIP(r)),
+					"bytes", sw.bytes, "ip", clip(clientIP(r)), "remote_addr", clip(peerAddr(r)),
 					"request_id", requestIDFrom(r.Context())}
-				if user != "" {
-					attrs = append(attrs, "user", clip(user))
+				if who.user != "" {
+					attrs = append(attrs, "user", clip(who.user))
 				}
 				if len(sw.excerpt) > 0 {
 					attrs = append(attrs, "response", string(sw.excerpt))
@@ -265,6 +288,7 @@ func Auth(mode config.AuthMode) func(http.Handler) http.Handler {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 				return
 			}
+			setPrincipal(r.Context(), user)
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyUser, user)))
 		})
 	}

@@ -395,7 +395,9 @@ func TestLog_truncatesSpoofableHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/n/x/note", nil)
 	req.Header.Set("X-Auth-User", strings.Repeat("u", 500))
 	req.Header.Set("X-Forwarded-For", strings.Repeat("1", 500))
-	Log(l)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
+	// Through Auth: the request log only names a user Auth accepted.
+	Chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), Log(l), Auth(config.AuthForward)).
+		ServeHTTP(httptest.NewRecorder(), req)
 	line := lastLine(buf)
 	if len(line["user"].(string)) > 131 || len(line["ip"].(string)) > 131 {
 		t.Errorf("not truncated: user=%d ip=%d", len(line["user"].(string)), len(line["ip"].(string)))
