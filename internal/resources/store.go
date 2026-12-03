@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"noteroot/internal/crypt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,6 +107,17 @@ func (s *LocalStore) Put(r io.Reader) (string, int64, bool, error) {
 // hashing, then renames into place. It returns the sha, size, and created
 // flag. This is the path the HTTP upload handler uses.
 func (s *LocalStore) PutBuffered(r io.Reader) (string, int64, bool, error) {
+	st := crypt.Keys.Lookup(s.root)
+	var key crypt.Key
+	if st.Enabled {
+		k, err := st.Require()
+		if err != nil {
+			return "", 0, false, err
+		}
+		key = k
+		defer key.Zero()
+	}
+
 	// Write to a temp file in the store root, hashing as we go.
 	tmp, err := os.CreateTemp(s.root, ".upload-*")
 	if err != nil {
@@ -114,8 +126,23 @@ func (s *LocalStore) PutBuffered(r io.Reader) (string, int64, bool, error) {
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }() // no-op if renamed
 
+	// The sha is always of the plaintext so content addressing and dedup
+	// behave the same whether or not the notebook is encrypted.
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), r)
+	var sink io.Writer = tmp
+	var ew *crypt.Writer
+	if st.Enabled {
+		ew, err = crypt.NewWriter(tmp, key)
+		if err != nil {
+			_ = tmp.Close()
+			return "", 0, false, fmt.Errorf("resources: encrypt: %w", err)
+		}
+		sink = ew
+	}
+	n, err := io.Copy(io.MultiWriter(sink, h), r)
+	if err == nil && ew != nil {
+		err = ew.Close()
+	}
 	if err != nil {
 		_ = tmp.Close()
 		return "", 0, false, fmt.Errorf("resources: write: %w", err)
@@ -167,8 +194,37 @@ func (s *LocalStore) Get(sha string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	s.Touch(sha)
-	return f, nil
+
+	var hdr [7]byte
+	hn, _ := io.ReadFull(f, hdr[:])
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !crypt.IsEncrypted(hdr[:hn]) {
+		return f, nil
+	}
+	k, err := crypt.Keys.Lookup(s.root).Require()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	defer k.Zero()
+	dr, err := crypt.NewReader(f, k)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return &decryptedBlob{Reader: dr, f: f}, nil
 }
+
+// decryptedBlob streams plaintext from an encrypted blob file.
+type decryptedBlob struct {
+	io.Reader
+	f *os.File
+}
+
+func (d *decryptedBlob) Close() error { return d.f.Close() }
 
 // Has reports whether the blob exists on disk.
 func (s *LocalStore) Has(sha string) bool {
@@ -192,6 +248,19 @@ func (s *LocalStore) Size(sha string) (int64, error) {
 			return 0, ErrNotFound
 		}
 		return 0, err
+	}
+	if !crypt.Keys.Lookup(s.root).Enabled {
+		return fi.Size(), nil
+	}
+	if f, oerr := os.Open(p); oerr == nil {
+		defer func() { _ = f.Close() }()
+		var hdr [7]byte
+		hn, _ := io.ReadFull(f, hdr[:])
+		if crypt.IsEncrypted(hdr[:hn]) {
+			if n, perr := crypt.PlaintextSize(fi.Size()); perr == nil {
+				return n, nil
+			}
+		}
 	}
 	return fi.Size(), nil
 }
@@ -288,4 +357,48 @@ func NewStore(localRoot string, s3Cfg S3Config) (Store, error) {
 		return NewS3Store(s3Cfg)
 	}
 	return NewLocalStore(localRoot)
+}
+
+// Convert rewrites one blob in place as ciphertext (encrypt) or plaintext
+// (!encrypt) using the store's loaded key. The blob's sha, which is of
+// the plaintext, does not change. It is a no-op when already converted.
+func (s *LocalStore) Convert(sha string, encrypt bool) (bool, error) {
+	p, err := s.pathFor(sha)
+	if err != nil {
+		return false, err
+	}
+	k, err := crypt.Keys.Lookup(s.root).Require()
+	if err != nil {
+		return false, err
+	}
+	defer k.Zero()
+	changed, err := crypt.ConvertFile(p, k, encrypt)
+	if os.IsNotExist(err) {
+		return false, ErrNotFound
+	}
+	return changed, err
+}
+
+// ConvertSHAs lists every blob Convert applies to.
+func (s *LocalStore) ConvertSHAs() ([]string, error) {
+	var out []string
+	dirs, err := os.ReadDir(s.root)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		blobs, err := os.ReadDir(filepath.Join(s.root, d.Name()))
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range blobs {
+			if b.Type().IsRegular() && validSHA(b.Name()) {
+				out = append(out, b.Name())
+			}
+		}
+	}
+	return out, nil
 }

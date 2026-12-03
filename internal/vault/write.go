@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"noteroot/internal/crypt"
 	"os"
 	"path"
 	"path/filepath"
@@ -62,6 +63,11 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		return WriteResult{}, ErrTooLarge
 	}
 
+	stored, err := v.encode(content)
+	if err != nil {
+		return WriteResult{}, err
+	}
+
 	mu := stripeFor(clean)
 	mu.Lock()
 	defer mu.Unlock()
@@ -74,7 +80,10 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 
 	created := false
 	if opts.BaseSha != "" {
-		cur, err := os.ReadFile(target)
+		cur, err := v.ReadFile(target)
+		if errors.Is(err, crypt.ErrLocked) {
+			return WriteResult{}, err
+		}
 		if err != nil {
 			return WriteResult{}, ErrConflict
 		}
@@ -94,7 +103,7 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(content); err != nil {
+	if _, err := tmp.Write(stored); err != nil {
 		_ = tmp.Close()
 		return WriteResult{}, err
 	}
@@ -120,7 +129,7 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 	}
 	return WriteResult{
 		Sha:     shaHex(content),
-		Size:    fi.Size(),
+		Size:    int64(len(content)),
 		ModTime: fi.ModTime(),
 		Created: created,
 	}, nil

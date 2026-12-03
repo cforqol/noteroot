@@ -51,6 +51,9 @@ type Manifest struct {
 	// default) and 0 when the user chose "never". The pointer is what
 	// keeps those two cases apart.
 	TrashRetentionDays *int `toml:"trash_retention_days,omitempty"`
+
+	// Encryption is nil for a plaintext notebook. See encryption.go.
+	Encryption *Encryption `toml:"encryption,omitempty"`
 }
 
 // RetentionDays is the notebook's effective trash retention in days.
@@ -123,6 +126,7 @@ func Open(dataDir string) (*Registry, []error) {
 		}
 		r.byS[slug] = nb
 		r.order = append(r.order, slug)
+		registerKeys(nb.Layout, nb.Manifest)
 	}
 	sort.Strings(r.order)
 	return r, problems
@@ -264,6 +268,7 @@ func (r *Registry) Rename(oldSlug, newSlug string) (*Notebook, error) {
 	m := old.Manifest
 	m.Slug = newSlug
 	nb := &Notebook{Manifest: m, Layout: newLayout}
+	moveKeys(old.Layout, newLayout)
 	delete(r.byS, oldSlug)
 	r.byS[newSlug] = nb
 	for i, s := range r.order {
@@ -294,6 +299,7 @@ func (r *Registry) Delete(slug string) (string, error) {
 	if err := os.Rename(nb.Layout.Root(), dst); err != nil {
 		return "", err
 	}
+	dropKeys(nb.Layout)
 	delete(r.byS, slug)
 	for i, s := range r.order {
 		if s == slug {

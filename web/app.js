@@ -44,6 +44,7 @@ import {
 } from '/lib/attach.js';
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
+import { describeEncryption, describeJob, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
@@ -1095,6 +1096,7 @@ async function globalRefresh() {
   await refreshTree();
   refreshTrashSection();
   refreshNotebookLock();
+  refreshEncryption();
   refreshPluginPanels(slug);
   syncUiPlugins(slug, UI_PLUGIN_REGISTRY);
 }
@@ -1288,6 +1290,16 @@ async function openNote(path, btn) {
     if (seq !== openSeq) return;
     lastNote = null;
     document.title = "noteroot";
+    if (isEncryptionLocked(e)) {
+      promptEncryptionUnlock().then((ok) => { if (ok) openNote(path, null); });
+      $("note").replaceChildren(emptyState({
+        icon: "🔐",
+        title: "This notebook is encrypted",
+        body: "Enter its password in Settings → Encryption to open it.",
+      }));
+      setView("empty");
+      return;
+    }
     if (e.status === 423) {
       showLockedState(path);
       return;
@@ -2366,6 +2378,7 @@ async function loadTree(s) {
   // Full sidebar refresh: tree already fetched above; these update
   // everything else (lock, trash, plugins, tags, daily notes).
   refreshNotebookLock();
+  refreshEncryption({ promptIfLocked: true });
   refreshPluginPanels(s);
   syncUiPlugins(s, UI_PLUGIN_REGISTRY);
   refreshTrashSection();
@@ -5322,6 +5335,209 @@ function syncLockSettings() {
   if (view === "empty" && !current) showNoSelection();
 }
 
+// --- encryption at rest (Settings → Encryption) ---
+// The server does the work; this is the status line, the password
+// prompts and a poll while a conversion runs. Passwords live only in
+// the dialog's form values and the request body.
+
+let encryptionState = null;
+let encryptionPoll = null;
+let encryptionPrompted = "";
+
+async function refreshEncryption({ promptIfLocked = false } = {}) {
+  if (!slug) {
+    encryptionState = null;
+    syncEncryptionSettings();
+    return;
+  }
+  const forSlug = slug;
+  try {
+    const st = await notesApi.encryptionStatus(forSlug);
+    if (forSlug !== slug) return; // switched notebooks mid-request
+    encryptionState = st;
+  } catch (e) {
+    console.warn(`[encryption] status check failed for "${forSlug}"`, e);
+    return;
+  }
+  syncEncryptionSettings();
+  const running = encryptionState.job && encryptionState.job.state === "running";
+  if (running && !encryptionPoll) {
+    encryptionPoll = setInterval(() => refreshEncryption(), 1000);
+  } else if (!running && encryptionPoll) {
+    clearInterval(encryptionPoll);
+    encryptionPoll = null;
+    // A finished run changes what the tree sizes and notes look like.
+    if (encryptionState.job && encryptionState.job.state === "done") await refreshTree();
+  }
+  if (promptIfLocked && encryptionState.enabled && encryptionState.locked && encryptionPrompted !== forSlug) {
+    encryptionPrompted = forSlug;
+    await promptEncryptionUnlock();
+  }
+}
+
+function syncEncryptionSettings() {
+  const info = $("encryption-info");
+  if (!info) return;
+  const st = encryptionState;
+  const running = !!(st && st.job && st.job.state === "running");
+  info.textContent = describeEncryption(st);
+  $("encryption-job").textContent = describeJob(st && st.job);
+  const enabled = !!(st && st.enabled);
+  $("encryption-enable").hidden = enabled;
+  $("encryption-enable").disabled = !slug || running;
+  $("encryption-unlock").hidden = !(enabled && st.locked);
+  $("encryption-lock").hidden = !(enabled && !st.locked);
+  $("encryption-lock").disabled = running;
+  $("encryption-resume").hidden = !(enabled && st.pending && !running);
+  $("encryption-disable").hidden = !(enabled && !st.pending);
+  $("encryption-disable").disabled = running || !!(st && st.locked);
+  // Stamp 🔐 on the notebook picker, like the content lock's 🔒.
+  const sel = $("notebooks");
+  if (sel && slug) {
+    for (const opt of sel.options) {
+      if (opt.value === slug) {
+        const base = opt.textContent.replace(/\s*🔐$/, "");
+        opt.textContent = enabled && st.locked ? base + " 🔐" : base;
+        break;
+      }
+    }
+  }
+}
+
+async function promptEncryptionPassword({ title, message, okLabel }) {
+  const values = await formDialog({
+    title,
+    message,
+    fields: [{ name: "password", label: "Password", type: "password" }],
+    okLabel,
+  });
+  return values ? values.password : null;
+}
+
+/** Ask for the password until it is right or the user cancels. */
+async function promptEncryptionUnlock() {
+  if (!slug) return false;
+  let problem = "";
+  for (;;) {
+    const values = await formDialog({
+      title: "Unlock encrypted notebook",
+      message: problem ? `${problem} Try again.` : "This notebook is encrypted on the server. Enter its password to open it.",
+      fields: [{ name: "password", label: "Password", type: "password" }],
+      okLabel: "Unlock",
+    });
+    if (!values) return false;
+    try {
+      encryptionState = await notesApi.unlockEncryption(slug, values.password);
+      syncEncryptionSettings();
+      toast("Unlocked");
+      await globalRefresh();
+      return true;
+    } catch (e) {
+      if (e.status === 429) { toast("Too many wrong attempts; wait a minute.", true); return false; }
+      problem = e.status === 403 ? "Wrong password." : e.message;
+    }
+  }
+}
+
+async function actionEnableEncryption() {
+  if (!slug) return;
+  const values = await formDialog({
+    title: "Encrypt notebook",
+    message: "Notes and attachments are rewritten as encrypted files on the server. Writes pause until it finishes. "
+      + "The password is not stored anywhere: if you forget it, the content cannot be recovered.",
+    fields: [
+      { name: "password", label: "Password", type: "password" },
+      { name: "confirm", label: "Confirm password", type: "password" },
+    ],
+    okLabel: "Encrypt",
+    validate: (v) => {
+      if ((v.password || "").length < MIN_PASSWORD_LEN) return `Use at least ${MIN_PASSWORD_LEN} characters.`;
+      if (v.password !== v.confirm) return "Passwords do not match.";
+      return null;
+    },
+  });
+  if (!values) return;
+  await guarded(async () => {
+    encryptionState = await notesApi.enableEncryption(slug, values.password);
+    toast("Encrypting…");
+    await refreshEncryption();
+  });
+}
+
+async function actionDisableEncryption() {
+  if (!slug) return;
+  let est;
+  try {
+    est = await notesApi.encryptionEstimate(slug);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  const ok = await confirmDialog({
+    title: "Decrypt notebook",
+    message: `This rewrites ${describeEstimate(est)} Writes are paused while it runs, and the files become readable by anyone with access to the server's disk.`,
+    okLabel: "Continue",
+    danger: true,
+  });
+  if (!ok) return;
+  const password = await promptEncryptionPassword({
+    title: "Decrypt notebook",
+    message: "Enter the notebook's password to confirm.",
+    okLabel: "Decrypt",
+  });
+  if (!password) return;
+  await guarded(async () => {
+    try {
+      encryptionState = await notesApi.disableEncryption(slug, password);
+    } catch (e) {
+      if (e.status === 403) { toast("Wrong password.", true); return; }
+      throw e;
+    }
+    toast("Decrypting…");
+    await refreshEncryption();
+  });
+}
+
+async function actionResumeEncryption() {
+  if (!slug) return;
+  let password = "";
+  if (encryptionState && encryptionState.locked) {
+    password = await promptEncryptionPassword({
+      title: "Resume",
+      message: "Enter the notebook's password to continue the unfinished run.",
+      okLabel: "Resume",
+    });
+    if (!password) return;
+  }
+  await guarded(async () => {
+    try {
+      encryptionState = await notesApi.resumeEncryption(slug, password);
+    } catch (e) {
+      if (e.status === 403) { toast("Wrong password.", true); return; }
+      throw e;
+    }
+    await refreshEncryption();
+  });
+}
+
+async function actionLockEncryption() {
+  if (!slug) return;
+  await guarded(async () => {
+    encryptionState = await notesApi.lockEncryption(slug);
+    syncEncryptionSettings();
+    toast("Locked");
+    await globalRefresh();
+    current = null;
+    showNoSelection();
+  });
+}
+
+$("encryption-enable")?.addEventListener("click", actionEnableEncryption);
+$("encryption-unlock")?.addEventListener("click", promptEncryptionUnlock);
+$("encryption-lock")?.addEventListener("click", actionLockEncryption);
+$("encryption-resume")?.addEventListener("click", actionResumeEncryption);
+$("encryption-disable")?.addEventListener("click", actionDisableEncryption);
+
 // --- Templates settings ---
 async function syncTemplatesSettings() {
   const list = $("templates-list");
@@ -5973,6 +6189,7 @@ function syncSettingsForm() {
   refreshTrashSection();
   syncLockSettings();
   refreshNotebookLock();
+  refreshEncryption();
   syncTemplatesSettings();
   renderKeybindings();
   renderPluginsSection();

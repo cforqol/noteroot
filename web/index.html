@@ -252,6 +252,7 @@
         <button type="button" data-target="set-integrations">Integrations</button>
         <button type="button" data-target="set-attachments">Attachments</button>
         <button type="button" data-target="set-lock">Lock</button>
+        <button type="button" data-target="set-encryption">Encryption</button>
         <button type="button" data-target="set-templates">Templates</button>
         <button type="button" data-target="set-plugins">Plugins</button>
         <button type="button" data-target="set-about">About</button>
@@ -630,7 +631,7 @@
 
         <section class="settings-section" id="set-lock">
           <h3>Lock</h3>
-          <p class="help-text">A content lock hides a notebook, folder or note behind a password and keeps it out of the app until the password is entered. It is <strong>not encryption</strong>: the note stays plaintext on disk, in git and in backups, so anyone with server access can still read it.</p>
+          <p class="help-text">A content lock hides a notebook, folder or note behind a password and keeps it out of the app until the password is entered. It is <strong>not encryption</strong>: the note stays plaintext on disk, in git and in backups, so anyone with server access can still read it. To encrypt the files on the server's disk, use <strong>Encryption</strong>.</p>
           <div class="setting">
             <div class="setting-label">This notebook<small id="lock-notebook-info">Open a notebook to lock it.</small></div>
             <div class="lock-actions">
@@ -641,6 +642,24 @@
             </div>
           </div>
           <p class="help-text small">Folders and notes have their own lock entries: use a folder's or note's ⋯ menu in the sidebar.</p>
+        </section>
+
+        <section class="settings-section" id="set-encryption">
+          <h3>Encryption</h3>
+          <p class="help-text">Encrypts this notebook's notes and attachments <strong>on the server's disk</strong> with a password. This is separate from the Lock above, which only hides content in the app. The password is never stored: if you forget it, the content cannot be recovered. Writes are paused while a notebook is being encrypted or decrypted.</p>
+          <div class="setting">
+            <div class="setting-label">This notebook<small id="encryption-info">Open a notebook to manage its encryption.</small>
+              <small id="encryption-job" role="status" aria-live="polite"></small>
+            </div>
+            <div class="lock-actions">
+              <button id="encryption-enable" class="btn" disabled>Encrypt…</button>
+              <button id="encryption-unlock" class="btn" hidden>Unlock…</button>
+              <button id="encryption-lock" class="btn" hidden>Lock</button>
+              <button id="encryption-resume" class="btn" hidden>Resume…</button>
+              <button id="encryption-disable" class="btn danger" hidden>Decrypt…</button>
+            </div>
+          </div>
+          <p class="help-text small">Not yet covered: file names, the search index, and git history written before encryption was switched on. To read the files without the app, run <code>noteroot decrypt &lt;notebook-dir&gt; --out &lt;dir&gt;</code>.</p>
         </section>
 
         <section class="settings-section" id="set-templates">

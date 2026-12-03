@@ -11,15 +11,16 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/vault"
 )
 
@@ -68,7 +69,10 @@ func (s *Server) listKarakeepBookmarks(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		scanned++
-		data, rerr := os.ReadFile(path)
+		data, rerr := v.ReadFile(path)
+		if errors.Is(rerr, crypt.ErrLocked) {
+			return rerr
+		}
 		if rerr != nil || !bytes.Contains(data, []byte("([archived](")) {
 			return nil
 		}

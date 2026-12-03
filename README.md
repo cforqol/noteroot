@@ -14,6 +14,7 @@ Plain markdown notes on your own server. Real vim. Nothing you can't `grep`.
 - [What it is not](#what-it-is-not)
 - [Design principles](#design-principles)
 - [Features](#features)
+- [Encryption at rest](#encryption-at-rest)
 - [Architecture](#architecture)
 - [Data layout](#data-layout)
 - [Tech stack](#tech-stack)
@@ -131,6 +132,17 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 - Scoped API tokens: hashed at rest, `resource:action[:qualifier]` grants, minted over the forward-auth surface, used against the bearer-authenticated `/api/v1` machine API (no CSRF — Authorization can't ride a cross-site request); see [docs/api.md](docs/api.md) for the route/scope reference, locked-notebook behaviour and credential handling
 - Proof plugins in `plugins/` (copy into the notebook, hit reload): frontmatter tagger, status-bar word count, theme preference — rendered by the UI's plugin panel strip
 
+### Encryption at rest
+
+Opt-in per notebook from Settings → Encryption ([ADR 0004](docs/adr/0004-encryption-at-rest.md), [architecture §12a](docs/architecture.md), [threat model](docs/threat-model.md); #93). This is **not** the content lock: the lock (a notebook, folder or note password) is a UI gate and leaves the bytes plaintext on disk, in git and in backups, while this encrypts the files themselves.
+
+- Notes (vault and trash) and local attachments are stored as XChaCha20-Poly1305 ciphertext in 64 KiB chunks (`NRENC\0` header; reorder, truncation and cross-file moves are detected). The key is derived with argon2id from a per-notebook password (minimum 8 characters); no password or key is ever written to disk, only an HMAC key check in `notebook.toml`'s `[encryption]` table.
+- Enabling converts existing files in a background job (per-file atomic rewrite, resumable after a restart or failure; plaintext files stay readable meanwhile, so an interrupted run loses nothing). Settings shows an estimate first and live progress. Disabling decrypts the same way.
+- Unlocked keys live in server memory only; **a restart locks every encrypted notebook**. While locked, or while a conversion runs, writes answer `423` with `Retry-After` (reads of encrypted content answer `423` with code `encryption_locked`), search answers `423`, and the browser's offline copies are purged. Wrong passwords are throttled (5 failures per minute).
+- **A forgotten password is unrecoverable**; there is no key rotation or password change yet.
+- Offline recovery without the server: `noteroot decrypt <notebook-dir> --out <dir> [--password-file f]` writes a decrypted copy of `vault/`, `trash/` and `resources/` (password also from `NOTEROOT_ENCRYPTION_PASSWORD` or one line on stdin); it never modifies the source and refuses a non-empty output directory or one inside the notebook.
+- **Known limitations (phase 2; #93 stays partly open).** Git history written before encryption was enabled stays plaintext in `.git` (new commits hold ciphertext, so note diff is unavailable); the search index, `state.db`, drafts, image transform cache and thumbnails, plugin/integration data, `platform.db`, file names, folder structure and sizes are not encrypted; S3-backed blobs are not converted; while unlocked, plaintext and the key are in server memory and an unlocked browser session caches notes; exporting an unlocked notebook yields plaintext (and `.git`, if included); backups are ciphertext only for commits made after enable. It protects against theft of the disk, a snapshot or a backup — not against a compromised running server while unlocked.
+
 ### Operations
 
 - Backups: `POST /n/{slug}/backup` writes a git bundle (`<stamp>-vault.bundle`) and a `VACUUM INTO` state snapshot (`<stamp>-state.db`) into `.notebook/backups/`; the run manifest (paths, SHAs, partial-failure notes) is the HTTP response body
@@ -171,7 +183,7 @@ Two separate things live in two separate repositories:
 noteroot-data/                       # NOTEROOT_DATA_DIR
 └── notebooks/
     └── work/                        # one notebook = one isolation unit
-        ├── notebook.toml            # manifest
+        ├── notebook.toml            # manifest (+ [encryption] table if enabled; never a key)
         ├── vault/                   # your notes. git repo root. markdown only.
         │   ├── index.md
         │   └── projects/
@@ -191,6 +203,8 @@ noteroot-data/                       # NOTEROOT_DATA_DIR
 ```
 
 Three stores per notebook (state, index, platform) plus the vault. One rule: never touch `.notebook/`.
+
+With [encryption at rest](#encryption-at-rest) enabled, the `.md` files and attachment blobs are ciphertext on disk, so the "`cat`/`grep` them without the app" property holds only after `noteroot decrypt` (or while you have the notebook unlocked in the app).
 
 ## Tech stack
 
@@ -221,6 +235,7 @@ Three stores per notebook (state, index, platform) plus the vault. One rule: nev
 | `ffmpeg` / `ffprobe` (external binary) | Image resize and video poster frames | yes (optional at runtime) |
 | vim.wasm + xterm.js (vendored JS) | Real Vim running in-page | yes |
 | `yuin/gopher-lua` | Sandboxed Lua plugin runtime (stage 9) | yes |
+| `golang.org/x/crypto` | argon2id key derivation and XChaCha20-Poly1305 for encryption at rest | yes |
 
 **Planned**
 
@@ -378,6 +393,7 @@ All configuration is environment variables.
 | `NOTEROOT_TLS_CA_FILE` | `` (disabled) | Path to a PEM file of extra CA certificate(s) to trust for every outbound request this server makes to another service (Karakeep, Slink, S3-compatible storage). Added to the system trust pool, not a replacement for it — only needed behind a private/internal CA. |
 | `NOTEROOT_TLS_CLIENT_CERT_FILE` | `` (disabled) | Path to a PEM client certificate presented for mTLS on the same outbound requests. Must be set together with `NOTEROOT_TLS_CLIENT_KEY_FILE`. |
 | `NOTEROOT_TLS_CLIENT_KEY_FILE` | `` (disabled) | Path to the PEM private key matching `NOTEROOT_TLS_CLIENT_CERT_FILE`. |
+| `NOTEROOT_ENCRYPTION_PASSWORD` | `` (unset) | Read only by the offline `noteroot decrypt` command (see [Encryption at rest](#encryption-at-rest)) as the notebook password, after `--password-file` and before one line on stdin. The server never reads it; encryption itself is configured per notebook in Settings → Encryption, not through the environment. |
 | `PUID` | `1000` | *(Docker only)* uid the server process runs as inside the container. Set to your host user's uid (`id -u`) so the container can write to a bind-mounted data directory. |
 | `PGID` | `1000` | *(Docker only)* gid the server process runs as inside the container. Set to your host user's gid (`id -g`). |
 
@@ -425,12 +441,13 @@ Stages 0–8 are the app. Stage 9 is a menu, not a queue.
 - **7** — object storage with presigned upload and authenticated reads
 - **8** — dedup, rename/move, quota, backups, import/export (restore drills deferred)
 - **9** — plugins and integrations ✓ shipped (Lua sandbox, tokens, webhooks, bus)
+- **Encryption at rest** (#93) — phase 1 ✓ shipped: per-notebook, opt-in, notes/trash/local attachments, offline `noteroot decrypt`. Phase 2 open: scrub or rewrite pre-enable git history, encrypt the search index/`state.db`/drafts/caches/`platform.db`, S3 blobs, password change and key rotation
 
 ### Deferred
 
 Everything below is deliberately out of scope until the core is good:
 
-- End-to-end encryption — plaintext plus disk and backup encryption covers a self-hosted threat model, and `zk` would roughly double the code paths
+- End-to-end (zero-knowledge) encryption — the server must read notes to render, index and commit them, so `zk` would roughly double the code paths. Per-notebook [encryption at rest](#encryption-at-rest) covers the stolen-disk/backup case instead; it does not defend against a compromised running server
 - Note sharing and a public wiki view
 - AI features, embeddings, and vector search
 - Local-first replication — a crash pad covers the realistic loss cases
@@ -443,6 +460,7 @@ Everything below is deliberately out of scope until the core is good:
 - A block-based editor
 - Native desktop or mobile clients
 - Absorbing other tools — Karakeep stays Karakeep, it just syncs in
+- Recovering a forgotten encryption password — no escrow, no reset; keep the password (or a `noteroot decrypt` copy) safe
 
 ## Decisions
 
@@ -451,6 +469,7 @@ Architecture decisions live in `docs/adr/`:
 - `0001` — no local-first
 - `0002` — `state.db` is rebuildable
 - `0003` — local storage and the consolidated app directory
+- `0004` — per-notebook encryption at rest
 
 Full reference: `docs/architecture.md`. Also `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 

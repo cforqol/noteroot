@@ -76,6 +76,45 @@ is never a service credential. Every route above answers `423 Locked`
 the response. `internal/httpapi/api_lock_audit_test.go` asserts this for
 every route in the table with a token holding every scope.
 
+## Encrypted notebooks
+
+A notebook can be encrypted at rest (#93, [ADR 0004](adr/0004-encryption-at-rest.md)).
+This is not the content lock above. The key comes from a notebook password
+that only a person can supply; **a token cannot unlock, lock, enable or
+disable encryption**, and none of the routes below is on the bearer surface.
+
+While an encrypted notebook is **locked**, and while a conversion
+(enable/disable) is **running**, every non-GET request to it is refused with
+`423` and `Retry-After` on `/n/{slug}/...`, `/api/v1/n/{slug}/...` and
+`/hooks/{slug}/{name}`. A locked notebook's reads answer
+`423 {"code":"encryption_locked"}`; the content lock also answers 423 but
+without that `code`, so clients should branch on it. Search answers 423 while
+locked, `GET .../note/diff` answers 409 for an encrypted notebook, and
+reference scans and export abort when locked instead of returning empty
+results. After a server restart every encrypted notebook is locked until a
+person unlocks it, so a service using a token sees 423 until then.
+
+Session routes (forward-auth + CSRF, like other mutations; not behind the
+notebook circuit breaker):
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, job}`; `job` is `{state: running\|done\|failed, direction, done, total, error}` |
+| `GET` | `/n/{slug}/encryption/estimate` | — | `{noteFiles, notesBytes, resourceFiles, resourcesBytes, estimatedSeconds}` |
+| `POST` | `/n/{slug}/encryption/enable` | `{password}` | `202`, runs as a background job; password >= 8 chars; `409` if already encrypted or busy |
+| `POST` | `/n/{slug}/encryption/unlock` | `{password}` | `403` wrong password; `429` + `Retry-After: 60` after 5 failures in a minute |
+| `POST` | `/n/{slug}/encryption/lock` | — | drops the key from memory |
+| `POST` | `/n/{slug}/encryption/disable` | `{password, confirm: true}` | `202`, background job |
+| `POST` | `/n/{slug}/encryption/resume` | `{password}` | restarts an interrupted conversion; the password is needed unless already unlocked |
+
+A failed job reports `stopped at <notebook-relative path>: <reason>`; absolute
+paths are never in the response. Passwords and keys are never logged. Enable
+and disable are recorded in the audit trail as `encryption.enabled` and
+`encryption.disabled`.
+
+Without the server, `noteroot decrypt <notebook-dir> --out <dir>` writes a
+decrypted copy (see [architecture.md](architecture.md) §12a).
+
 ## Credentials at rest
 
 Token secrets and lock passwords are verify-only, so they are stored as
@@ -87,7 +126,8 @@ for the whole application belong to #88.
 ## Errors and limits
 
 JSON `{"error": "..."}` bodies. `404` unknown notebook or note, `409`
-conflict, `423` locked, `503` + `Retry-After` while the notebook's circuit
+conflict, `423` locked (content lock, or an encrypted notebook that is
+locked or converting — see above), `503` + `Retry-After` while the notebook's circuit
 breaker is open, `507` over quota. Every response has an `X-Request-Id`;
 quote it when reporting a problem, it ties the response to the server log.
 

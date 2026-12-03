@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/resources"
 	"noteroot/internal/state"
@@ -848,7 +849,10 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		scanned++
-		data, rerr := os.ReadFile(path)
+		data, rerr := v.ReadFile(path)
+		if errors.Is(rerr, crypt.ErrLocked) {
+			return rerr
+		}
 		if rerr != nil {
 			return nil
 		}

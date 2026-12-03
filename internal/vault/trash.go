@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"noteroot/internal/crypt"
 	"os"
 	"path"
 	"path/filepath"
@@ -78,7 +79,10 @@ func (t *Trash) Put(rel string, opts WriteOpts) ([]TrashEntry, error) {
 	}
 
 	if opts.BaseSha != "" {
-		cur, err := os.ReadFile(target)
+		cur, err := t.vault.ReadFile(target)
+		if errors.Is(err, crypt.ErrLocked) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, ErrConflict
 		}
@@ -152,7 +156,7 @@ func (t *Trash) move(abs, rel, actor string) (TrashEntry, error) {
 	if err != nil {
 		return TrashEntry{}, err
 	}
-	sum, err := shaFile(abs)
+	sum, err := t.shaFile(abs)
 	if err != nil {
 		return TrashEntry{}, err
 	}
@@ -187,8 +191,8 @@ func (t *Trash) move(abs, rel, actor string) (TrashEntry, error) {
 	return e, nil
 }
 
-func shaFile(abs string) (string, error) {
-	b, err := os.ReadFile(abs)
+func (t *Trash) shaFile(abs string) (string, error) {
+	b, err := t.vault.ReadFile(abs)
 	if err != nil {
 		return "", err
 	}
@@ -257,7 +261,7 @@ func (t *Trash) Read(name string) (TrashEntry, []byte, error) {
 	if !validName(name) {
 		return TrashEntry{}, nil, errors.New("invalid trash name")
 	}
-	b, err := os.ReadFile(filepath.Join(t.dir, name))
+	b, err := t.vault.ReadFile(filepath.Join(t.dir, name))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return TrashEntry{}, nil, ErrNotFound

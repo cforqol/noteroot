@@ -359,6 +359,9 @@ a write can land (ADR 0001).
   service worker it just registered, so the app saves that one itself
   instead of relying on the worker — you don't need to reload or reopen a
   note a second time for it to count as cached.
+- **Encrypted notebooks.** Enabling or locking encryption at rest (Settings
+  → Encryption, #93) purges the notebook's offline copies; while the notebook
+  is unlocked, notes you open are cached like any others.
 - **Locked content is never kept.** A note behind a content lock — its own,
   its folder's or the notebook's — is not saved for offline reading even
   while you have it unlocked, and setting or re-engaging a lock discards the

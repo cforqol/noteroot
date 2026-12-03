@@ -456,7 +456,8 @@ writes timestamped `<stamp>-vault.bundle` and `<stamp>-state.db` (with a
 There is no manifest file on disk — the run manifest (paths, SHAs, partial
 failures in `Errors`) is the HTTP response body. Partial failures (non-git
 vault, state.db absent) still return 200 with the partial manifest. Restic /
-remote targets deferred to v2.
+remote targets deferred to v2. In an encrypted notebook (§12a) the bundle
+holds ciphertext only for commits made after encryption was enabled.
 
 ## 12. Import/export
 
@@ -465,7 +466,87 @@ remote targets deferred to v2.
 `file` field. Staged: all entries validated before any writes. Per-item
 isolation: one bad entry (bad path, non-.md, escaping vault) is recorded as
 `"error"` without aborting others. Idempotent by SHA-256: identical content
-returns `"skipped"`. `?dry_run=true` classifies without writing.
+returns `"skipped"`. `?dry_run=true` classifies without writing. Exporting an
+unlocked encrypted notebook (§12a) yields plaintext; a locked one aborts.
+
+## 12a. Encryption at rest
+
+Optional, per notebook (#93, [ADR 0004](adr/0004-encryption-at-rest.md)).
+Not the content lock (`internal/state/contentlock.go`), which is a UI-only
+gate and leaves the bytes plaintext.
+
+*Packages.* `internal/crypt` holds the file format, the argon2id key
+derivation, the key check and the in-memory keyring (`crypt.Keys`).
+`internal/vault` (`crypt.go`) and `internal/resources` (`LocalStore`) call it
+on their read and write paths. `internal/notebooks` owns the manifest table,
+conversion (`convert.go`), enable/unlock (`encryption.go`) and offline decrypt
+(`decrypt.go`). `internal/httpapi/encryption.go` is the HTTP surface.
+Frontend: `web/lib/encryption.js`, `web/lib/notes-api.js`, Settings →
+Encryption (`#set-encryption`).
+
+*File format.* `NRENC\0` magic, version byte `1`, a 16-byte nonce prefix,
+then 64 KiB plaintext chunks sealed with XChaCha20-Poly1305. Nonce = prefix ||
+chunk counter; AAD = header plus a final-chunk flag, so reorder, truncation
+and cross-file moves fail authentication.
+
+*Key.* argon2id from the notebook password (defaults t=3, 64 MiB, 4 threads,
+16-byte salt; `MinPasswordLen` 8). `notebook.toml` gains an `[encryption]`
+table: `enabled`, `pending` (`"encrypt"`/`"decrypt"` while a run is
+unfinished), `salt`, `kdf_time`, `kdf_memory_kib`, `kdf_threads` and
+`key_check` (base64 HMAC-SHA256), which separates a wrong password from
+corruption. Neither password nor key is on disk. The keyring is keyed by
+vault root and resources root and lives in memory only; a restart locks every
+notebook.
+
+*Transparent layer.* `vault.Vault` and `resources.LocalStore` seal on write and
+open on read when their root is in the keyring; otherwise they return
+`crypt.ErrLocked` (HTTP 423, code `encryption_locked`). Covered: vault notes,
+trash notes (`.md`), resource blobs. Plaintext files inside an enabled
+notebook stay readable, so an interrupted conversion loses nothing. The
+resource sha is that of the plaintext, so dedup is unchanged. S3-backed blobs
+are not converted.
+
+*Conversion.* `crypt.ConvertFile` rewrites one file atomically (temp, fsync,
+rename; mode and mtime kept; idempotent). `notebooks.ConvertNotebook` repeats
+passes until a pass changes nothing (max 5), honours cancel (server shutdown)
+and resume, and reports failure as `stopped at <relative path>: <reason>`.
+The manifest `pending` marker survives a restart; `POST .../resume` finishes
+the run. Non-GET requests to the notebook are refused with 423 +
+`Retry-After` while it converts and while an encrypted notebook is locked, on
+`/n/`, `/api/v1/n/` and `/hooks/`. Search answers 423 while locked; note diff
+answers 409 for encrypted notebooks; reference scans and export abort when
+locked rather than returning empty results. Routes: see [api.md](api.md).
+Unlock is throttled to 5 failures per minute (429, `Retry-After: 60`).
+
+*Offline recovery.* `noteroot decrypt <notebook-dir> --out <dir>
+[--password-file f]` (password also from `$NOTEROOT_ENCRYPTION_PASSWORD` or
+one line on stdin) writes a decrypted copy of `vault/`, `trash/` and
+`resources/` without the server and without touching the source; it refuses
+a non-empty output directory or one inside the notebook.
+
+*Logging.* Info: `encryption enable started`, `encryption disable started`,
+`encryption resume started`, `encryption conversion finished`, `notebook
+unlocked`, `notebook locked`. Warn: `encryption unlock rejected`, `encryption
+unlock throttled`. Error: `encryption conversion failed`, `encryption enable
+failed`, … Debug: each pass and each refused write. Fields: `notebook`,
+`request_id`, `direction`, `files_changed`, `duration_ms`. Passwords and keys
+are never logged (asserted by tests). Audit events: `encryption.enabled`,
+`encryption.disabled`.
+
+*Not covered (phase 2).* Git history written before enable stays plaintext in
+`.git` (new commits hold ciphertext, so note diff is unavailable); the search
+index (`index.db`), `state.db`, drafts, the image transform cache and
+thumbnails, plugin/integration data, `platform.db`, file names, tree
+structure and sizes are plaintext. While unlocked, plaintext and the key are in
+server memory. The browser's offline cache is purged on enable and on lock, but
+an unlocked session caches notes. Exporting an unlocked notebook yields
+plaintext (and `.git` when included); backups hold ciphertext only for commits
+made after enable. A forgotten password is unrecoverable; there is no key
+rotation or password change yet.
+
+*Tests.* Go unit, component and integration tests in `crypt`, `vault`,
+`resources`, `notebooks`, `httpapi` and `cmd/noteroot`; jest unit tests in
+`web/__tests__/unit/encryption.test.js`.
 
 ## 13–15. Security, operations, future
 

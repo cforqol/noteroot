@@ -1,0 +1,129 @@
+import { jest } from '@jest/globals';
+import {
+  encryptionStatus, encryptionEstimate, enableEncryption, unlockEncryption,
+  lockEncryption, disableEncryption, resumeEncryption,
+} from '../../lib/notes-api.js';
+import {
+  describeEncryption, describeJob, describeEstimate, formatDuration, isEncryptionLocked, MIN_PASSWORD_LEN,
+} from '../../lib/encryption.js';
+import { setOnline } from '../../lib/offline.js';
+
+afterEach(() => setOnline(true));
+
+function mockFetch(responses) {
+  const calls = [];
+  const f = jest.fn(async (url, init) => {
+    calls.push({ url, init });
+    const next = responses.shift() ?? { status: 200, body: {} };
+    return {
+      ok: next.status >= 200 && next.status < 300,
+      status: next.status,
+      statusText: '',
+      headers: { get: () => '' },
+      json: async () => next.body,
+      clone() { return this; },
+    };
+  });
+  f.calls = calls;
+  return f;
+}
+
+describe('encryption API client', () => {
+  test('status and estimate are plain GETs', async () => {
+    const f = mockFetch([{ status: 200, body: { enabled: false } }, { status: 200, body: { noteFiles: 2 } }]);
+    expect(await encryptionStatus('my nb', f)).toEqual({ enabled: false });
+    expect((await encryptionEstimate('nb', f)).noteFiles).toBe(2);
+    expect(f.calls[0].url).toBe('/n/my%20nb/encryption');
+    expect(f.calls[0].init.method).toBe('GET');
+    expect(f.calls[1].url).toBe('/n/nb/encryption/estimate');
+  });
+
+  test('enable/unlock/resume POST the password as JSON', async () => {
+    const f = mockFetch([{ status: 202, body: {} }, { status: 200, body: {} }, { status: 202, body: {} }]);
+    await enableEncryption('nb', 'pw-one-two', f);
+    await unlockEncryption('nb', 'pw-one-two', f);
+    await resumeEncryption('nb', 'pw-one-two', f);
+    expect(f.calls.map((c) => c.url)).toEqual([
+      '/n/nb/encryption/enable', '/n/nb/encryption/unlock', '/n/nb/encryption/resume',
+    ]);
+    for (const c of f.calls) {
+      expect(c.init.method).toBe('POST');
+      expect(c.init.headers['Content-Type']).toBe('application/json');
+      expect(JSON.parse(c.init.body)).toEqual({ password: 'pw-one-two' });
+    }
+  });
+
+  test('disable always sends confirm: true', async () => {
+    const f = mockFetch([{ status: 202, body: {} }]);
+    await disableEncryption('nb', 'pw-one-two', f);
+    expect(JSON.parse(f.calls[0].init.body)).toEqual({ password: 'pw-one-two', confirm: true });
+  });
+
+  test('lock POSTs with no password', async () => {
+    const f = mockFetch([{ status: 200, body: {} }]);
+    await lockEncryption('nb', f);
+    expect(f.calls[0].url).toBe('/n/nb/encryption/lock');
+    expect(f.calls[0].init.body).toBeUndefined();
+  });
+
+  test('errors carry status and the encryption code', async () => {
+    const f = mockFetch([
+      { status: 403, body: { error: 'wrong password' } },
+      { status: 423, body: { error: 'notebook is locked', code: 'encryption_locked' } },
+    ]);
+    await expect(unlockEncryption('nb', 'x', f)).rejects.toMatchObject({ status: 403, message: 'wrong password' });
+    await expect(encryptionStatus('nb', f)).rejects.toMatchObject({ status: 423, code: 'encryption_locked' });
+  });
+
+  test('mutations are refused offline', async () => {
+    setOnline(false);
+    const f = mockFetch([]);
+    await expect(enableEncryption('nb', 'pw-one-two', f)).rejects.toThrow();
+    expect(f.calls).toHaveLength(0);
+  });
+});
+
+describe('encryption display helpers', () => {
+  test('describeEncryption', () => {
+    expect(describeEncryption(null)).toMatch(/open a notebook/i);
+    expect(describeEncryption({ enabled: false })).toMatch(/not encrypted/i);
+    expect(describeEncryption({ enabled: true, locked: false })).toMatch(/encrypted.*unlocked/i);
+    expect(describeEncryption({ enabled: true, locked: true })).toMatch(/locked/i);
+    expect(describeEncryption({ enabled: true, locked: false, pending: 'encrypt' })).toMatch(/unfinished.*encrypt/i);
+    expect(describeEncryption({ enabled: true, locked: false, pending: 'decrypt' })).toMatch(/unfinished.*decrypt/i);
+  });
+
+  test('describeJob', () => {
+    expect(describeJob(null)).toBe('');
+    expect(describeJob({ state: 'running', direction: 'encrypt', done: 3, total: 10 })).toBe('Encrypting… 3 of 10 files');
+    expect(describeJob({ state: 'running', direction: 'decrypt', done: 0, total: 0 })).toBe('Decrypting…');
+    expect(describeJob({ state: 'done', direction: 'encrypt', done: 10, total: 10 })).toBe('Finished encrypting 10 files.');
+    expect(describeJob({ state: 'done', direction: 'decrypt', done: 1, total: 1 })).toBe('Finished decrypting 1 file.');
+    expect(describeJob({ state: 'failed', direction: 'encrypt', error: 'stopped at vault/a.md: i/o error' }))
+      .toBe('Encrypting stopped: stopped at vault/a.md: i/o error');
+  });
+
+  test('describeEstimate and formatDuration', () => {
+    expect(formatDuration(0.2)).toBe('under a second');
+    expect(formatDuration(1)).toBe('about 1 second');
+    expect(formatDuration(45)).toBe('about 45 seconds');
+    expect(formatDuration(90)).toBe('about 2 minutes');
+    expect(formatDuration(3 * 3600)).toBe('about 3 hours');
+    const t = describeEstimate({ noteFiles: 2, notesBytes: 2048, resourceFiles: 1, resourcesBytes: 5 * 1024 * 1024, estimatedSeconds: 30 });
+    expect(t).toContain('2 notes');
+    expect(t).toContain('2.0 KB');
+    expect(t).toContain('1 attachment');
+    expect(t).toContain('5.0 MB');
+    expect(t).toContain('about 30 seconds');
+  });
+
+  test('isEncryptionLocked recognises only the encryption 423', () => {
+    expect(isEncryptionLocked({ status: 423, code: 'encryption_locked' })).toBe(true);
+    expect(isEncryptionLocked({ status: 423, message: 'locked' })).toBe(false);
+    expect(isEncryptionLocked(null)).toBe(false);
+  });
+
+  test('min password length matches the server', () => {
+    expect(MIN_PASSWORD_LEN).toBe(8);
+  });
+});

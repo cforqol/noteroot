@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/git"
 	rlog "noteroot/internal/log"
 	"noteroot/internal/markdown"
@@ -625,6 +626,7 @@ func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook,
 	tw := tar.NewWriter(gz)
 
 	vaultRoot := nb.Layout.Vault()
+	v := vault.Open(vaultRoot)
 	walkErr := filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -637,7 +639,10 @@ func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook,
 		if vault.Ignored(rel) || !vault.IsNote(rel) {
 			return nil
 		}
-		content, readErr := os.ReadFile(p)
+		content, readErr := v.ReadFile(p)
+		if errors.Is(readErr, crypt.ErrLocked) {
+			return readErr
+		}
 		if readErr != nil {
 			return nil
 		}

@@ -22,6 +22,7 @@ async function failure(r) {
   const err = new Error(data.error || r.statusText || `request failed (${r.status})`);
   err.status = r.status;
   err.currentSha = data.currentSha;
+  err.code = data.code;
   return err;
 }
 
@@ -539,4 +540,55 @@ export function getDiff(slug, path, from, to, f) {
   q.set('from', from);
   q.set('to', to);
   return request('GET', `/n/${enc(slug)}/note/diff?${q}`, {}, f);
+}
+
+// --- Encryption at rest (Settings → Encryption) ---
+// Distinct from the content lock above: this encrypts the files on the
+// server's disk. Passwords go in the request body only.
+
+/** `{enabled, locked, pending, job}` for the notebook. */
+export function encryptionStatus(slug, f) {
+  return request('GET', `/n/${enc(slug)}/encryption`, {}, f);
+}
+
+/** What a conversion would touch: file counts, plaintext bytes, seconds. */
+export function encryptionEstimate(slug, f) {
+  return request('GET', `/n/${enc(slug)}/encryption/estimate`, {}, f);
+}
+
+function postPassword(slug, action, extra, f) {
+  return request('POST', `/n/${enc(slug)}/encryption/${action}`, {
+    headers: JSON_TYPE,
+    body: JSON.stringify(extra),
+  }, f);
+}
+
+/** Start encrypting the notebook with a new password (runs in the background). */
+export async function enableEncryption(slug, password, f) {
+  const reply = await postPassword(slug, 'enable', { password }, f);
+  // Whatever was cached for offline reading before is plaintext.
+  await purgeOfflineNotebook(slug);
+  return reply;
+}
+
+/** Load the key into server memory. A wrong password rejects with status 403. */
+export function unlockEncryption(slug, password, f) {
+  return postPassword(slug, 'unlock', { password }, f);
+}
+
+/** Wipe the key from server memory. */
+export async function lockEncryption(slug, f) {
+  const reply = await request('POST', `/n/${enc(slug)}/encryption/lock`, {}, f);
+  await purgeOfflineNotebook(slug);
+  return reply;
+}
+
+/** Start decrypting the notebook back to plain files. */
+export function disableEncryption(slug, password, f) {
+  return postPassword(slug, 'disable', { password, confirm: true }, f);
+}
+
+/** Resume an interrupted or failed conversion. */
+export function resumeEncryption(slug, password, f) {
+  return postPassword(slug, 'resume', { password }, f);
 }

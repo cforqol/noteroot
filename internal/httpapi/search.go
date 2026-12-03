@@ -21,6 +21,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
+	if nb.Manifest.Encrypted() && !s.reg.Unlocked(slug) {
+		// index.db holds plaintext snippets; never answer from it while locked.
+		writeEncryptionLocked(w)
+		return
+	}
 	v := vault.Open(nb.Layout.Vault())
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {

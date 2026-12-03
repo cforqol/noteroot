@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/frontmatter"
 	"noteroot/internal/git"
 	"noteroot/internal/index"
@@ -275,6 +276,10 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 // and request id, because the client only ever sees a generic message
 // (publicError) and statusFor maps the unknown to a 4xx.
 func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, crypt.ErrLocked) {
+		writeEncryptionLocked(w)
+		return
+	}
 	if !isSentinel(err) {
 		s.log.Warn("vault operation failed", "err", err, "method", r.Method,
 			"notebook", r.PathValue("slug"), "path", r.URL.Query().Get("path"),
@@ -287,7 +292,7 @@ func isSentinel(err error) bool {
 	for _, sentinel := range []error{
 		vault.ErrNotFound, vault.ErrNotFile, vault.ErrEscapes,
 		vault.ErrTooLarge, vault.ErrConflict, vault.ErrOccupied,
-		state.ErrLocked, state.ErrNoLock,
+		state.ErrLocked, state.ErrNoLock, crypt.ErrLocked,
 	} {
 		if errors.Is(err, sentinel) {
 			return true
@@ -300,6 +305,8 @@ func statusFor(err error) int {
 	switch {
 	case errors.Is(err, vault.ErrNotFound), errors.Is(err, vault.ErrNotFile):
 		return http.StatusNotFound
+	case errors.Is(err, crypt.ErrLocked):
+		return http.StatusLocked
 	case errors.Is(err, vault.ErrEscapes):
 		return http.StatusForbidden
 	case errors.Is(err, vault.ErrTooLarge):
@@ -314,6 +321,9 @@ func statusFor(err error) int {
 // wrapped Rel validations echoing segments) is replaced with a generic
 // string so filesystem layout never leaks. Detail goes to the log.
 func publicError(err error) string {
+	if errors.Is(err, crypt.ErrLocked) {
+		return "notebook is locked"
+	}
 	for _, sentinel := range []error{
 		vault.ErrNotFound, vault.ErrNotFile, vault.ErrEscapes,
 		vault.ErrTooLarge, vault.ErrConflict, vault.ErrOccupied,
@@ -418,6 +428,12 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isGitHash(from) || !isGitHash(to) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hash"})
+		return
+	}
+	if nb.Manifest.Encrypted() {
+		// Commits hold ciphertext (and, until history is rewritten, the
+		// plaintext from before encryption); a diff would be noise or a leak.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "diff is not available for encrypted notebooks"})
 		return
 	}
 	if !s.lockGuard(w, r, slug, path) {

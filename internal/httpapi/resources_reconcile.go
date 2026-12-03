@@ -3,13 +3,14 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/resources"
 	"noteroot/internal/vault"
@@ -39,7 +40,10 @@ func referencedSHAs(ctx context.Context, v *vault.Vault, slug string) (map[strin
 			return nil
 		}
 		scanned++
-		data, rerr := os.ReadFile(path)
+		data, rerr := v.ReadFile(path)
+		if errors.Is(rerr, crypt.ErrLocked) {
+			return rerr
+		}
 		if rerr != nil {
 			return nil
 		}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"noteroot/internal/config"
+	"noteroot/internal/crypt"
 	"noteroot/internal/git"
 	"noteroot/internal/index"
 	"noteroot/internal/integrations"
@@ -75,6 +76,14 @@ type Server struct {
 
 	stopGC     func()
 	stopBackup func()
+
+	// Encryption at rest (#93): conversion jobs, and the KDF parameter
+	// source (swapped for a cheap one in tests).
+	enc       *encManager
+	encParams func() (crypt.Params, error)
+	encCtx    context.Context
+	encCancel context.CancelFunc
+	encWG     sync.WaitGroup
 }
 
 func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
@@ -98,6 +107,9 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	git.SetLogger(log)
 	resources.SetLogger(log)
 	s := &Server{cfg: cfg, log: log, reg: reg, recentLogs: recentLogs, plat: platform.NewManager(log)}
+	s.enc = newEncManager()
+	s.encParams = crypt.NewParams
+	s.encCtx, s.encCancel = context.WithCancel(context.Background())
 	s.clientErrs = &windowLimiter{now: time.Now}
 	if tr, err := cfg.BuildTransport(); err != nil {
 		log.Error("custom TLS transport failed, falling back to default", "err", err)
@@ -182,6 +194,15 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 
 	// Content locks (advisory UI password gate; distinct from the edit
 	// locks above). Status and unlock are reads/mutations on state only.
+	// Encryption at rest (#93). Plain auth, not nbAuth: like notebook
+	// management, these must stay reachable when the breaker has tripped.
+	mux.Handle("GET /n/{slug}/encryption", auth(s.encryptionStatus))
+	mux.Handle("GET /n/{slug}/encryption/estimate", auth(s.encryptionEstimate))
+	mux.Handle("POST /n/{slug}/encryption/enable", mutating(s.enableEncryption))
+	mux.Handle("POST /n/{slug}/encryption/unlock", mutating(s.unlockEncryption))
+	mux.Handle("POST /n/{slug}/encryption/lock", mutating(s.lockEncryption))
+	mux.Handle("POST /n/{slug}/encryption/disable", mutating(s.disableEncryption))
+	mux.Handle("POST /n/{slug}/encryption/resume", mutating(s.resumeEncryption))
 	mux.Handle("GET /n/{slug}/contentlock", nbAuth(s.contentLockStatus))
 	mux.Handle("PUT /n/{slug}/contentlock", nbMutating(s.setContentLock))
 	mux.Handle("DELETE /n/{slug}/contentlock", nbMutating(s.deleteContentLock))
@@ -338,7 +359,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		extraConnect = append(extraConnect, o)
 	}
 	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
-	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), SharedArrayBuffer, secHdrs, Gzip)
+	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), s.conversionGuard, SharedArrayBuffer, secHdrs, Gzip)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,
@@ -396,6 +417,10 @@ func (s *Server) purgeNotebookTrash(nb *notebooks.Notebook) int {
 func (s *Server) ListenAndServe() error { return s.http.ListenAndServe() }
 func (s *Server) Shutdown(ctx context.Context) error {
 	err := s.http.Shutdown(ctx)
+	// Stop conversions between files; the manifest's pending marker lets
+	// the next start resume them.
+	s.encCancel()
+	s.encWG.Wait()
 	s.flushGit()
 	if s.stopGC != nil {
 		s.stopGC()

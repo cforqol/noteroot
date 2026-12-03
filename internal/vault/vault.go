@@ -43,7 +43,7 @@ func (v *Vault) Stat(rel string) (int64, time.Time, error) {
 		}
 		return 0, time.Time{}, err
 	}
-	return fi.Size(), fi.ModTime(), nil
+	return v.plainSize(abs, fi.Size()), fi.ModTime(), nil
 }
 
 // Read returns the contents of a vault-relative path.
@@ -70,7 +70,7 @@ func (v *Vault) Read(rel string) ([]byte, error) {
 	if fi.Size() > MaxReadBytes {
 		return nil, ErrTooLarge
 	}
-	return os.ReadFile(abs)
+	return v.ReadFile(abs)
 }
 
 // resolve maps a cleaned vault-relative path to an absolute path and
@@ -174,7 +174,7 @@ func (v *Vault) Tree() (*Node, error) {
 		parent.Children = append(parent.Children, &Node{
 			Name:    d.Name(),
 			Path:    rel,
-			Size:    fi.Size(),
+			Size:    v.plainSize(abs, fi.Size()),
 			ModTime: fi.ModTime().Unix(),
 		})
 		return nil

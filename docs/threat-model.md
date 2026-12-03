@@ -11,6 +11,7 @@ consequences for design decisions elsewhere.
 | Note identity (frontmatter `id`) | High — links break without it |
 | Resources (`resources/`) | Medium — usually recoverable |
 | Secrets (integration tokens) | Medium |
+| Notebook encryption password / unlocked key (opt-in, #93) | High — loss makes an encrypted notebook unreadable; exposure of the in-memory key exposes it |
 | Git history | High — the primary recovery mechanism |
 | `state.db` | Low — rebuildable |
 
@@ -23,9 +24,13 @@ consequences for design decisions elsewhere.
    access" below. A client that reaches noteroot without going through the
    proxy can forge `X-Auth-User`; `NOTEROOT_TRUSTED_PROXIES` closes that.
 3. **Disk theft / decommissioned hardware** — partially mitigated. LUKS at
-   rest is the operator's job; backups are plaintext local files
-   (encrypted offsite backup is deferred), so anyone holding the disk
-   holds the notes.
+   rest is the operator's job. A notebook with encryption at rest enabled
+   (#93, [ADR 0004](adr/0004-encryption-at-rest.md)) stores its notes and
+   local attachments as ciphertext, so a stolen disk, volume snapshot or
+   backup taken after enable does not yield them without the notebook
+   password. Everything not encrypted (see "Encryption at rest" below) and
+   every notebook that has not opted in remains plaintext, and backups are
+   plaintext local files (encrypted offsite backup is deferred).
 4. **Malicious or buggy plugin** — sandboxed Lua, declared permissions,
    read-only by default, no filesystem, no `os.execute`, no network
    access at all, audit log, per-plugin circuit breaker.
@@ -47,8 +52,11 @@ consequences for design decisions elsewhere.
 
 ## Explicitly out of scope
 
-- **Hostile server operator.** We are the operator. This is the primary reason
-  `zk` (zero-knowledge) is deferred.
+- **Hostile server operator, or a compromised running server.** We are the
+  operator. This is the primary reason `zk` (zero-knowledge) is deferred. It
+  also bounds encryption at rest: while a notebook is unlocked, its key and
+  plaintext are in server memory and anyone who controls the process (or can
+  read its memory) has them.
 - **Multi-user isolation.** One user, one trust domain.
 - **Public sharing.** Everything is private; note and resource routes require auth.
 - **Supply chain.** Go modules are pinned via `go.sum` but not vendored.
@@ -56,12 +64,41 @@ consequences for design decisions elsewhere.
 
 ## Consequences
 
-- `zk` is deferred; at-rest encryption plus encrypted backups are sufficient
-  for the stated adversary set. Revisit if the server moves to a shared host.
-- Backups are plaintext and local-only today; they must be encrypted
-  (or kept on encrypted storage) because a stolen disk yields them with
-  the notes. Encrypted offsite backup is deferred work, not a shipped
-  mitigation.
+- `zk` is deferred. Per-notebook encryption at rest (below) plus encrypted
+  storage for everything it does not cover is the answer for the stated
+  adversary set. Revisit if the server moves to a shared host.
+- Backups are plaintext and local-only today unless the notebook has
+  encryption at rest enabled, and then only commits made after enable are
+  ciphertext; keep them on encrypted storage because a stolen disk yields
+  them with the notes. Encrypted offsite backup is deferred work, not a
+  shipped mitigation.
+- Encryption at rest (#93, [ADR 0004](adr/0004-encryption-at-rest.md)) is an
+  opt-in, per-notebook control and **not** the content lock (a UI gate; the
+  bytes stay plaintext).
+  - *Protects against:* theft of the disk, a volume snapshot or a backup of
+    the notebook's files taken after enable. Notes (vault and trash) and
+    local resource blobs are XChaCha20-Poly1305 ciphertext; the key is
+    derived with argon2id from a password that is never stored, only a key
+    check (HMAC) is. Tampering, reordering, truncation and cross-file moves of
+    ciphertext are detected. A wrong password is distinguishable from
+    corruption; unlock attempts are throttled (5 failures per minute).
+  - *Does not protect against:* a compromised or hostile running server
+    while the notebook is unlocked (plaintext and key are in memory; the key
+    is dropped on lock or restart); anyone who obtains the password.
+  - *Not covered yet (phase 2, #93 stays partly open):* git history written
+    before enable stays plaintext in `.git` (only new commits are
+    ciphertext); `index.db` (the search index), `state.db`, drafts, the image
+    transform cache and thumbnails, plugin and integration data and
+    `platform.db` are plaintext; file names, tree structure and sizes are
+    visible; S3-backed blobs are not converted; an unlocked browser session
+    caches notes (the offline cache is purged on enable and lock); an
+    export of an unlocked notebook contains plaintext, and `.git` if
+    included.
+  - *Operational:* a forgotten password is unrecoverable; there is no key
+    rotation or password change yet. `noteroot decrypt` makes a plaintext
+    copy offline and so must be run on trusted storage. Passwords and keys
+    are never logged (tested); a conversion failure names only a
+    notebook-relative path.
 - The identity map is derived, so corrupting it degrades to git-based repair
   rather than breaking links outright.
 - Plugins are untrusted by default even though we write them — the sandbox is
