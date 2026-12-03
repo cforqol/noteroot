@@ -141,6 +141,10 @@ func (x *Index) build(ctx context.Context, v *vault.Vault) (Stats, error) {
 		_ = tx.Rollback()
 		return Stats{}, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM doc_tags`); err != nil {
+		_ = tx.Rollback()
+		return Stats{}, err
+	}
 	for _, d := range docs {
 		if err := insertDoc(ctx, tx, d); err != nil {
 			_ = tx.Rollback()
@@ -234,6 +238,10 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 			return Stats{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_path = ?`, p); err != nil {
+			_ = tx.Rollback()
+			return Stats{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM doc_tags WHERE path = ?`, p); err != nil {
 			_ = tx.Rollback()
 			return Stats{}, err
 		}
@@ -414,6 +422,7 @@ type doc struct {
 	id      string
 	aliases string
 	tags    string
+	tagList []string // normalized, de-duplicated, for doc_tags
 	body    string
 	links   []markdown.Wikilink // parsed by the same extension that renders them
 	mtime   int64
@@ -476,6 +485,7 @@ func readOne(v *vault.Vault, n *vault.Node) (doc, bool) {
 		id:      parsed.ID,
 		aliases: strings.Join(aliases, "\n"),
 		tags:    strings.Join(frontmatter.Strings(parsed.Meta, "tags"), " "),
+		tagList: normalizeTags(frontmatter.Strings(parsed.Meta, "tags")),
 		body:    string(parsed.Body),
 		links:   markdown.ExtractWikilinks(parsed.Body),
 		mtime:   n.ModTime,
@@ -489,10 +499,12 @@ func insertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
 		d.path, d.title, d.id, d.aliases, d.mtime, d.size); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO docs_fts(path, title, tags, body) VALUES (?, ?, ?, ?)`,
-		d.path, d.title, d.tags, d.body)
-	return err
+		d.path, d.title, d.tags, d.body); err != nil {
+		return err
+	}
+	return storeTags(ctx, tx, d)
 }
 
 func upsertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
@@ -505,10 +517,62 @@ func upsertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM docs_fts WHERE path = ?`, d.path); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO docs_fts(path, title, tags, body) VALUES (?, ?, ?, ?)`,
-		d.path, d.title, d.tags, d.body)
-	return err
+		d.path, d.title, d.tags, d.body); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM doc_tags WHERE path = ?`, d.path); err != nil {
+		return err
+	}
+	return storeTags(ctx, tx, d)
+}
+
+// normalizeTags trims whitespace and a leading '#', drops empties and
+// duplicates, keeping first-seen order.
+func normalizeTags(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range raw {
+		t = strings.TrimPrefix(strings.TrimSpace(t), "#")
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func storeTags(ctx context.Context, tx *sql.Tx, d doc) error {
+	for _, t := range d.tagList {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO doc_tags(path, tag) VALUES (?, ?)`, d.path, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Tags returns every tag with the notes carrying it (sorted paths), read
+// from the index instead of re-parsing every note.
+func (x *Index) Tags(ctx context.Context) (map[string][]string, error) {
+	rows, err := x.db.QueryContext(ctx, `SELECT tag, path FROM doc_tags ORDER BY tag, path`)
+	if err != nil {
+		return nil, fmt.Errorf("tags: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string][]string{}
+	for rows.Next() {
+		var tag, p string
+		if err := rows.Scan(&tag, &p); err != nil {
+			return nil, fmt.Errorf("tags: %w", err)
+		}
+		out[tag] = append(out[tag], p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("tags: %w", err)
+	}
+	return out, nil
 }
 
 type stored struct {

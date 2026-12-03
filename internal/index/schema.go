@@ -31,6 +31,17 @@ var migrations = []string{
 		PRIMARY KEY (from_path, target)
 	);`,
 	`ALTER TABLE links ADD COLUMN label TEXT NOT NULL DEFAULT '';`,
+	// One row per (note, tag), normalized exactly as the tag list endpoint
+	// shows them. Clearing docs/docs_fts forces the next Update to re-read
+	// every note, which backfills doc_tags for indexes built before it.
+	`CREATE TABLE IF NOT EXISTS doc_tags (
+		path TEXT NOT NULL,
+		tag  TEXT NOT NULL,
+		PRIMARY KEY (path, tag)
+	);
+	CREATE INDEX IF NOT EXISTS doc_tags_tag ON doc_tags(tag);
+	DELETE FROM docs;
+	DELETE FROM docs_fts;`,
 }
 
 func Migrate(ctx context.Context, db *sql.DB) error {
