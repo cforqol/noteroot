@@ -67,6 +67,42 @@ Not on this surface, by design: folder create/move/delete (a path-qualified
 scope cannot describe a whole subtree), notebook create/rename/delete,
 token management, plugins and integrations. Those need a signed-in person.
 
+## Archive import (browser API)
+
+`POST /n/{slug}/import/archive` (#140) imports notes and their attachments
+from a foreign archive (`.zip`, `.rar`, `.7z`, `.tar`, `.tar.gz`/`.tgz`).
+It is a forward-auth route used by the UI (CSRF-protected, not on the bearer
+token surface above); a noteroot export goes through `POST /n/{slug}/import`
+instead.
+
+Query: `dest=<folder>` (target folder inside the notebook, default the root),
+`dry_run=true` (preview, nothing written), `name=<filename>` (original file
+name, used to pick the format when the body is raw). The body is the raw
+archive or a multipart `file` field.
+
+```json
+{"dryRun": true, "format": "zip",
+ "notes": [{"source": "a/b.md", "path": "dest/b.md", "status": "created",
+            "message": "", "attachments": 2, "skippedRefs": 1}],
+ "summary": {"notes": 1, "attachments": 2, "skippedRefs": 1, "errors": 0}}
+```
+
+- Notes are `.md`, `.markdown`, `.txt`, `.html`, `.htm`. A non-markdown note
+  gets a `# <file title>` header followed by the whole original body.
+- Attachment references (markdown links/images and `<img src>`) are resolved
+  relative to the note, then the archive root, then by file name anywhere in
+  the archive, so the resource folder can have any name. Resolved files are
+  uploaded through the normal resource pipeline (policy, quota, dedup,
+  journal) and the reference is rewritten to the resource link. A reference
+  that cannot be resolved is left as written and counted in `skippedRefs`.
+- An existing note is never overwritten: the new note's name gets ` (2)`.
+- Extraction limits: 10000 entries, 50 MiB per entry, 2 GiB total. Path
+  traversal, absolute paths and duplicate entries are rejected; symlinks and
+  OS metadata (`__MACOSX`, `.DS_Store`) are ignored; password-protected
+  archives are rejected. A bad archive writes nothing.
+- Errors: `400` corrupt, unsafe, encrypted or no notes found; `413` too
+  large; `415` unsupported type; plus `423`/`507` as elsewhere.
+
 ## Locked notebooks
 
 A content lock (notebook, folder or note password) is a person's gate and

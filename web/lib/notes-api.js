@@ -469,6 +469,21 @@ export function fetchResourceFromUrl(slug, url, f) {
   return request('POST', `/n/${enc(slug)}/resources/fetch`, { body: JSON.stringify({ url }), headers: JSON_TYPE }, f);
 }
 
+/**
+ * Import a zip, rar, 7z, tar or tar.gz of notes from another app (#140).
+ * Every note lands under `dest` (a folder, "" for the root); attachments
+ * are uploaded and their links rewritten. `dryRun` previews without
+ * writing. Resolves to {dryRun, format, notes[], summary}.
+ */
+export function importForeignArchive(slug, file, { dest = '', dryRun = false } = {}, f) {
+  const q = new URLSearchParams({ name: file.name || '' });
+  if (dest) q.set('dest', dest);
+  if (dryRun) q.set('dry_run', 'true');
+  return request('POST', `/n/${enc(slug)}/import/archive?${q}`, {
+    body: file, headers: { 'Content-Type': 'application/octet-stream' },
+  }, f);
+}
+
 /** Vault-relative paths of every note that links to a resource. */
 export function listResourceRefs(slug, sha, f) {
   return request('GET', `/n/${enc(slug)}/resources/${enc(sha)}/refs`, {}, f);

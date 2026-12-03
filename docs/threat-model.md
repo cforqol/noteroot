@@ -49,6 +49,11 @@ consequences for design decisions elsewhere.
    `connect(2)` (defeats DNS rebinding), rejecting loopback/private/
    link-local (including the `169.254.169.254` cloud metadata address)/
    unspecified/multicast ranges; redirects are never followed.
+   Foreign archive import (#140) is another untrusted-input path: archives
+   are extracted with entry-count/size limits (10000 / 50 MiB each / 2 GiB
+   total), path traversal, absolute and duplicate names are rejected,
+   symlinks are ignored, password-protected archives are refused, and
+   nothing is written to the notebook for a rejected archive.
 
 ## Explicitly out of scope
 

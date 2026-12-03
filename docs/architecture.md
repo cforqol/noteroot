@@ -472,6 +472,29 @@ returns `"skipped"`. `?dry_run=true` classifies without writing. Exporting an
 unlocked encrypted notebook (§12a) yields plaintext; a locked one aborts.
 Importing an archive's git bundle into an encrypted notebook skips the history.
 
+**Foreign archive import** (#140) — `POST /n/{slug}/import/archive` imports
+notes and attachments from `.zip`/`.rar`/`.7z`/`.tar`/`.tar.gz` files that are
+not noteroot exports. `internal/archiveimport/extract.go` extracts safely into
+a scratch dir (limits 10000 entries / 50 MiB per entry / 2 GiB total; rejects
+path traversal, absolute paths, duplicates and password-protected archives;
+ignores symlinks and `__MACOSX`/`.DS_Store`) using `archive/zip`,
+`archive/tar`, `github.com/bodgit/sevenzip` and
+`github.com/nwaples/rardecode/v2`. `plan.go` detects notes
+(`.md .markdown .txt .html .htm`), prefixes non-markdown ones with
+`# <file title>`, and extracts/rewrites attachment references (markdown
+links/images, `<img src>`), resolving relative to the note, then the archive
+root, then by file name anywhere. `internal/httpapi/archive_import.go` runs the
+plan: attachments go through the resource pipeline (policy, quota, dedup,
+journal), existing notes are never overwritten (` (2)` suffix), unresolvable
+links stay as written, and `dry_run=true` previews. Log events (all prefixed
+`import archive:`): `start`, `rejected`, `no notes`, `note failed`,
+`attachment skipped`, `store failed`, `journal commit failed`, `done`.
+Client side: `lib/transfer.js` (`isForeignArchive`, `looksLikeNoterootExport`,
+`archiveEntries`, `describeArchiveImport`), `lib/notes-api.js`
+`importForeignArchive`, and the `importForeignArchive` dialog in `app.js`
+(preview, then confirm; a `.tar.gz` that is not a noteroot export falls back
+to it). See [api.md](api.md).
+
 ## 12a. Encryption at rest
 
 Optional, per notebook (#93, [ADR 0004](adr/0004-encryption-at-rest.md)).

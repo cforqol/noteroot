@@ -48,7 +48,8 @@ import { describeEncryption, describeJob, describeEstimate, isEncryptionLocked, 
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
-  isArchive, isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
+  isArchive, isForeignArchive, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
+  isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
   downloadUrl,
 } from '/lib/transfer.js';
 import { renderHelp, isTypingTarget, shortcutFor } from '/lib/help.js';
@@ -6018,6 +6019,13 @@ async function importArchive(file) {
   const jobId = await notesApi.uploadImportArchive(slug, file);
   const dry = await notesApi.completeImportJob(slug, jobId, { dryRun: true });
   const entries = dry.entries || [];
+  // A .tar.gz from another app has no noteroot layout: every member
+  // errors. Retry it as a foreign notes archive (#140) instead of
+  // showing a wall of errors.
+  if (!looksLikeNoterootExport(entries)) {
+    await notesApi.cancelImportJob(slug, jobId).catch((e) => console.warn(`[import] could not cancel job ${jobId}`, e));
+    return importForeignArchive(file);
+  }
   entries.__dryRun = true;
   const r = await formDialog({
     title: `Import ${file.name}`,
@@ -6037,6 +6045,53 @@ async function importArchive(file) {
       title: "Import complete",
       message: describeImport(summarizeImport(res.entries || []), {}),
       extra: planNode(res.entries || []),
+      wide: true,
+    });
+  });
+}
+
+// Notes exported by another app as a zip, rar, 7z, tar or tar.gz (#140).
+// The server unpacks and previews first (dry run), so nothing changes
+// until the user confirms; attachments are uploaded and links rewritten
+// there, and a link whose file is missing is left as written.
+async function importForeignArchive(file) {
+  if (!treeData) return;
+  const choices = folderChoices(treeData).map((c) => ({
+    value: c.value,
+    label: `${"\u2003".repeat(c.depth)}${c.label}`,
+  }));
+  const pick = await formDialog({
+    title: `Import ${file.name}`,
+    message: "Choose where the notes should go. Existing names are kept.",
+    fields: [{ name: "dest", label: "Folder", type: "select", options: choices, value: "" }],
+    okLabel: "Preview",
+  });
+  if (!pick) return;
+  await guarded(async () => {
+    const dry = await notesApi.importForeignArchive(slug, file, { dest: pick.dest, dryRun: true });
+    const entries = archiveEntries(dry);
+    entries.__dryRun = true;
+    const summary = document.createElement("p");
+    summary.className = "plan-summary";
+    summary.textContent = describeArchiveImport(dry.summary, { dryRun: true });
+    const extra = planNode(entries);
+    extra.querySelector(".plan-summary")?.replaceWith(summary);
+    const ok = await formDialog({
+      title: `Import ${file.name}`,
+      message: "Nothing has changed yet. Review and confirm.",
+      extra,
+      okLabel: "Import",
+      wide: true,
+    });
+    if (!ok) return;
+    const res = await notesApi.importForeignArchive(slug, file, { dest: pick.dest });
+    ensureExpanded(pick.dest);
+    await refreshTree();
+    const done = archiveEntries(res);
+    await infoDialog({
+      title: "Import complete",
+      message: describeArchiveImport(res.summary),
+      extra: planNode(done),
       wide: true,
     });
   });
@@ -6185,7 +6240,9 @@ function isTextFile(name) {
 function importFiles(files) {
   if (!slug || !files || !files.length) return;
   const list = [...files];
-  if (list.some((f) => isArchive(f.name))) {
+  if (list.some((f) => isForeignArchive(f.name))) {
+    importForeignArchive(list.find((f) => isForeignArchive(f.name)));
+  } else if (list.some((f) => isArchive(f.name))) {
     importArchive(list.find((f) => isArchive(f.name)));
   } else if (list.some((f) => isMarkdown(f.name) || isTextFile(f.name))) {
     // Any non-note files in the same drop are attachment companions
@@ -6193,7 +6250,7 @@ function importFiles(files) {
     // note(s)' own attachment references by filename.
     importMarkdown(list);
   } else {
-    toast("Import accepts a .tar.gz export, .md or .txt files.", true);
+    toast("Import accepts .zip, .rar, .7z, .tar or .tar.gz archives, and .md or .txt files.", true);
   }
 }
 

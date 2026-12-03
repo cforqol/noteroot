@@ -229,6 +229,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/export/html", nbAuth(s.exportNotebookHTML))
 	mux.Handle("GET /n/{slug}/export/selection", nbAuth(s.exportSelection))
 	mux.Handle("POST /n/{slug}/import", Chain(http.HandlerFunc(s.importNotebook), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/import/archive", Chain(http.HandlerFunc(s.importForeignArchive), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
 	mux.Handle("POST /n/{slug}/note/import", Chain(http.HandlerFunc(s.importNoteArchive), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
 
 	// Resumable import/export jobs: large notebooks (many GB of
