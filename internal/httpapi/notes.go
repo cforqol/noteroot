@@ -194,11 +194,12 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 	// dead-span wikilinks — it never blocks opening the note.
 	var resolve func(string) (string, bool)
 	if nb, ok := s.reg.Get(slug); ok {
-		idx, _, oerr := index.Open(r.Context(), nb.Layout.IndexDB(), nb.Layout.StateDB())
+		h, oerr := s.idxc.open(r.Context(), nb)
 		if oerr != nil {
 			s.log.Warn("index open failed", "notebook", slug, "err", oerr)
 		} else {
-			if _, uerr := idx.Update(r.Context(), v); uerr != nil {
+			idx := h.Index()
+			if uerr := h.Refresh(r.Context(), v, refreshThrottled); uerr != nil {
 				s.log.Error("index update failed", "notebook", slug, "err", uerr)
 			}
 			if back, berr := idx.Backlinks(r.Context(), rel); berr == nil {
@@ -208,7 +209,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 				resp["outgoing"] = out
 				resolve = outgoingResolver(slug, out)
 			}
-			_ = idx.Close()
+			_ = h.Close()
 		}
 	}
 

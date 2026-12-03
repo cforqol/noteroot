@@ -56,6 +56,9 @@ type Server struct {
 	// server the guard would otherwise block (loopback).
 	fetchClient *http.Client
 
+	// idxc holds one open search index per plain notebook (#137).
+	idxc *indexCache
+
 	gitMu sync.Mutex
 	git   map[string]*git.Flusher
 
@@ -107,6 +110,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	git.SetLogger(log)
 	resources.SetLogger(log)
 	s := &Server{cfg: cfg, log: log, reg: reg, recentLogs: recentLogs, plat: platform.NewManager(log)}
+	s.idxc = newIndexCache(log)
 	s.enc = newEncManager()
 	s.encParams = crypt.NewParams
 	s.encCtx, s.encCancel = context.WithCancel(context.Background())
@@ -423,6 +427,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.encCancel()
 	s.encWG.Wait()
 	s.flushGit()
+	s.idxc.closeAll()
 	if s.stopGC != nil {
 		s.stopGC()
 	}
@@ -473,13 +478,13 @@ func (s *Server) flushGit() {
 // Returns (path, true) if found, ("", false) otherwise.
 func (s *Server) resolveWikilink(nb *notebooks.Notebook, target string) (string, bool) {
 	ctx := context.Background()
-	idx, _, err := index.Open(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB())
+	h, err := s.idxc.open(ctx, nb)
 	if err != nil {
 		return "", false
 	}
-	defer idx.Close()
+	defer h.Close()
 	// Search the identity map for the target
-	links, err := idx.Outgoing(ctx, "")
+	links, err := h.Index().Outgoing(ctx, "")
 	if err != nil {
 		return "", false
 	}

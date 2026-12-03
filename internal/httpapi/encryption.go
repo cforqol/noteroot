@@ -294,6 +294,7 @@ func (s *Server) enableEncryption(w http.ResponseWriter, r *http.Request) {
 	enc := notebooks.NewEncryption(params)
 	enc.Pending = notebooks.PendingEncrypt
 	nb, err = s.reg.SetEncryption(slug, enc)
+	s.idxc.drop(slug)
 	if err != nil {
 		key.Zero()
 		fail("could not save the setting", err)
@@ -408,6 +409,7 @@ func (s *Server) disableEncryption(w http.ResponseWriter, r *http.Request) {
 	enc := *nb.Manifest.Encryption
 	enc.Pending = notebooks.PendingDecrypt
 	nb, err := s.reg.SetEncryption(slug, &enc)
+	s.idxc.drop(slug)
 	if err != nil {
 		s.enc.clear(slug)
 		s.log.Error("encryption disable failed", "notebook", slug, "err", err, "request_id", requestIDFrom(r.Context()))
@@ -505,8 +507,10 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 		cur := *nb.Manifest.Encryption
 		cur.Pending = ""
 		_, err = s.reg.SetEncryption(slug, &cur)
+		s.idxc.drop(slug)
 	} else {
 		_, err = s.reg.SetEncryption(slug, nil)
+		s.idxc.drop(slug)
 	}
 	if err != nil {
 		s.log.Error("encryption finalise failed", "notebook", slug, "direction", dir, "err", err)

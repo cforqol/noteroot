@@ -111,6 +111,7 @@ func (s *Server) dropNotebookRuntime(slug string) {
 	s.plug.Remove(slug)
 	s.integ.Remove(slug)
 	s.plat.Drop(slug)
+	s.idxc.drop(slug)
 }
 
 // ensureRuntime loads extensions for a freshly created or renamed

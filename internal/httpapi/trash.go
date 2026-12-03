@@ -10,7 +10,6 @@ import (
 
 	"noteroot/internal/frontmatter"
 	"noteroot/internal/git"
-	"noteroot/internal/index"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/vault"
 )
@@ -377,17 +376,17 @@ func folderLabel(folder string) string {
 // reindex refreshes search after a mutation. Index failure only degrades
 // search freshness — the mutation already succeeded.
 func (s *Server) reindex(ctx context.Context, nb *notebooks.Notebook, v *vault.Vault) {
-	idx, _, err := index.Open(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB())
+	h, err := s.idxc.open(ctx, nb)
 	if err != nil {
 		s.log.Warn("index open failed", "notebook", nb.Manifest.Slug, "err", err)
 		return
 	}
 	defer func() {
-		if err := idx.Close(); err != nil {
+		if err := h.Close(); err != nil {
 			s.log.Warn("index close failed", "notebook", nb.Manifest.Slug, "err", err)
 		}
 	}()
-	if _, err := idx.Update(ctx, v); err != nil {
+	if err := h.Refresh(ctx, v, refreshForce); err != nil {
 		s.log.Error("index update failed", "notebook", nb.Manifest.Slug, "err", err)
 	}
 }

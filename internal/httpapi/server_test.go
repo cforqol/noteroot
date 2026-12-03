@@ -21,7 +21,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-func writeTestManifest(t *testing.T, dir string, slug string) {
+func writeTestManifest(t testing.TB, dir string, slug string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)

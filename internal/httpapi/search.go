@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"noteroot/internal/index"
 	"noteroot/internal/vault"
 )
 
@@ -34,21 +33,21 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	idx, _, err := index.Open(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB())
+	h, err := s.idxc.open(ctx, nb)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "index unavailable"})
 		return
 	}
 	defer func() {
-		if err := idx.Close(); err != nil {
+		if err := h.Close(); err != nil {
 			s.log.Warn("index close failed", "notebook", slug, "err", err)
 		}
 	}()
-	if _, err := idx.Update(ctx, v); err != nil {
+	if err := h.Refresh(ctx, v, refreshForce); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "index update failed"})
 		return
 	}
-	hits, err := idx.Search(ctx, q, searchLimit(r))
+	hits, err := h.Index().Search(ctx, q, searchLimit(r))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad query"})
 		return
