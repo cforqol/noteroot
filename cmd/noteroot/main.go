@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,9 +25,17 @@ func main() {
 		return
 	}
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "fatal:", err)
+		fatal(os.Stdout, err)
 		os.Exit(1)
 	}
+}
+
+// fatal writes the error that ends the process as a log line, in the
+// format and on the stream of every other line. It builds its own
+// logger because the failure may be the configuration itself, before
+// any log level is known.
+func fatal(w io.Writer, err error) {
+	slog.New(slog.NewJSONHandler(w, nil)).Error("fatal", "err", err)
 }
 
 func run() error {
