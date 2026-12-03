@@ -60,7 +60,7 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 - Notebook registry discovered from disk; **one broken notebook never takes down the app**
 - `/healthz` (unauthenticated) and `/readyz` (unauthenticated, returns notebook count)
 - Forward-auth integration via Traefik
-- Structured JSON logging, request IDs, panic recovery
+- Structured JSON logging, panic recovery; every `req` line has `request_id` and `bytes`, with level by status (5xx Error, 4xx Warn, otherwise Info; health probes and static assets Debug), a `response` excerpt on 5xx, and a 500 line plus stack even when a handler panics; data-risking failures (autocommit, journal commit, export, GC, DB quarantine) log at Error; the browser logs uncaught errors and unhandled rejections to the console tagged `[global]`
 - Embedded, forward-only, idempotent migrations, run automatically at open
 - Corrupt databases quarantined rather than repaired
 - Graceful shutdown with a drain timeout
@@ -132,7 +132,7 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 
 - Backups: `POST /n/{slug}/backup` writes a git bundle (`<stamp>-vault.bundle`) and a `VACUUM INTO` state snapshot (`<stamp>-state.db`) into `.notebook/backups/`; the run manifest (paths, SHAs, partial-failure notes) is the HTTP response body
 - Import/export: streaming tar.gz export; staged import with dry-run, per-item isolation, and SHA-256 idempotency
-- Diagnostics bundle: `POST /n/{slug}/diagnostics` returns a zip (`<slug>-diagnostics.zip`) with version/runtime info, per-notebook DB file sizes, vault row count, quota usage, circuit breaker state, a full goroutine dump, and recent warn/error log lines — gated by the same per-notebook circuit breaker as other mutating routes, so a tripped notebook's request also fails fast with 503; a notebook whose state DB can't currently be opened still gets a 200 with a degraded report instead
+- Diagnostics bundle: `POST /n/{slug}/diagnostics` returns a zip (`<slug>-diagnostics.zip`) with version/runtime info, per-notebook DB file sizes, vault row count, quota usage, circuit breaker state, a full goroutine dump, and recent warn/error log lines (`recent-errors.log`, with each line's attrs such as `err`, `notebook`, `path`, `request_id`; values capped at 1024 chars) — gated by the same per-notebook circuit breaker as other mutating routes, so a tripped notebook's request also fails fast with 503; a notebook whose state DB can't currently be opened still gets a 200 with a degraded report instead
 - Health page: `GET /admin/health` is a session-authenticated (not notebook-scoped) HTML page listing every notebook's breaker status (open/closed + strike/trip counts) and resource usage against its quota, plus a global quota summary line when `NOTEROOT_GLOBAL_QUOTA_BYTES` is enabled
 
 ## Architecture
@@ -356,7 +356,7 @@ All configuration is environment variables.
 |---|---|---|
 | `NOTEROOT_DATA_DIR` | `$XDG_DATA_HOME/noteroot` | Absolute path. Holds all notebooks. |
 | `NOTEROOT_LISTEN` | `:8080` | Listen address. |
-| `NOTEROOT_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
+| `NOTEROOT_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. An invalid value logs a warning and falls back to `info`. |
 | `NOTEROOT_AUTH_MODE` | `forward` | Authentication mode. `forward` — a reverse proxy (e.g. Traefik) authenticates the user and sets the `X-Auth-User` request header; noteroot trusts that header. This is the right mode for Traefik/step-ca and similar setups — **you do not need to set this explicitly**, the default is already correct. `none` — no authentication at all; use only on localhost or behind a firewall you control. |
 | `NOTEROOT_PUBLIC_ORIGIN` | `` (same host) | The exact `scheme://host[:port]` that the browser uses to reach noteroot, e.g. `https://notes.example.com`. Used to validate the `Origin`/`Referer` header on every mutating request (CSRF protection). **With standard Traefik settings (`passHostHeader: true`, the default) you do not need to set this** — Traefik forwards the original `Host` header unchanged, so noteroot derives the allowed origin from the request itself. Only set it if your proxy rewrites or strips the `Host` header to an internal value (e.g. `noteroot:8080`); in that case the browser's `Origin: https://notes.example.com` would no longer match, and every save/create/delete would return 403 until you set this variable. |
 | `NOTEROOT_S3_ENDPOINT` | `` (disabled) | S3-compatible endpoint URL. S3 config is all-or-nothing: all five `NOTEROOT_S3_*` required together. |

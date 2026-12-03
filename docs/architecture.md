@@ -253,6 +253,7 @@ is held to 100 % Jest coverage:
 | `lib/notes-api.js` | note/folder/trash HTTP client (CSRF-safe JSON types), plus the server-side per-folder emoji/color (`getFolderPrefs`/`setFolderPref`); the single chokepoint that refuses every non-GET call with `OfflineError` while offline (#118); the shared `request()` helper takes an opt-in `offlineCache: true` that mirrors a successful GET into the offline cache itself via `cacheIfUncontrolled` (#125 reopened) — set on `getNote`, `getSource`/`getRaw`, `listTags` and `getFolderPrefs`, deliberately not `getTree` (see the comment on it there) |
 | `lib/offline.js` | connectivity state for offline/read-only mode (#118): `isOnline`/`setOnline`/`onOfflineChange`, `whenOnline` (resolves once the app is back online — where a chunked upload waits), `OfflineError`, and `syncOnlineFromResponse`, which reads the service worker's offline-cache tag off a response; also (#119) `noteCacheStatus` (classifies a note's cached copy as fresh/stale/uncached against the tree's `modTime`) and `cachedNoteTimestamps` (reads every cached note's `Last-Modified` out of `noteroot-offline-v1`), which feed the sidebar's per-note cache-status dots; also (#126) `offlineCacheSize`, which sums every entry in `noteroot-offline-v1` from its `Content-Length` header, falling back to reading the body as a blob when that header is missing — same best-effort posture as the rest of the module, 0 on any failure; also (#127) `pingServer` (one `GET /healthz` liveness check, updating `isOnline()` either way and never throwing) and `startHeartbeat`/`stopHeartbeat` (a `setInterval` wrapper around it, `HEARTBEAT_INTERVAL_MS` = 30 s, idempotent — restarting replaces rather than stacks a timer; per #26 ticks are skipped while `document.hidden`, and a `visibilitychange` listener pings once when the tab becomes visible again, so a background tab makes no periodic requests yet the status is current on return — `stopHeartbeat` removes the listener); also (#125 reopened) `cacheIfUncontrolled` (writes a response straight into `noteroot-offline-v1` from the page itself, for the window before the service worker has claimed control of it — a no-op once it has, since the worker's own interception already covers it then) |
 | `lib/frame.js` | `coalesceFrame(fn[, schedule, cancel])` (#26): collapses a burst of calls (one per keystroke) into a single run per animation frame (`requestAnimationFrame`, falling back to a 16 ms timeout), run with the latest call's arguments; the returned function has `flush()` to run a pending call immediately. The plain-text editor uses it so the gutter layout and whitespace-overlay rebuild happen once per frame rather than per input event — the line count itself stays synchronous. Listed in `sw.js` `STATIC_ASSETS` |
+| `lib/error-log.js` | `installGlobalErrorLogging` (#132): logs uncaught errors and unhandled promise rejections to `console.error` tagged `[global]`, rate-limited. Listed in `sw.js` `STATIC_ASSETS` |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`) |
 | `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
@@ -491,7 +492,8 @@ logs and forward-only migrations ship. Stage 9 shipped: plugin substrate,
 scoped API tokens, integrations. Diagnostics and health visibility shipped
 (#49): `POST /n/{slug}/diagnostics` returns a zip (version/runtime info,
 per-notebook DB file sizes, vault row count, quota usage, circuit breaker
-state — §6, §10 — a full goroutine dump, and recent warn/error log lines),
+state — §6, §10 — a full goroutine dump, and recent warn/error log lines
+with their attributes, see "Logging" below),
 gated by the same per-notebook circuit breaker as other mutating routes; a
 notebook whose state DB can't currently be opened still gets a 200 with a
 degraded report rather than failing. `GET /admin/health` is a
@@ -500,3 +502,44 @@ notebook's breaker status (open/closed plus strike/trip counts — half-open
 is a transient one-probe window entered only by an actual request, not a
 readable third state) and quota usage, plus a global quota summary line
 (§6) when enabled. Also planned: alerts, remote backup targets.
+
+**Logging** (#132) — structured JSON via `log/slog`; `NOTEROOT_LOG_LEVEL`
+(`debug`/`info`/`warn`/`error`) sets the threshold, and an invalid value logs
+a Warn and falls back to `info` rather than doing so silently.
+
+*Request log* (`internal/httpapi/middleware.go`) — every `req` line carries
+`request_id` and `bytes`. The level follows the status: 5xx Error, 4xx Warn,
+anything else Info; `/healthz`, `/readyz` and static-asset hits are Debug so
+probes and asset loads don't drown the log. A 5xx line also carries a
+`response` field with the first 256 bytes of the client-facing error body.
+The line is emitted from a `defer`, so a handler panic still produces a 500
+`req` line; the separate `panic` line carries `method`, `request_id` and the
+stack. `X-Auth-User` and the client IP are clipped to 128 characters before
+they are logged.
+
+*Recent errors* — the ring behind `recent-errors.log` in the diagnostics
+bundle, and `log.Entry`, keep each record's attrs (typically `err`,
+`notebook`, `path`, `request_id`), flattened with group prefixes
+(`group.key=value`) and with values capped at 1024 characters.
+
+*What gets logged where*
+- `vaultError` (`internal/httpapi/notes.go`): an unexpected (non-sentinel)
+  vault failure is logged at Warn with `notebook`, `path` and `request_id`;
+  the client still gets only the generic `publicError`.
+- `state.SetLogger`: a corrupt `state.db`/`index.db` that is quarantined and
+  rebuilt (ADR 0002) logs at Error with `db` and `quarantined_to`.
+- `openResources` failures log at Error with `notebook`. A failed streamed
+  export, a failed write of the export-job error marker, and a failed GC
+  journal sweep are logged rather than dropped.
+- Error level is used for failures that lose or risk data: git autocommit
+  failed, backup sweep partial error, index update failed, journal commit
+  failed (3 sites), export job failed, export blob unreadable/copy failed
+  (4 sites), import journal commit failed, trash retention save/empty failed,
+  GC store failed. A successful `git autocommit` is Debug.
+
+*Frontend* — `web/lib/error-log.js` `installGlobalErrorLogging` writes
+uncaught errors and unhandled promise rejections to `console.error`, tagged
+`[global]`, with rate limiting so a render loop can't flood the console.
+Failures that were previously swallowed (mermaid load, split-pane refresh,
+integration status, service-worker registration) now emit `console.warn`.
+The module is listed in `sw.js` `STATIC_ASSETS`.
