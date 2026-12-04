@@ -558,8 +558,9 @@ describe('theme', () => {
   });
 });
 
-describe('top bar layout (#82, #166)', () => {
-  const domOrder = () => ['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']
+describe('top bar layout (#82, #166, #172)', () => {
+  const FIXED = ['treebtn', 'settingsbtn'];
+  const domOrder = () => ['themebtn', 'helpbtn']
     .map((id) => [id, [...document.querySelector('header.topbar').children].indexOf($(id))])
     .sort((a, b) => a[1] - b[1]).map(([id]) => id);
 
@@ -569,26 +570,35 @@ describe('top bar layout (#82, #166)', () => {
   });
 
   test('with no saved layout the top bar is unchanged', () => {
-    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']);
+    expect(domOrder()).toEqual(['themebtn', 'helpbtn']);
     expect(document.querySelector('header.topbar .topbar-hidden')).toBeNull();
   });
 
-  test('a saved layout reorders and hides items live, and shortcuts still work', () => {
-    const order = ['settings', 'help', 'theme', 'sidebar-toggle'];
-    localStorage.setItem('nr.topbarLayout', JSON.stringify({ order, hidden: ['help'] }));
+  test('a saved layout reorders and hides configurable items live, and shortcuts still work', () => {
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({ order: ['help', 'theme'], hidden: ['help'] }));
     window.dispatchEvent(new Event('nr:topbar-layout'));
-    expect(domOrder()).toEqual(['settingsbtn', 'helpbtn', 'themebtn', 'treebtn']);
+    expect(domOrder()).toEqual(['helpbtn', 'themebtn']);
     expect($('helpbtn').classList.contains('topbar-hidden')).toBe(true);
-    expect($('settingsbtn').classList.contains('topbar-hidden')).toBe(false);
     // Hidden items keep their handlers: theme still cycles when clicked.
     $('themebtn').click();
     expect(localStorage.getItem('nr.theme')).toBeTruthy();
   });
 
-  test('Settings > Top bar hides, reorders and resets the live top bar (#167)', () => {
+  test('fixed items cannot be hidden, whatever a stored layout says', () => {
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: ['settings', 'sidebar-toggle'], hidden: ['settings', 'sidebar-toggle', 'search'],
+    }));
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    for (const id of [...FIXED, 'q', 'splitbtn', 'readpanebtn', 'notebooks']) {
+      expect($(id).classList.contains('topbar-hidden')).toBe(false);
+    }
+  });
+
+  test('Settings > Top bar lists only the configurable items, flat, and edits the live top bar', () => {
     $('settingsbtn').click();
     const row = (id) => q(`#topbar-settings .topbar-row[data-id="${id}"]`);
-    expect(qa('#topbar-settings .topbar-row').length).toBeGreaterThan(5);
+    expect(qa('#topbar-settings .topbar-row').map((r) => r.dataset.id)).toEqual(['theme', 'help']);
+    expect(q('#topbar-settings h4, #topbar-settings .topbar-group')).toBeNull();
 
     const cb = row('help').querySelector('input[type=checkbox]');
     cb.checked = false;
@@ -596,12 +606,12 @@ describe('top bar layout (#82, #166)', () => {
     expect($('helpbtn').classList.contains('topbar-hidden')).toBe(true);
     expect(JSON.parse(localStorage.getItem('nr.topbarLayout')).hidden).toEqual(['help']);
 
-    row('settings').querySelector('.topbar-up').click();
-    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'settingsbtn', 'helpbtn']);
+    row('help').querySelector('.topbar-up').click();
+    expect(domOrder()).toEqual(['helpbtn', 'themebtn']);
 
     q('#topbar-settings .topbar-reset').click();
     expect(localStorage.getItem('nr.topbarLayout')).toBeNull();
-    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']);
+    expect(domOrder()).toEqual(['themebtn', 'helpbtn']);
     expect($('helpbtn').classList.contains('topbar-hidden')).toBe(false);
     $('settings-close').click();
   });
@@ -609,7 +619,7 @@ describe('top bar layout (#82, #166)', () => {
   test('a corrupt saved layout falls back to the default', () => {
     localStorage.setItem('nr.topbarLayout', 'not json');
     window.dispatchEvent(new Event('nr:topbar-layout'));
-    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']);
+    expect(domOrder()).toEqual(['themebtn', 'helpbtn']);
   });
 });
 
@@ -1971,26 +1981,25 @@ describe('plugin buttons in the top bar layout (#82, #168)', () => {
     cb().dispatchEvent(new Event('change'));
     expect($('cal-toggle').classList.contains('topbar-hidden')).toBe(true);
 
-    // Phone width: hidden plugin => nothing to offer, so no Plugins icon.
+    // Phone width: one ⋮ icon; its menu lists the visible icons, not the hidden plugin.
     window.__phone = true;
     window.dispatchEvent(new Event('nr:topbar-layout'));
-    expect($('pluginsbtn').hidden).toBe(true);
+    $('morebtn').click();
+    const labels = () => qa('.ctx-menu .ctx-item').map((b) => b.textContent);
+    expect(labels()).toContain('⚙ Settings');
+    expect(labels().some((l) => l.endsWith('Calendar'))).toBe(false);
+    document.body.click();
 
-    // Shown again => the icon appears and its menu lists only that plugin.
+    // Shown again => the plugin is in the menu; choosing it activates it.
     cb().checked = true;
     cb().dispatchEvent(new Event('change'));
-    expect($('pluginsbtn').hidden).toBe(false);
-    $('pluginsbtn').click();
-    expect(qa('.ctx-menu .ctx-item').map((b) => b.textContent)).toEqual(['📅 Calendar']);
+    $('morebtn').click();
+    expect(labels()).toContain('📅 Calendar');
     let clicks = 0;
     $('cal-toggle').addEventListener('click', () => { clicks += 1; });
-    qa('.ctx-menu .ctx-item')[0].click();
+    qa('.ctx-menu .ctx-item').find((b) => b.textContent.endsWith('Calendar')).click();
     expect(clicks).toBe(1);
-
-    // Desktop width: no Plugins icon.
     window.__phone = false;
-    window.dispatchEvent(new Event('nr:topbar-layout'));
-    expect($('pluginsbtn').hidden).toBe(true);
 
     // Disabling the plugin removes its button and its row.
     await setPlugin('calendar', false, 'cal-toggle');

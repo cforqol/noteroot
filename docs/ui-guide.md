@@ -442,26 +442,34 @@ not shown or editable in the UI (`web/index.html` has no webhook controls).
 ### Top bar customization
 
 Settings → *Top bar* (`#set-topbar`, rendered by `renderTopbarSettings` in
-`lib/topbar-settings.js`, #167) lists one row per top bar item with its icon,
-name, a visibility checkbox and ↑/↓ buttons. *Settings* itself can't be hidden
-(its checkbox is disabled). Rows can be reordered by drag-and-drop, or from the
-keyboard with `Alt+ArrowUp` / `Alt+ArrowDown` on a focused row. **Reset to
-default** restores the stock order and visibility. Every change is saved at
-once to `nr.topbarLayout` (see below), applied live to the header via the
+`lib/topbar-settings.js`, #167) is a flat list (no groups) of only the configurable items (#172): the Theme
+button, the Help (?) button, and the 📅 Calendar / 🍅 Pomodoro buttons while
+their plugin is enabled. Each row has its icon, name, a visibility checkbox
+and ↑/↓ buttons. Rows can be reordered by drag-and-drop, or from the keyboard
+with `Alt+ArrowUp` / `Alt+ArrowDown` on a focused row. **Reset to default**
+restores the stock order and visibility. Every change is saved at once to
+`nr.topbarLayout` (see below), applied live to the header via the
 `nr:topbar-layout` window event, and the list re-renders. The layout is
 per-device.
 
-The 📅 Calendar and 🍅 Pomodoro buttons (#168) are mounted by their UI plugins
-only while enabled, so they are listed here only while the plugin is enabled
-(`isAvailable`; unlisted items keep their saved position). A plugin button
-hidden here stays hidden everywhere while the plugin keeps running. Enabling or
-disabling a plugin (`syncPlugins()` in `app.js`) re-applies the layout and
-refreshes this list.
+All other top bar controls are fixed and not listed: sidebar toggle,
+connectivity dot, name/version, notebook dropdown, notebook lock, search, note
+options, split pane, note panel and the settings gear (so there is no longer a
+"Settings cannot be hidden" special case). Layouts saved earlier that mention
+now-fixed items are ignored for those items.
 
-On phones (≤ 720 px) the plugin buttons are hidden by CSS and a single 🧩
-**Plugins** icon (`#pluginsbtn`, `lib/plugin-menu.js`) shows a menu of the
-enabled, not-hidden plugins; choosing one clicks that plugin's own button. The
-icon is not shown when there are none.
+The Calendar and Pomodoro buttons (#168) are mounted by their UI plugins only
+while enabled, so they are listed here only then (`isAvailable`; unlisted items
+keep their saved position). A plugin button hidden here stays hidden
+everywhere while the plugin keeps running. Enabling or disabling a plugin
+(`syncPlugins()` in `app.js`) re-applies the layout and refreshes this list.
+
+On phones (≤ 720 px) all the right-aligned icons (note options, note panel,
+theme, help, settings, plugin buttons) collapse into one ⋮ **More** button
+(`#morebtn`, `lib/topbar-menu.js`). Its dropdown lists the currently visible
+icons with icon and name (hidden items are not listed; split pane is not
+offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
+(`#pluginsbtn`) of #168.
 
 ## Appearance and layout
 
@@ -599,7 +607,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `nr.theme` | `auto` / `light` / `dark` / `solarized-light` / `solarized-dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
-| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are in the registry but only exist while their plugin is enabled. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, `settings` can never be hidden, and a corrupt value falls back to the default |
+| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are in the registry but only exist while their plugin is enabled. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, and a corrupt value falls back to the default. Only the configurable items (theme, help, calendar and pomodoro buttons) are kept; ids of now-fixed items in an older saved layout are ignored (#172) |
 | `nr.homepage` | `{notebook: note path}` — the start page, if any |
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
 | `noteroot_uiplugins_<slug>` | per-notebook front-end plugin enabled state (`{html-renderer: true, …}`) |

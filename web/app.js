@@ -39,7 +39,7 @@ import {
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
 import { luaPluginRow } from '/lib/lua-plugins.js';
-import { availablePluginEntries, pluginMenuItems } from '/lib/plugin-menu.js';
+import { collapsedMenuItems } from '/lib/topbar-menu.js';
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
 import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
@@ -1287,11 +1287,10 @@ async function refreshTree() {
 /** Full UI refresh: re-fetch the tree and update every sidebar section. */
 // Start/stop the UI plugins, then bring the top bar in line: their buttons
 // are mounted by the plugins, so the saved layout, the Settings > Top bar
-// list and the phone Plugins icon all depend on what is running (#168).
+// list all depend on what is running (#168).
 async function syncPlugins(s) {
   await syncUiPlugins(s, UI_PLUGIN_REGISTRY);
   applyTopbarLayout(getTopbarLayout());
-  syncPluginsButton();
   const tb = $("topbar-settings");
   if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
 }
@@ -1300,18 +1299,9 @@ function topbarItemAvailable(item) {
   return !item.plugin || Boolean(slug && getUiPluginEnabled(slug, item.plugin));
 }
 
-function pluginEntries() {
-  return availablePluginEntries((id) => Boolean(slug && getUiPluginEnabled(slug, id)), getTopbarLayout());
-}
-
-function syncPluginsButton() {
-  const btn = $("pluginsbtn");
-  if (btn) btn.hidden = !(isPhone() && pluginEntries().length > 0);
-}
-
-$("pluginsbtn")?.addEventListener("click", (e) => {
+$("morebtn")?.addEventListener("click", (e) => {
   const r = e.currentTarget.getBoundingClientRect();
-  showMenu(r.left, r.bottom + 4, pluginMenuItems(pluginEntries()));
+  showMenu(r.left, r.bottom + 4, collapsedMenuItems());
 });
 
 async function globalRefresh() {
@@ -6489,11 +6479,10 @@ function syncPhoneLayout() {
   }
   setView(view);
   applyTopbarLayout(getTopbarLayout());
-  syncPluginsButton();
 }
 syncPhoneLayout();
 // Settings (#167) fires this after the user changes the layout.
-window.addEventListener("nr:topbar-layout", () => { applyTopbarLayout(getTopbarLayout()); syncPluginsButton(); });
+window.addEventListener("nr:topbar-layout", () => applyTopbarLayout(getTopbarLayout()));
 
 $("noteactionsbtn")?.addEventListener("click", () => {
   const btn = $("noteactionsbtn");

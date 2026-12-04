@@ -44,21 +44,14 @@ describe('renderTopbarSettings (#82, #167)', () => {
     expect(row('help').querySelector('input[type=checkbox]').checked).toBe(false);
   });
 
-  test('a non-hideable item has a disabled, checked toggle', () => {
-    const cb = row('settings').querySelector('input[type=checkbox]');
-    expect(cb.disabled).toBe(true);
-    expect(cb.checked).toBe(true);
-  });
-
   test('move buttons reorder and persist; the ends are disabled', () => {
-    row('theme').querySelector('.topbar-up').click();
+    row('help').querySelector('.topbar-up').click();
     const order = DEFAULT_IDS.slice();
-    const i = order.indexOf('theme');
-    [order[i - 1], order[i]] = [order[i], order[i - 1]];
+    [order[0], order[1]] = [order[1], order[0]];
     expect(getTopbarLayout().order).toEqual(order);
     expect(rowIds()).toEqual(order);
     expect(changed).toHaveBeenCalledTimes(1);
-    row('theme').querySelector('.topbar-down').click();
+    row('help').querySelector('.topbar-down').click();
     expect(rowIds()).toEqual(DEFAULT_IDS);
     expect(rows()[0].querySelector('.topbar-up').disabled).toBe(true);
     expect(rows().at(-1).querySelector('.topbar-down').disabled).toBe(true);
@@ -119,10 +112,10 @@ describe('renderTopbarSettings (#82, #167)', () => {
 
     test('moving a row keeps the hidden-from-list plugins where they were', () => {
       renderTopbarSettings(box, { isAvailable: only('pomodoro') });
-      row('settings').querySelector('.topbar-up').click();
+      row('help').querySelector('.topbar-up').click();
       const order = getTopbarLayout().order;
       expect(order.indexOf('pomodoro')).toBe(DEFAULT_IDS.indexOf('pomodoro'));
-      expect(order.indexOf('settings')).toBe(DEFAULT_IDS.indexOf('settings') - 1);
+      expect(order.indexOf('help')).toBe(DEFAULT_IDS.indexOf('help') - 1);
       expect(order.indexOf('calendar')).toBe(DEFAULT_IDS.indexOf('calendar'));
     });
 

@@ -74,7 +74,6 @@ export function renderTopbarSettings(container, { isAvailable = () => true } = {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = !layout.hidden.includes(id);
-    cb.disabled = !item.hideable;
     cb.setAttribute('aria-label', `Show ${item.label}`);
     cb.addEventListener('change', () => {
       const hidden = cb.checked ? layout.hidden.filter((h) => h !== id) : [...layout.hidden, id];

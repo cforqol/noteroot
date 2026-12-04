@@ -84,7 +84,7 @@ export const HELP_SECTIONS = [
       'Put the sidebar on the left or right, or hide it with {☰}. On phones it slides in from the side. Ctrl/⌘-click notes to pick several, Shift-click for a range, then Delete in the bar above the list.',
       '◫ Split view puts a second pane next to the note. Open a note there from its **⋯** menu (**Open in split pane**), edit it in plain text and swap the panes with **⇄**. Split view is desktop-only: it is not available on phones (720 px wide or less).',
       'While editing, **Copy** and **Paste** in the edit toolbar use the clipboard (Copy takes the selection, or the whole note when nothing is selected; in Vim it copies the whole buffer). **▦ Table** adds or deletes rows and columns of the pipe table under the cursor (plain editor), and **Edit table…** opens a grid for a whole table, in Vim too.',
-      'Show, hide and reorder the top bar icons in **Settings → Top bar** (drag rows, or Alt+↑/↓ on a focused row). Shortcuts of hidden items keep working; Settings itself always stays. Calendar and Pomodoro appear there while enabled; on phones they move into a 🧩 Plugins menu.',
+      'Show, hide and reorder the Theme and Help buttons in **Settings → Top bar** (drag rows, or Alt+↑/↓ on a focused row; **Reset to default** undoes it). The Calendar and Pomodoro buttons are listed there too while those plugins are enabled. Everything else in the top bar is fixed. Shortcuts of hidden items keep working. On phones all the icons on the right fold into one **⋮ More** menu that lists the ones you have not hidden.',
       'Theme, text size, reading width, the status bar and other preferences are stored in this browser only.',
     ],
   },

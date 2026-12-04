@@ -495,32 +495,22 @@ export function setSidebarSectionOrder(order, storage = defaultStorage()) {
 
 // --- top bar layout: item visibility & order (#82, #165) -----------------
 
-// Every customizable top bar item, in default order. `id` is the stable
-// key stored in the layout; `elementId` is the DOM node it controls.
-// Items with `hideable: false` can never be hidden, so the user cannot
-// lock themselves out of Settings.
+// The configurable top bar items, in default order (#82, #172). Only
+// these are listed in Settings > Top bar and can be hidden or reordered;
+// every other top bar control (sidebar toggle, status dot, name, notebook
+// picker and lock, search, note options, split, note panel, settings) is
+// fixed. `id` is the stable key stored in the layout; `elementId` is the
+// DOM node it controls. Plugin buttons carry `plugin` (its id): the plugin
+// mounts the button itself while it is enabled.
 export const TOPBAR_ITEMS = [
-  { id: 'sidebar-toggle', elementId: 'treebtn', label: 'Sidebar toggle', icon: '☰', hideable: true },
-  { id: 'online-dot', elementId: 'online-dot', label: 'Connectivity indicator', icon: '●', hideable: true },
-  { id: 'brand', elementId: 'brand', label: 'Brand', icon: 'N', hideable: true },
-  { id: 'notebooks', elementId: 'notebooks', label: 'Notebook selector', icon: '📓', hideable: true },
-  { id: 'notebook-lock', elementId: 'notebook-lock-btn', label: 'Notebook lock', icon: '🔓', hideable: true },
-  { id: 'search', elementId: 'q', label: 'Search', icon: '🔍', hideable: true },
-  { id: 'note-actions', elementId: 'notemenu', label: 'Note actions', icon: '⋯', hideable: true },
-  { id: 'split', elementId: 'splitbtn', label: 'Split view', icon: '◫', hideable: true },
-  { id: 'read-pane', elementId: 'readpanebtn', label: 'Note panel', icon: '▤', hideable: true },
-  { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: '◐', hideable: true },
-  { id: 'help', elementId: 'helpbtn', label: 'Help', icon: '?', hideable: true },
-  { id: 'settings', elementId: 'settingsbtn', label: 'Settings', icon: '⚙', hideable: false },
-  // UI plugin buttons (#168): mounted by the plugin itself while it is
-  // enabled, so Settings lists them only then (`plugin` is its id).
-  { id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅', hideable: true, plugin: 'calendar' },
-  { id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅', hideable: true, plugin: 'pomodoro' },
+  { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: '◐' },
+  { id: 'help', elementId: 'helpbtn', label: 'Help', icon: '?' },
+  { id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅', plugin: 'calendar' },
+  { id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅', plugin: 'pomodoro' },
 ];
 
 const K_TOPBAR_LAYOUT = 'nr.topbarLayout';
 const TOPBAR_IDS = TOPBAR_ITEMS.map((i) => i.id);
-const TOPBAR_HIDEABLE = new Set(TOPBAR_ITEMS.filter((i) => i.hideable).map((i) => i.id));
 
 function sanitizeTopbarLayout(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -546,7 +536,7 @@ function sanitizeTopbarLayout(raw) {
   });
   const hidden = [];
   for (const id of Array.isArray(src.hidden) ? src.hidden : []) {
-    if (TOPBAR_HIDEABLE.has(id) && !hidden.includes(id)) hidden.push(id);
+    if (TOPBAR_IDS.includes(id) && !hidden.includes(id)) hidden.push(id);
   }
   return { order, hidden };
 }

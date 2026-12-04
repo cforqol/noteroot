@@ -9,7 +9,7 @@ function buildHeader() {
   header.className = 'topbar';
   // Mirror index.html: items interleaved with non-registry nodes.
   const parts = TOPBAR_ITEMS.map((i) => `<button id="${i.elementId}"></button>`);
-  parts.splice(6, 0, '<span class="spacer" id="spacer"></span>');
+  parts.splice(2, 0, '<span class="spacer" id="spacer"></span>');
   header.innerHTML = parts.join('');
   document.body.append(header);
   return header;
@@ -33,14 +33,14 @@ describe('applyTopbarLayout (#82, #166)', () => {
     const order = [...DEFAULT_IDS].reverse();
     applyTopbarLayout({ order, hidden: [] }, header);
     expect(ids(header)).toEqual(order.map(elOf));
-    expect(header.children[6].id).toBe('spacer');
+    expect(header.children[2].id).toBe('spacer');
   });
 
   test('hidden items get the hidden class', () => {
     applyTopbarLayout({ order: DEFAULT_IDS, hidden: ['help', 'theme'] }, header);
     expect(document.getElementById('helpbtn').classList.contains(TOPBAR_HIDDEN_CLASS)).toBe(true);
     expect(document.getElementById('themebtn').classList.contains(TOPBAR_HIDDEN_CLASS)).toBe(true);
-    expect(document.getElementById('settingsbtn').classList.contains(TOPBAR_HIDDEN_CLASS)).toBe(false);
+    expect(document.getElementById('cal-toggle').classList.contains(TOPBAR_HIDDEN_CLASS)).toBe(false);
   });
 
   test('un-hiding removes the class again', () => {
@@ -60,14 +60,14 @@ describe('applyTopbarLayout (#82, #166)', () => {
   test('items relocated out of the header (phone view) are not pulled back', () => {
     const side = document.createElement('div');
     document.body.append(side);
-    side.append(document.getElementById('notebooks'));
+    side.append(document.getElementById('themebtn'));
     applyTopbarLayout({ order: [...DEFAULT_IDS].reverse(), hidden: [] }, header);
-    expect(document.getElementById('notebooks').parentElement).toBe(side);
+    expect(document.getElementById('themebtn').parentElement).toBe(side);
   });
 
   test('missing elements and a missing header are tolerated', () => {
-    document.getElementById('brand').remove();
-    expect(() => applyTopbarLayout({ order: DEFAULT_IDS, hidden: ['brand'] }, header)).not.toThrow();
+    document.getElementById('helpbtn').remove();
+    expect(() => applyTopbarLayout({ order: DEFAULT_IDS, hidden: ['help'] }, header)).not.toThrow();
     expect(() => applyTopbarLayout({ order: DEFAULT_IDS, hidden: [] }, null)).not.toThrow();
   });
 

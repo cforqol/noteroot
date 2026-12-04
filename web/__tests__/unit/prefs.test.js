@@ -684,16 +684,17 @@ describe('keybindings', () => {
   });
 });
 
-describe('top bar layout (#82, #165)', () => {
+describe('top bar layout (#82, #165, #172)', () => {
   const DEFAULT_IDS = TOPBAR_ITEMS.map((i) => i.id);
   beforeEach(() => window.localStorage.clear());
 
-  test('every item has a stable id, label and icon', () => {
+  test('only the configurable items are registered', () => {
+    expect(DEFAULT_IDS).toEqual(['theme', 'help', 'calendar', 'pomodoro']);
     expect(new Set(DEFAULT_IDS).size).toBe(DEFAULT_IDS.length);
     for (const i of TOPBAR_ITEMS) {
       expect(i.id && i.label && i.icon && i.elementId).toBeTruthy();
     }
-    expect(TOPBAR_ITEMS.find((i) => i.id === 'settings').hideable).toBe(false);
+    expect(TOPBAR_ITEMS.filter((i) => i.plugin).map((i) => i.plugin)).toEqual(['calendar', 'pomodoro']);
   });
 
   test('defaults to registry order with nothing hidden', () => {
@@ -706,23 +707,32 @@ describe('top bar layout (#82, #165)', () => {
     expect(getTopbarLayout()).toEqual({ order, hidden: ['help', 'theme'] });
   });
 
-  test('non-hideable, unknown and duplicate hidden ids are dropped', () => {
-    const out = setTopbarLayout({ order: DEFAULT_IDS, hidden: ['settings', 'bogus', 'help', 'help'] });
+  test('unknown, duplicate and no-longer-configurable ids are dropped', () => {
+    const out = setTopbarLayout({ order: DEFAULT_IDS, hidden: ['settings', 'brand', 'bogus', 'help', 'help'] });
     expect(out.hidden).toEqual(['help']);
+  });
+
+  test('a layout saved before #172 (all items) keeps only what is still configurable', () => {
+    window.localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: ['sidebar-toggle', 'search', 'help', 'settings', 'theme'], hidden: ['search', 'theme'],
+    }));
+    expect(getTopbarLayout()).toEqual({
+      order: ['help', 'calendar', 'pomodoro', 'theme'], hidden: ['theme'],
+    });
   });
 
   test('unknown/duplicate order entries dropped; new items keep default position', () => {
     window.localStorage.setItem('nr.topbarLayout', JSON.stringify({
-      order: ['settings', 'bogus', 'settings', 'help'], hidden: [],
+      order: ['help', 'bogus', 'help', 'calendar'], hidden: [],
     }));
     const { order } = getTopbarLayout();
-    expect(order.indexOf('settings')).toBeLessThan(order.indexOf('help'));
+    expect(order.indexOf('help')).toBeLessThan(order.indexOf('calendar'));
     expect(order).not.toContain('bogus');
     expect([...order].sort()).toEqual([...DEFAULT_IDS].sort());
   });
 
   test('a missing item is inserted after its default predecessor', () => {
-    const without = DEFAULT_IDS.filter((id) => id !== 'brand');
+    const without = DEFAULT_IDS.filter((id) => id !== 'help');
     setTopbarLayout({ order: without, hidden: [] });
     expect(getTopbarLayout().order).toEqual(DEFAULT_IDS);
   });

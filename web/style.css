@@ -1456,5 +1456,9 @@ body.offline .online-dot { background: var(--danger); }
 .tg-align { font-size: 12px; }
 .tg-actions { display: flex; gap: 8px; margin-top: 6px; }
 
-/* Phone width: the plugin buttons fold into the single Plugins menu (#168). */
+/* Phone width: the right-aligned icons fold into the single ⋮ menu (#172). */
+#morebtn { display: none; }
+body[data-phone] #morebtn { display: inline-flex; }
+body[data-phone] #notemenu, body[data-phone] #readpanebtn, body[data-phone] #themebtn,
+body[data-phone] #helpbtn, body[data-phone] #settingsbtn,
 body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !important; }
