@@ -17,35 +17,44 @@ function button(cls, text, label) {
  * Render the item list into `container`. Every change is persisted,
  * announced with a window `nr:topbar-layout` event (app.js re-applies
  * the layout) and re-rendered, so the list always mirrors storage.
+ * `isAvailable(item)` hides rows for items that are not mounted, such as a
+ * disabled plugin's button (#168); their saved position is left untouched.
  * Reordering works by drag, by the move buttons, and by Alt+Arrow Up/Down
  * on a focused row.
  */
-export function renderTopbarSettings(container) {
+export function renderTopbarSettings(container, { isAvailable = () => true } = {}) {
   const layout = getTopbarLayout();
+  const visible = layout.order.filter((id) => isAvailable(ITEMS.get(id)));
+  // Put a new order of the listed rows back into the full order, leaving
+  // unlisted items at their positions.
+  const merge = (rowsInOrder) => {
+    const queue = rowsInOrder.slice();
+    return layout.order.map((id) => (visible.includes(id) ? queue.shift() : id));
+  };
   let dragId = null;
 
   const commit = (next, focusId) => {
     if (next === null) resetTopbarLayout();
     else setTopbarLayout(next);
     window.dispatchEvent(new Event('nr:topbar-layout'));
-    renderTopbarSettings(container);
+    renderTopbarSettings(container, { isAvailable });
     if (focusId) container.querySelector(`.topbar-row[data-id="${focusId}"]`)?.focus();
   };
 
   const move = (id, delta, keepFocus) => {
-    const order = layout.order.slice();
-    const from = order.indexOf(id);
+    const rows = visible.slice();
+    const from = rows.indexOf(id);
     const to = from + delta;
-    if (to < 0 || to >= order.length) return;
-    order.splice(to, 0, order.splice(from, 1)[0]);
-    commit({ order, hidden: layout.hidden }, keepFocus ? id : null);
+    if (to < 0 || to >= rows.length) return;
+    rows.splice(to, 0, rows.splice(from, 1)[0]);
+    commit({ order: merge(rows), hidden: layout.hidden }, keepFocus ? id : null);
   };
 
   const list = document.createElement('ul');
   list.className = 'topbar-list';
   list.setAttribute('aria-label', 'Top bar items');
 
-  layout.order.forEach((id, i) => {
+  visible.forEach((id, i) => {
     const item = ITEMS.get(id);
     const li = document.createElement('li');
     li.className = 'topbar-row';
@@ -76,7 +85,7 @@ export function renderTopbarSettings(container) {
     up.disabled = i === 0;
     up.addEventListener('click', () => move(id, -1, false));
     const down = button('topbar-down', '↓', `Move ${item.label} down`);
-    down.disabled = i === layout.order.length - 1;
+    down.disabled = i === visible.length - 1;
     down.addEventListener('click', () => move(id, 1, false));
 
     li.addEventListener('keydown', (e) => {
@@ -96,9 +105,9 @@ export function renderTopbarSettings(container) {
     li.addEventListener('drop', (e) => {
       if (!dragId || dragId === id) return;
       e.preventDefault();
-      const order = layout.order.filter((o) => o !== dragId);
-      order.splice(order.indexOf(id), 0, dragId);
-      commit({ order, hidden: layout.hidden });
+      const rows = visible.filter((o) => o !== dragId);
+      rows.splice(rows.indexOf(id), 0, dragId);
+      commit({ order: merge(rows), hidden: layout.hidden });
     });
 
     li.append(icon, name, cb, up, down);

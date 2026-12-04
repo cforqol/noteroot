@@ -106,6 +106,35 @@ describe('renderTopbarSettings (#82, #167)', () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
+  describe('plugin items (#168)', () => {
+    const only = (...ids) => (item) => !item.plugin || ids.includes(item.plugin);
+
+    test('a disabled plugin has no row, an enabled one does', () => {
+      renderTopbarSettings(box, { isAvailable: only('calendar') });
+      expect(rowIds()).toContain('calendar');
+      expect(rowIds()).not.toContain('pomodoro');
+      renderTopbarSettings(box, { isAvailable: only() });
+      expect(rowIds()).toEqual(DEFAULT_IDS.filter((id) => id !== 'calendar' && id !== 'pomodoro'));
+    });
+
+    test('moving a row keeps the hidden-from-list plugins where they were', () => {
+      renderTopbarSettings(box, { isAvailable: only('pomodoro') });
+      row('settings').querySelector('.topbar-up').click();
+      const order = getTopbarLayout().order;
+      expect(order.indexOf('pomodoro')).toBe(DEFAULT_IDS.indexOf('pomodoro'));
+      expect(order.indexOf('settings')).toBe(DEFAULT_IDS.indexOf('settings') - 1);
+      expect(order.indexOf('calendar')).toBe(DEFAULT_IDS.indexOf('calendar'));
+    });
+
+    test('toggling and dropping work with filtered rows', () => {
+      renderTopbarSettings(box, { isAvailable: only('calendar') });
+      const cb = row('calendar').querySelector('input[type=checkbox]');
+      cb.checked = false;
+      cb.dispatchEvent(new Event('change'));
+      expect(getTopbarLayout().hidden).toEqual(['calendar']);
+    });
+  });
+
   test('Reset to default restores order and visibility', () => {
     setTopbarLayout({ order: [...DEFAULT_IDS].reverse(), hidden: ['help'] });
     renderTopbarSettings(box);

@@ -1455,3 +1455,6 @@ body.offline .online-dot { background: var(--danger); }
 .tg-cell { min-width: 90px; width: 100%; }
 .tg-align { font-size: 12px; }
 .tg-actions { display: flex; gap: 8px; margin-top: 6px; }
+
+/* Phone width: the plugin buttons fold into the single Plugins menu (#168). */
+body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !important; }

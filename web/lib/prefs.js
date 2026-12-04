@@ -512,6 +512,10 @@ export const TOPBAR_ITEMS = [
   { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: '◐', hideable: true },
   { id: 'help', elementId: 'helpbtn', label: 'Help', icon: '?', hideable: true },
   { id: 'settings', elementId: 'settingsbtn', label: 'Settings', icon: '⚙', hideable: false },
+  // UI plugin buttons (#168): mounted by the plugin itself while it is
+  // enabled, so Settings lists them only then (`plugin` is its id).
+  { id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅', hideable: true, plugin: 'calendar' },
+  { id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅', hideable: true, plugin: 'pomodoro' },
 ];
 
 const K_TOPBAR_LAYOUT = 'nr.topbarLayout';

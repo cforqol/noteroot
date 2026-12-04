@@ -1917,6 +1917,64 @@ describe('history window', () => {
   });
 });
 
+describe('plugin buttons in the top bar layout (#82, #168)', () => {
+  const rowFor = (id) => q(`#topbar-settings .topbar-row[data-id="${id}"]`);
+  const pluginToggle = (name) => qa('#ui-plugins-list .plugin-row')
+    .find((r) => r.textContent.toLowerCase().includes(name)).querySelector('input[type=checkbox]');
+  const setPlugin = async (name, on, mount) => {
+    const cb = pluginToggle(name);
+    cb.checked = on;
+    cb.dispatchEvent(new Event('change'));
+    await until(() => Boolean($(mount)) === on, `${name} ${on ? 'mounted' : 'removed'}`);
+  };
+
+  afterAll(() => { window.__phone = false; });
+
+  // One scenario: setup.js clears localStorage between tests, and both the
+  // plugin's enabled flag and the layout live there.
+  test('rows follow the enabled plugins; hidden stays hidden; phone folds them into one menu', async () => {
+    $('settingsbtn').click();
+    expect($('cal-toggle')).toBeNull();
+    expect(rowFor('calendar')).toBeNull();
+
+    await setPlugin('calendar', true, 'cal-toggle');
+    await until(() => rowFor('calendar'), 'calendar row');
+    expect(rowFor('pomodoro')).toBeNull();
+
+    // Hiding in Settings hides the button but keeps the plugin running.
+    const cb = () => rowFor('calendar').querySelector('input[type=checkbox]');
+    cb().checked = false;
+    cb().dispatchEvent(new Event('change'));
+    expect($('cal-toggle').classList.contains('topbar-hidden')).toBe(true);
+
+    // Phone width: hidden plugin => nothing to offer, so no Plugins icon.
+    window.__phone = true;
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    expect($('pluginsbtn').hidden).toBe(true);
+
+    // Shown again => the icon appears and its menu lists only that plugin.
+    cb().checked = true;
+    cb().dispatchEvent(new Event('change'));
+    expect($('pluginsbtn').hidden).toBe(false);
+    $('pluginsbtn').click();
+    expect(qa('.ctx-menu .ctx-item').map((b) => b.textContent)).toEqual(['📅 Calendar']);
+    let clicks = 0;
+    $('cal-toggle').addEventListener('click', () => { clicks += 1; });
+    qa('.ctx-menu .ctx-item')[0].click();
+    expect(clicks).toBe(1);
+
+    // Desktop width: no Plugins icon.
+    window.__phone = false;
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    expect($('pluginsbtn').hidden).toBe(true);
+
+    // Disabling the plugin removes its button and its row.
+    await setPlugin('calendar', false, 'cal-toggle');
+    await until(() => rowFor('calendar') === null, 'row removed');
+    $('settings-close').click();
+  });
+});
+
 describe('edit toolbar Table menu (#86, #170)', () => {
   const TBL = '| A | B |\n| --- | --- |\n| 1 | 2 |';
   const menuItems = () => qa('.ctx-menu .ctx-item');
