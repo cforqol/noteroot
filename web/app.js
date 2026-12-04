@@ -4445,7 +4445,7 @@ function focusNotePane() {
   $("note")?.focus({ preventScroll: true });
 }
 
-const sidebarNav = $("sidebar") ? initSidebarNav($("sidebar"), { focusNote: focusNotePane }) : null;
+const sidebarNav = $("sidebar") ? initSidebarNav($("sidebar")) : null;
 
 // Show the sidebar when it is tucked away (hidden placement, closed drawer).
 function ensureSidebarVisible() {

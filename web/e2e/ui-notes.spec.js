@@ -372,17 +372,22 @@ test('tree placement: left, right, hidden; persists; ☰ toggles', async ({ page
 });
 
 test('phone viewport: tree is a drawer, status bar compacts, no horizontal scroll', async ({ page }) => {
+  // Own note: earlier tests rename, move or trash the shared ones (#186).
+  await put('phone-essay.md', '---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\n---\nalpha beta gamma\n\ndelta epsilon');
   await page.setViewportSize({ width: 375, height: 812 });
   await openApp(page);
   // Lands on the note list.
   await expect(page.locator('#sidebar')).toBeInViewport();
   await expect(page.locator('.tree-scrim')).toBeVisible();
-  await   row(page, 'essay.md').click();
+  await   row(page, 'phone-essay.md').click();
   await expect(page.locator('#note')).toContainText('alpha');
   await expect(page.locator('#sidebar')).not.toBeInViewport();
   // No room for the note panel on a phone: it stays closed until asked for.
   await expect(page.locator('#readpane')).toBeHidden();
-  await page.click('#readpanebtn');
+  // On a phone the right-hand icons live in the ⋮ menu (#172).
+  await expect(page.locator('#readpanebtn')).toBeHidden();
+  await page.click('#morebtn');
+  await page.locator('.ctx-menu .ctx-item', { hasText: 'Note panel' }).click();
   await expect(page.locator('#readpane')).toBeVisible();
   await page.click('#readpane-close');
   await expect(page.locator('#readpane')).toBeHidden();
@@ -758,6 +763,7 @@ test('desktop: left-click and hold on a note toggles multi-select without openin
   await put('press-hold-2.md', '# Press hold 2\n\nOther body.\n');
   await openApp(page);
   const note = row(page, 'press-hold.md');
+  await note.scrollIntoViewIfNeeded(); // the tree grows over the run; keep the row on screen
   const box = await note.boundingBox();
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;

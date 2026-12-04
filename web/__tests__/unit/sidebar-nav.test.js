@@ -61,7 +61,7 @@ describe('sidebarRows (#185)', () => {
 describe('roving tabindex (#185)', () => {
   test('exactly one row is a tab stop, and focusing a row moves it', () => {
     const sb = build();
-    initSidebarNav(sb, { focusNote: () => {} });
+    initSidebarNav(sb);
     const tabbable = () => sidebarRows(sb).filter((r) => r.tabIndex === 0);
     expect(tabbable()).toHaveLength(1);
     expect(tabbable()[0]).toBe(sidebarRows(sb)[0]);
@@ -72,13 +72,13 @@ describe('roving tabindex (#185)', () => {
   test('the open note\'s row is the default tab stop', () => {
     const sb = build();
     rowByText('plan').classList.add('active');
-    initSidebarNav(sb, { focusNote: () => {} });
+    initSidebarNav(sb);
     expect(rowByText('plan').tabIndex).toBe(0);
   });
 
   test('a re-render keeps the tab stop on the row that was current', async () => {
     const sb = build();
-    initSidebarNav(sb, { focusNote: () => {} });
+    initSidebarNav(sb);
     rowByText('welcome').focus();
     const tree = document.getElementById('tree');
     tree.innerHTML = tree.innerHTML; // redraw: fresh nodes
@@ -88,7 +88,7 @@ describe('roving tabindex (#185)', () => {
 
   test('a redraw does not lose keyboard focus: it returns to the same row', async () => {
     const sb = build();
-    initSidebarNav(sb, { focusNote: () => {} });
+    initSidebarNav(sb);
     rowByText('welcome').focus();
     const tree = document.getElementById('tree');
     tree.innerHTML = tree.innerHTML;
@@ -99,7 +99,7 @@ describe('roving tabindex (#185)', () => {
 
   test('focus that moved elsewhere is not pulled back by a later redraw', async () => {
     const sb = build();
-    initSidebarNav(sb, { focusNote: () => {} });
+    initSidebarNav(sb);
     rowByText('welcome').focus();
     document.getElementById('topbtn').focus();
     const tree = document.getElementById('tree');
@@ -110,7 +110,7 @@ describe('roving tabindex (#185)', () => {
 
   test('a click elsewhere on the page forgets the focus, so a redraw does not steal it back', async () => {
     const sb = build();
-    initSidebarNav(sb, { focusNote: () => {} });
+    initSidebarNav(sb);
     rowByText('welcome').focus();
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     document.activeElement.blur();
@@ -122,7 +122,7 @@ describe('roving tabindex (#185)', () => {
 
   test('destroy stops observing', () => {
     const sb = build();
-    const nav = initSidebarNav(sb, { focusNote: () => {} });
+    const nav = initSidebarNav(sb);
     nav.destroy();
     const e = press(rowByText('work'), 'ArrowDown');
     expect(e.defaultPrevented).toBe(false);
@@ -131,7 +131,7 @@ describe('roving tabindex (#185)', () => {
 
 describe('arrow-key navigation (#185)', () => {
   let sb;
-  beforeEach(() => { sb = build(); initSidebarNav(sb, { focusNote: () => {} }); });
+  beforeEach(() => { sb = build(); initSidebarNav(sb); });
 
   test('Down and Up move between visible rows, and stop at the ends', () => {
     rowByText('Pinned').focus();
@@ -226,13 +226,16 @@ describe('arrow-key navigation (#185)', () => {
     expect(press(plan, 'Enter').defaultPrevented).toBe(false);
   });
 
-  test('Escape returns focus to the note pane', () => {
-    const focusNote = jest.fn();
-    sb = build();
-    initSidebarNav(sb, { focusNote });
+  test('Escape is left to the app (close / back), not swallowed by the sidebar', () => {
     rowByText('plan').focus();
-    expect(press(document.activeElement, 'Escape').defaultPrevented).toBe(true);
-    expect(focusNote).toHaveBeenCalledTimes(1);
+    const e = press(document.activeElement, 'Escape');
+    expect(e.defaultPrevented).toBe(false);
+    // And it still reaches listeners further up, such as the global shortcut handler.
+    const seen = jest.fn();
+    document.addEventListener('keydown', seen);
+    press(document.activeElement, 'Escape');
+    document.removeEventListener('keydown', seen);
+    expect(seen).toHaveBeenCalled();
   });
 
   test('keys with modifiers are left alone, so multi-select and shortcuts keep working', () => {
@@ -260,7 +263,7 @@ describe('arrow-key navigation (#185)', () => {
 describe('focusSidebar (#10)', () => {
   test('goes to the last focused row, else the open note\'s row, else the first', () => {
     const sb = build();
-    const nav = initSidebarNav(sb, { focusNote: () => {} });
+    const nav = initSidebarNav(sb);
     nav.focusSidebar();
     expect(document.activeElement.textContent).toBe('Pinned');
     rowByText('welcome').focus();
@@ -270,7 +273,7 @@ describe('focusSidebar (#10)', () => {
 
     const sb2 = build();
     rowByText('plan').classList.add('active');
-    const nav2 = initSidebarNav(sb2, { focusNote: () => {} });
+    const nav2 = initSidebarNav(sb2);
     nav2.focusSidebar();
     expect(document.activeElement.textContent).toBe('plan');
   });

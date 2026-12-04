@@ -1957,7 +1957,7 @@ describe('keyboard focus: sidebar arrows and the Tab switch (#185, #10)', () => 
     expect(document.activeElement).toBe($('note'));
   });
 
-  test('arrow keys, Home and End move between sidebar rows; Escape goes back to the note', () => {
+  test('arrow keys, Home and End move between sidebar rows; Tab goes back to the note', () => {
     tab();
     key(document.activeElement, 'Home');
     const first = document.activeElement;
@@ -1967,7 +1967,7 @@ describe('keyboard focus: sidebar arrows and the Tab switch (#185, #10)', () => 
     key(document.activeElement, 'End');
     key(document.activeElement, 'ArrowUp');
     expect(document.activeElement.closest('#sidebar')).not.toBeNull();
-    expect(key(document.activeElement, 'Escape').defaultPrevented).toBe(true);
+    expect(tab().defaultPrevented).toBe(true);
     expect(document.activeElement).toBe($('note'));
   });
 

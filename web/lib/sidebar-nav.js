@@ -36,10 +36,11 @@ function parentFolderRow(row, rows) {
 }
 
 /**
- * Wire the sidebar. `focusNote()` hands focus to the note pane (Escape).
+ * Wire the sidebar. Esc is deliberately not handled here: it keeps its
+ * global "close / back" meaning, and Tab (#10) returns focus to the note.
  * @returns {{ focusSidebar: () => boolean, destroy: () => void }}
  */
-export function initSidebarNav(root, { focusNote }) {
+export function initSidebarNav(root) {
   let currentKey = null;
   let focusedKey = null; // key of the row that holds focus, while one does
 
@@ -109,10 +110,6 @@ export function initSidebarNav(root, { focusNote }) {
       case ' ':
         if (NATIVE.test(row.tagName)) handled = false;
         else row.click();
-        break;
-      case 'Escape':
-        e.stopPropagation();
-        focusNote();
         break;
       default:
         handled = false;

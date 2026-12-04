@@ -94,7 +94,10 @@ checked) and in the help dialog.
   | `→` | expand a folder or section header, or step into it if open |
   | `←` | collapse a folder or section header, or go to the parent folder |
   | `Enter` / `Space` | activate rows that are not native buttons or links |
-  | `Esc` | return focus to the note pane |
+
+  `Esc` is not handled by the sidebar: on a focused row it keeps its global
+  *Close or back* meaning (e.g. back to the startpage). Press `Tab` to return
+  to the note pane.
 
   Keys with `Ctrl`/`Cmd`/`Alt`/`Shift` are ignored, so multi-select and
   shortcuts are unchanged. Focus returns to the same row after the tree

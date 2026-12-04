@@ -1,6 +1,6 @@
 // E2E: keyboard focus (#10, #185) in a real browser against the real binary:
 // Tab switches focus between the open note and the sidebar, arrow keys move
-// through sidebar rows, Esc returns to the note, and Tab keeps its normal
+// through sidebar rows, Tab returns to the note, and Tab keeps its normal
 // meaning in the editor and in dialogs.
 // Run with: npx playwright test --config web/playwright.config.js e2e/keyboard-focus.spec.js
 // Requires `make build`.
@@ -80,7 +80,7 @@ test('Tab moves focus from the note to the sidebar and back', async ({ page }) =
   expect(await activeIs(page, 'note')).toBe(true);
 });
 
-test('arrow keys walk the sidebar; Esc returns to the note', async ({ page }) => {
+test('arrow keys walk the sidebar; Tab returns to the note', async ({ page }) => {
   await page.locator('#tree [data-path="beta.md"]').click();
   await expect(page.locator('#note')).toContainText('second note');
   await page.locator('#note').click();
@@ -92,7 +92,7 @@ test('arrow keys walk the sidebar; Esc returns to the note', async ({ page }) =>
   expect(second).not.toBe(first);
   expect(await inSidebar(page)).toBe(true);
   await page.keyboard.press('End');
-  await page.keyboard.press('Escape');
+  await page.keyboard.press('Tab');
   expect(await activeIs(page, 'note')).toBe(true);
 });
 
