@@ -132,6 +132,34 @@ describe('editTable (#86, #169)', () => {
   });
 });
 
+describe('edge cases (#86, #169)', () => {
+  test('nullish input and a missing column offset are tolerated', () => {
+    expect(findTables(undefined)).toEqual([]);
+    expect(tableAtLine(null, 0)).toBeNull();
+    expect(editTable(undefined, { op: 'delete-row', line: 0 }).ok).toBe(false);
+    expect(editTable(T, { op: 'add-col-after', line: 2 }).ok).toBe(true);
+    const [t] = findTables(T);
+    expect(replaceTable(undefined, { start: 0, end: 0 }, { header: ['a'], aligns: [], rows: [] })).toContain('| a');
+    expect(t.start).toBe(0);
+  });
+
+  test('a delimiter whose width differs from the header is not a table', () => {
+    expect(findTables('| a | b |\n| --- |\n| 1 | 2 |')).toEqual([]);
+  });
+
+  test('an escaped pipe before the cursor does not count as a column break', () => {
+    const src = '| a \\| x | b |\n| --- | --- |\n| 1 | 2 |';
+    const r = editTable(src, { op: 'add-col-before', line: 0, col: 8 });
+    expect(findTables(r.content)[0].header).toEqual(['', 'a \\| x', 'b']);
+  });
+
+  test('delete table at the very top and when no blank line follows', () => {
+    expect(editTable(`${T}\n\nrest`, { op: 'delete-table', line: 0 }).content).toBe('rest');
+    expect(editTable(`text\n${T}`, { op: 'delete-table', line: 1 }).content).toBe('text');
+    expect(editTable(`text\n\n${T}`, { op: 'delete-table', line: 2 }).content).toBe('text\n');
+  });
+});
+
 describe('replaceTable (#86, #171)', () => {
   test('swaps a table for edited cells, formatted, leaving the rest alone', () => {
     const src = doc(T);

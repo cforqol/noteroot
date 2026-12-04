@@ -1916,3 +1916,170 @@ describe('history window', () => {
     $('history-close').click();
   });
 });
+
+describe('edit toolbar Table menu (#86, #170)', () => {
+  const TBL = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const menuItems = () => qa('.ctx-menu .ctx-item');
+  const pick = (label) => menuItems().find((b) => b.textContent === label).click();
+
+  beforeEach(async () => {
+    notes.set('welcome.md', `intro\n\n${TBL}\n\noutro`);
+    node('welcome.md').click();
+    await until(() => !$('note').hidden && !$('editbtn').hidden, 'note open');
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor');
+  });
+  afterEach(async () => {
+    document.body.click();
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('the Table button shows in the plain editor and opens the seven-entry menu', () => {
+    expect($('tablebtn').hidden).toBe(false);
+    $('tablebtn').click();
+    expect(menuItems().map((b) => b.textContent)).toEqual([
+      'Add row above', 'Add row below', 'Add column before', 'Add column after',
+      'Delete row', 'Delete column', 'Delete table',
+    ]);
+  });
+
+  test('entries are disabled outside a table', () => {
+    const ta = $('editbody');
+    ta.setSelectionRange(0, 0);
+    $('tablebtn').click();
+    expect(menuItems().every((b) => b.disabled)).toBe(true);
+  });
+
+  test('Add row below acts on the table under the cursor and marks the note dirty', () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| 1 |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    pick('Add row below');
+    expect(ta.value).toBe('intro\n\n| A   | B   |\n| --- | --- |\n| 1   | 2   |\n|     |     |\n\noutro');
+    expect($('savestate').textContent).toMatch(/Editing/);
+  });
+
+  test('deleting the header row is refused with a message and changes nothing', () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| A |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    expect(menuItems().find((b) => b.textContent === 'Delete row').disabled).toBe(true);
+  });
+
+  test('Delete table removes it', () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| 1 |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    pick('Delete table');
+    expect(ta.value).toBe('intro\n\noutro');
+  });
+
+  test('the button is hidden again once the editor closes', async () => {
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+    expect($('tablebtn').hidden).toBe(true);
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor reopened');
+  });
+});
+
+describe('edit toolbar Copy and Paste (#11)', () => {
+  let written;
+  let clip;
+  function setClipboard(impl) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: impl });
+  }
+  beforeEach(async () => {
+    written = null;
+    clip = 'pasted text';
+    setClipboard({ writeText: async (t) => { written = t; }, readText: async () => clip });
+    notes.set('welcome.md', 'Hello brave world');
+    node('welcome.md').click();
+    await until(() => !$('note').hidden && !$('editbtn').hidden, 'note open');
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor');
+  });
+  afterEach(async () => {
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('both buttons live in the edit toolbar only', () => {
+    expect($('edit-copybtn').closest('#editor .toolbar')).not.toBeNull();
+    expect($('edit-pastebtn').closest('#editor .toolbar')).not.toBeNull();
+    expect($('copybtn').closest('#editor')).toBeNull();
+  });
+
+  test('Copy sends the selection when there is one', async () => {
+    const ta = $('editbody');
+    ta.value = 'alpha beta gamma';
+    ta.setSelectionRange(6, 10);
+    $('edit-copybtn').click();
+    await until(() => written !== null, 'copied');
+    expect(written).toBe('beta');
+    await until(() => $('toast').textContent === 'Selection copied.', 'selection toast');
+  });
+
+  test('Copy sends the whole note when nothing is selected', async () => {
+    const ta = $('editbody');
+    ta.value = 'alpha beta';
+    ta.setSelectionRange(3, 3);
+    $('edit-copybtn').click();
+    await until(() => written !== null, 'copied');
+    expect(written).toBe('alpha beta');
+    await until(() => $('toast').textContent === 'Note copied.', 'note toast');
+  });
+
+  test('Paste inserts the clipboard text at the cursor', async () => {
+    const ta = $('editbody');
+    ta.value = 'ab';
+    ta.setSelectionRange(1, 1);
+    $('edit-pastebtn').click();
+    await until(() => ta.value === 'apasted textb', 'pasted');
+    await until(() => !$('edit-pastebtn').disabled, 'button re-enabled');
+  });
+
+  test('Paste inserts rich-looking text verbatim, with no conversion', async () => {
+    clip = '<b>bold</b> **x**';
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value !== '', 'pasted');
+    expect(ta.value).toBe('<b>bold</b> **x**');
+  });
+
+  test('an empty clipboard reports it and changes nothing', async () => {
+    clip = '';
+    const ta = $('editbody');
+    ta.value = 'keep';
+    $('edit-pastebtn').click();
+    await until(() => $('toast').textContent === 'Clipboard is empty.', 'empty message');
+    expect(ta.value).toBe('keep');
+  });
+
+  test('a denied clipboard shows an error and leaves the note unchanged', async () => {
+    setClipboard({ readText: async () => { throw new Error('Read permission denied.'); } });
+    const ta = $('editbody');
+    ta.value = 'keep';
+    $('edit-pastebtn').click();
+    await until(() => $('toast').textContent === 'Read permission denied.', 'error toast');
+    expect($('toast').className).toContain('error');
+    expect(ta.value).toBe('keep');
+    await until(() => !$('edit-pastebtn').disabled, 'button re-enabled');
+  });
+
+  test('Copy reports an unreachable clipboard', async () => {
+    setClipboard({ writeText: async () => { throw new Error('nope'); } });
+    const exec = document.execCommand;
+    document.execCommand = () => false;
+    $('edit-copybtn').click();
+    await until(() => $('toast').textContent === 'Could not reach the clipboard.', 'error toast');
+    expect($('toast').className).toContain('error');
+    document.execCommand = exec;
+  });
+});

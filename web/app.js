@@ -38,6 +38,7 @@ import {
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
+import { tableMenuItems, applyTableEdit } from '/lib/table-tools.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
@@ -2971,6 +2972,7 @@ async function openVimEditor(content, { draft = true } = {}) {
   const redoBtn = $("redobtn");
   if (undoBtn) undoBtn.hidden = true;
   if (redoBtn) redoBtn.hidden = true;
+  $("tablebtn").hidden = true;
   const editor = new VimEditor({
     VimWasm,
     canvas: $("vim-canvas"),
@@ -3070,6 +3072,7 @@ function setupUndoRedoButtons() {
   if (!undoBtn || !redoBtn) return;
   undoBtn.hidden = false;
   redoBtn.hidden = false;
+  $("tablebtn").hidden = false;
   undoBtn.onclick = () => {
     const ta = $("editbody");
     if (ta) { ta.focus(); document.execCommand("undo"); updateUndoRedoButtons(); }
@@ -3605,6 +3608,7 @@ function closeEditorNow() {
   const redoBtn = $("redobtn");
   if (undoBtn) undoBtn.hidden = true;
   if (redoBtn) redoBtn.hidden = true;
+  $("tablebtn").hidden = true;
   setBanner("");
   setSaveState("", "");
   setStatus("Read", { text: null });
@@ -4191,6 +4195,21 @@ $("attachbtn")?.addEventListener("click", (e) => {
     { label: "Insert link (URL)…", onSelect: () => attachUrlDialog() },
     { label: "Link to note…", onSelect: () => attachNoteDialog() },
   ]);
+});
+
+// Table menu (#86): acts on the pipe table under the plain editor's cursor.
+// Remember the cursor first; opening the menu moves focus off the textarea.
+$("tablebtn")?.addEventListener("click", (e) => {
+  if (!editing || editing.mode !== "textarea") return;
+  const ta = $("editbody");
+  const pos = ta.selectionStart;
+  const r = e.currentTarget.getBoundingClientRect();
+  showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 260),
+    tableMenuItems(ta.value, pos, (op) => {
+      ta.setSelectionRange(pos, pos);
+      const res = applyTableEdit(ta, op, { onChange: () => { markDirty(); updateLineGutter(ta, $("editgutter"), $("editmirror")); } });
+      if (!res.ok) toast(res.error, true);
+    }));
 });
 
 $("attach-file")?.addEventListener("change", (e) => {
