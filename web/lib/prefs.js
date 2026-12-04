@@ -660,6 +660,7 @@ export const DEFAULT_KEYBINDINGS = {
   'settings':       { key: ',', ctrl: true },
   'focus-sidebar':  { key: 'b', ctrl: true },
   'toggle-sidebar': { key: '\\' },
+  'switch-focus':   { key: 'Tab' },
 };
 
 /** Human-readable label for every action (shown in the keybindings table). */
@@ -680,6 +681,7 @@ export const KEYBINDING_LABELS = {
   'settings':       'Open settings',
   'focus-sidebar':  'Focus sidebar',
   'toggle-sidebar': 'Toggle sidebar',
+  'switch-focus':   'Switch focus: note ↔ sidebar',
 };
 
 /**

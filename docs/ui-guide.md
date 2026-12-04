@@ -69,6 +69,38 @@ and in code comments:
   usual confirmation, and the Daily Notes list, its count and the Trash
   section update.
 
+### Keyboard navigation
+
+Shortcuts are listed in **Settings → Shortcuts** (rebindable, conflicts
+checked) and in the help dialog.
+
+- **Switch focus** (`switch-focus`, default `Tab`; #10): while *reading* it
+  moves focus from the note pane (or an unfocused page) to the sidebar, and
+  from a sidebar row back to the note pane (only when a note is open). The
+  target row is the last focused row, else the open note's row, else the
+  first row; the sidebar is shown first if hidden or if the phone drawer is
+  closed. In the editor, with a dialog, menu or search popup open, in an
+  input, or on top bar buttons, `Tab` behaves as usual. `Ctrl+B` ("Focus
+  sidebar") is unchanged.
+- **Arrow keys in the sidebar** (`web/lib/sidebar-nav.js`; #185): the sidebar
+  is one tab stop (roving `tabindex` over pins, tree notes and folders, the
+  Daily Notes / Tags / Trash headers, tags, daily notes and trash entries).
+  Inline buttons such as the row menu stay reachable with `Tab`.
+
+  | Key | Action |
+  |---|---|
+  | `↑` / `↓` | previous / next visible row, across sections |
+  | `Home` / `End` | first / last row |
+  | `→` | expand a folder or section header, or step into it if open |
+  | `←` | collapse a folder or section header, or go to the parent folder |
+  | `Enter` / `Space` | activate rows that are not native buttons or links |
+  | `Esc` | return focus to the note pane |
+
+  Keys with `Ctrl`/`Cmd`/`Alt`/`Shift` are ignored, so multi-select and
+  shortcuts are unchanged. Focus returns to the same row after the tree
+  redraws. The note pane (`#note`) is programmatically focusable
+  (`tabindex="-1"`).
+
 ## Trash
 
 A **Trash** section sits in the sidebar alongside Daily Notes and Tags —

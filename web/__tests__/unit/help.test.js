@@ -140,3 +140,16 @@ describe('shortcutFor', () => {
     expect(text).toMatch(/not available on phones/);
   });
 });
+
+describe('switch-focus shortcut (#10)', () => {
+  test('Tab resolves to switch-focus when not typing, and never while typing', () => {
+    const e = { key: 'Tab' };
+    expect(shortcutFor(e, {})).toBe('switch-focus');
+    expect(shortcutFor(e, { typing: true })).toBeNull();
+    expect(shortcutFor({ key: 'Tab', shiftKey: true }, {})).toBeNull();
+  });
+
+  test('the guide lists it', () => {
+    expect(SHORTCUTS.some((s) => s.keys.includes('Tab'))).toBe(true);
+  });
+});

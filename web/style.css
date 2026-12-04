@@ -1462,3 +1462,7 @@ body[data-phone] #morebtn { display: inline-flex; }
 body[data-phone] #notemenu, body[data-phone] #readpanebtn, body[data-phone] #themebtn,
 body[data-phone] #helpbtn, body[data-phone] #settingsbtn,
 body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !important; }
+
+/* The note pane takes programmatic focus (Tab switch, #10) so the keyboard
+   scrolls it; it is not a tab stop and needs no focus ring. */
+#note:focus { outline: none; }

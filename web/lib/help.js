@@ -18,6 +18,7 @@ export const SHORTCUTS = [
   { keys: ['/'], action: 'Search' },
   { keys: ['Ctrl/⌘', 'K'], action: 'Search' },
   { keys: ['?'], action: 'Open this guide' },
+  { keys: ['Tab'], action: 'Switch focus between the open note and the sidebar (reading); in the sidebar use the arrow keys, Home and End, and Esc to return to the note' },
   { keys: ['Esc'], action: 'Close a dialog, menu or panel; in the plain-text editor, save and close' },
 ];
 
@@ -233,4 +234,5 @@ const DEFAULT_SHORTCUT_BINDINGS = {
   undo: { key: 'z', ctrl: true },
   redo: { key: 'z', ctrl: true, shift: true },
   'daily-note': { key: 'n', ctrl: true, shift: true },
+  'switch-focus': { key: 'Tab' },
 };

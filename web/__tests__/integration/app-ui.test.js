@@ -1933,6 +1933,88 @@ describe('history window', () => {
   });
 });
 
+describe('keyboard focus: sidebar arrows and the Tab switch (#185, #10)', () => {
+  const key = (el, k, init = {}) => {
+    const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+    el.dispatchEvent(e);
+    return e;
+  };
+  const tab = () => key(document.activeElement || document.body, 'Tab');
+  const rowLabel = () => document.activeElement?.textContent.trim();
+
+  beforeEach(async () => {
+    $('help-modal').hidden = true; // an earlier test may have left the guide open
+    node('welcome.md').click();
+    await until(() => !$('note').hidden && $('note').textContent.includes('welcome.md'), 'note open');
+    document.activeElement?.blur?.();
+  });
+
+  test('Tab from the note moves to the sidebar (the open note\'s row), and back again', () => {
+    expect(tab().defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(node('welcome.md'));
+    expect(node('welcome.md').tabIndex).toBe(0);
+    expect(tab().defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe($('note'));
+  });
+
+  test('arrow keys, Home and End move between sidebar rows; Escape goes back to the note', () => {
+    tab();
+    key(document.activeElement, 'Home');
+    const first = document.activeElement;
+    expect(first.closest('#sidebar')).not.toBeNull();
+    key(first, 'ArrowDown');
+    expect(document.activeElement).not.toBe(first);
+    key(document.activeElement, 'End');
+    key(document.activeElement, 'ArrowUp');
+    expect(document.activeElement.closest('#sidebar')).not.toBeNull();
+    expect(key(document.activeElement, 'Escape').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe($('note'));
+  });
+
+  test('Left and Right fold and unfold a folder through the real tree', async () => {
+    tab();
+    const dir = qa('#tree .node.dir')[0];
+    const path = dir.dataset.path;
+    const folder = () => q(`#tree .node.dir[data-path="${path}"]`);
+    if (folder().getAttribute('aria-expanded') === 'false') {
+      folder().click();
+      await until(() => folder().getAttribute('aria-expanded') === 'true', 'folder open');
+    }
+    const before = qa('#tree .node').length;
+    folder().focus();
+    key(folder(), 'ArrowLeft'); // collapse
+    await until(() => folder().getAttribute('aria-expanded') === 'false', 'folder collapsed');
+    expect(qa('#tree .node').length).toBeLessThanOrEqual(before);
+    key(folder(), 'ArrowRight'); // expand again
+    await until(() => folder().getAttribute('aria-expanded') === 'true', 'folder expanded');
+    expect(qa('#tree .node').length).toBe(before);
+  });
+
+  test('Tab is left alone while a dialog is open, while editing, and from the top bar', async () => {
+    $('themebtn').focus();
+    expect(tab().defaultPrevented).toBe(false);
+
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor');
+    $('editbody').focus();
+    expect(key($('editbody'), 'Tab').defaultPrevented).toBe(true); // the editor's own indent, not the switch
+    expect(document.activeElement).toBe($('editbody'));
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+
+    $('settingsbtn').click();
+    document.activeElement?.blur?.();
+    expect(tab().defaultPrevented).toBe(false);
+    $('settings-close').click();
+  });
+
+  test('the switch can be rebound in Settings > Shortcuts storage', () => {
+    localStorage.setItem('nr.keybindings', JSON.stringify({ 'switch-focus': null }));
+    expect(tab().defaultPrevented).toBe(false);
+    localStorage.removeItem('nr.keybindings');
+  });
+});
+
 describe('Settings lists server-side (Lua) plugins (#176)', () => {
   test('loaded, broken and disabled plugins get the right badge and text', async () => {
     $('settingsbtn').click();

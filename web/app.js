@@ -38,6 +38,7 @@ import {
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
+import { initSidebarNav, focusSwitchTarget } from '/lib/sidebar-nav.js';
 import { luaPluginRow } from '/lib/lua-plugins.js';
 import { collapsedMenuItems } from '/lib/topbar-menu.js';
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
@@ -4416,6 +4417,17 @@ window.addEventListener("keydown", (e) => {
     if (slug) { e.preventDefault(); toggleSplit(); }
     return;
   }
+  if (action === "switch-focus") {
+    // Reading only, and never over a dialog, menu or popup: Tab keeps its
+    // normal meaning there (#10).
+    if (editing || document.querySelector(".modal:not([hidden]), .ctx-menu, #search-popup:not([hidden])")) return;
+    const target = focusSwitchTarget(document.activeElement, { sidebar: $("sidebar"), note: $("note"), hasNote: Boolean(current) });
+    if (!target) return;
+    e.preventDefault();
+    if (target === "note") focusNotePane();
+    else { ensureSidebarVisible(); sidebarNav?.focusSidebar(); }
+    return;
+  }
   if (action === "focus-sidebar") {
     e.preventDefault();
     q("#tree")?.querySelector("button, a, [tabindex]")?.focus();
@@ -4427,6 +4439,23 @@ window.addEventListener("keydown", (e) => {
     else { togglePlacement(); syncPlacementUI(); }
   }
 });
+
+// Arrow-key navigation inside the sidebar (#185) and the Tab switch (#10).
+function focusNotePane() {
+  $("note")?.focus({ preventScroll: true });
+}
+
+const sidebarNav = $("sidebar") ? initSidebarNav($("sidebar"), { focusNote: focusNotePane }) : null;
+
+// Show the sidebar when it is tucked away (hidden placement, closed drawer).
+function ensureSidebarVisible() {
+  if (isPhone()) {
+    if (!document.body.classList.contains("tree-open")) setDrawer(true);
+  } else if (document.body.dataset.tree === "hidden") {
+    togglePlacement();
+    syncPlacementUI();
+  }
+}
 
 // --- reader navigation: j/k step through notes (vim-style) ---
 

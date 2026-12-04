@@ -759,3 +759,14 @@ describe('top bar layout (#82, #165, #172)', () => {
     expect(resetTopbarLayout(broken).order).toEqual(DEFAULT_IDS);
   });
 });
+
+describe('switch-focus keybinding (#10)', () => {
+  test('defaults to Tab, is labelled, and can be rebound', () => {
+    expect(DEFAULT_KEYBINDINGS['switch-focus']).toEqual({ key: 'Tab' });
+    expect(KEYBINDING_LABELS['switch-focus']).toContain('note');
+    setKeybinding('switch-focus', { key: 'b', ctrl: true, shift: true });
+    expect(getKeybindings()['switch-focus']).toMatchObject({ key: 'b', ctrl: true, shift: true });
+    resetKeybindings('switch-focus');
+    expect(getKeybindings()['switch-focus'].key).toBe('Tab');
+  });
+});
