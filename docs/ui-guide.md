@@ -372,7 +372,9 @@ Browser-side, optional extensions shipped with noteroot (not part of the core UI
 ### Server-side (Lua) plugins
 
 Server-side. Lists every server-side (Lua) plugin found in `.notebook/plugins/` for the current notebook,
-with a loaded / disabled badge; these plugins can publish status panels to the
+with a status badge: *loaded*, *error* (the plugin has a problem; shown as
+`Error: <problem>`) or *disabled* (not loaded, no problem). A broken plugin
+that has no name is listed as *(unnamed plugin)*. These plugins can publish status panels to the
 status strip at the foot of the window. **Reload Lua plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
 

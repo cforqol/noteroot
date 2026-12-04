@@ -38,6 +38,7 @@ import {
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
+import { luaPluginRow } from '/lib/lua-plugins.js';
 import { availablePluginEntries, pluginMenuItems } from '/lib/plugin-menu.js';
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
 import { editTableAid } from '/lib/table-dialog.js';
@@ -7135,21 +7136,7 @@ function renderPluginsSection() {
         luaList.append(p);
         return;
       }
-      for (const info of infos) {
-        const row = document.createElement("div");
-        row.className = "plugin-row";
-        const badge = document.createElement("span");
-        badge.className = `plugin-badge ${info.loaded ? "badge-ok" : (info.error ? "badge-err" : "badge-off")}`;
-        badge.textContent = info.loaded ? "loaded" : (info.error ? "error" : "disabled");
-        const name = document.createElement("span");
-        name.className = "plugin-name";
-        name.textContent = info.name || info.dir || "?";
-        const desc = document.createElement("span");
-        desc.className = "plugin-desc";
-        desc.textContent = info.description || (info.error ? `Error: ${info.error}` : "");
-        row.append(badge, name, desc);
-        luaList.append(row);
-      }
+      for (const info of infos) luaList.append(luaPluginRow(info));
     })
     .catch((e) => console.warn(`[plugins] could not list Lua plugins for "${slug}"`, e));
 }

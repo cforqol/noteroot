@@ -93,6 +93,12 @@ async function fakeFetch(url, init = {}) {
     case 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }] });
     case 'GET /n/nb/tree': return respond(200, buildTree());
     case 'GET /n/nb/plugins/panels': return respond(200, {});
+    // Same field names as the Go API's plugins.Info (#176).
+    case 'GET /n/nb/plugins': return respond(200, [
+      { name: 'word-count', description: 'Counts words', enabled: true, loaded: true },
+      { name: 'bad-one', enabled: true, loaded: false, problem: 'manifest: version is required' },
+      { name: 'tagger', description: 'Tags notes', enabled: false, loaded: false },
+    ]);
     case 'GET /n/nb/tags': return respond(200, { tags: { alpha: ['welcome.md'], beta: ['welcome.md', 'fresh-start.md'] } });
     case 'GET /n/nb/note':
       if (!notes.has(p)) return respond(404, { error: 'not found' });
@@ -1914,6 +1920,24 @@ describe('history window', () => {
     expect($('history-position').textContent).toBe('2 of 3');
     diffDelays = [];
     $('history-close').click();
+  });
+});
+
+describe('Settings lists server-side (Lua) plugins (#176)', () => {
+  test('loaded, broken and disabled plugins get the right badge and text', async () => {
+    $('settingsbtn').click();
+    await until(() => qa('#lua-plugins-list .plugin-row').length === 3, 'lua plugin rows');
+    const rows = qa('#lua-plugins-list .plugin-row').map((r) => [
+      r.querySelector('.plugin-name').textContent,
+      r.querySelector('.plugin-badge').textContent,
+      r.querySelector('.plugin-desc').textContent,
+    ]);
+    expect(rows).toEqual([
+      ['word-count', 'loaded', 'Counts words'],
+      ['bad-one', 'error', 'Error: manifest: version is required'],
+      ['tagger', 'disabled', 'Tags notes'],
+    ]);
+    $('settings-close').click();
   });
 });
 

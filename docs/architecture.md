@@ -297,6 +297,7 @@ is held to 100 % Jest coverage:
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`); a menu item may be `disabled` |
 | `lib/daily-notes.js` | sidebar Daily Notes list renderer (#143): rows carry the same cache-status dot (`buildCacheDot` from `tree-view.js`) and a ⋯ button / right-click hook as tree notes; the menu itself is built by `app.js` |
 | `lib/ui-plugins.js` | front-end plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
+| `lib/lua-plugins.js` | Settings → Plugins server-side (Lua) plugin list (#176): renders each plugin from the API's real fields with a badge — `loaded` (loaded), `error` (problem set, shown as `Error: <problem>`) or `disabled` (not loaded, no problem); a broken plugin without a name shows `(unnamed plugin)` |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
 | `lib/plugins/calendar.js` | Calendar widget plugin: floating draggable monthly calendar toggled from the top bar |
 | `lib/plugins/pomodoro.js` | Pomodoro timer plugin: floating three-row timer (phase buttons / SVG ring countdown / Start-Reset), configurable sound + widget-flash notifications, background running indicator on the top-bar button; lengths and notification flags read from / written to the plugin preference store |
