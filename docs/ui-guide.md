@@ -345,11 +345,23 @@ Settings → *Editor* has a few toggles specific to the plain-text editor
 
 ## Plugins
 
-Settings → **Plugins** has two sections:
+Plugins are internal extensions of the app, geared toward the front end; a
+plugin may or may not use an integration with an external service.
+**Integrations** (S3, Slink, Karakeep, webhooks) are a different thing: they
+connect noteroot to external services and are configured on the server — see
+Settings → Integrations and [Plugins vs
+integrations](architecture.md#plugins-vs-integrations). A *widget* is not a
+separate concept: Calendar and Pomodoro are plugins that happen to show a
+floating widget.
+
+Settings → Extensions → **Plugins** lists the two kinds of plugin there are
+today: built-in UI plugins (browser-side) and Lua plugins (server-side). A
+planned follow-up will unify the front-end plugin contract and migrate the
+built-in UI plugins onto it.
 
 ### Built-in UI plugins
 
-Toggled per notebook (state is browser-local). Takes effect immediately.
+Browser-side. Toggled per notebook (state is browser-local). Takes effect immediately.
 
 | Plugin | What it does |
 |---|---|
@@ -359,8 +371,9 @@ Toggled per notebook (state is browser-local). Takes effect immediately.
 
 ### Lua plugins
 
-Lists every Lua plugin found in `.notebook/plugins/` for the current notebook,
-with a loaded / error / disabled badge. **Reload Lua plugins** rescans the
+Server-side. Lists every Lua plugin found in `.notebook/plugins/` for the current notebook,
+with a loaded / disabled badge; these plugins can publish status panels to the
+status strip at the foot of the window. **Reload Lua plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
 
 ## Startpage
@@ -391,7 +404,7 @@ body lists the sections in the same order (#145):
 | Writing | Editor, Shortcuts, Templates, Daily notes, Attachments |
 | Notebook | Data, Trash, Offline |
 | Security | Lock, Encryption |
-| Extensions | Integrations, Plugins |
+| Extensions | Integrations (external services, server-configured), Plugins (internal extensions) |
 | System | Server, About |
 
 The headings are labels only; each section keeps its name, `set-*` id and

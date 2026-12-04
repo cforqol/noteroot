@@ -427,7 +427,32 @@ depth 5. Mutations publish through `emitAs(ctx, actor, origin, depth)`;
 plugin and hook writes reuse the real write path (identity, index, git,
 audit, bus) with their own attribution.
 
-**Built-in UI plugins** — a lightweight client-side plugin system parallel to the Lua layer.
+### Plugins vs integrations
+
+Two different things, kept apart on purpose:
+
+- **Integrations** are connections with *external services*. They are
+  backend and server-configured: environment variables, the
+  `.notebook/integrations/` and `.notebook/hooks/` TOML files, and secrets in
+  platform.db. Today: outbound and inbound HMAC webhooks, Karakeep, Slink and
+  S3 (routes `/api/v1/integrations/*`, `/n/{slug}/integrations`,
+  `/hooks/{slug}/{name}`). Settings → Integrations only reports status and
+  tests the connection; nothing is configured there.
+- **Plugins** are *internal extensions of the application*, geared toward the
+  front end. A plugin may or may not use an integration with an external
+  service. Today there are two kinds: **built-in UI plugins** (browser-side ES
+  modules: Calendar, Pomodoro timer, HTML renderer) and **Lua plugins**
+  (server-side, `.notebook/plugins/`, which can publish status panels to the
+  UI). Both are managed in Settings → Plugins.
+
+"Widget" is not a third concept: Calendar and Pomodoro are plugins that happen
+to show a floating widget.
+
+Planned: a follow-up will unify the front-end plugin contract and migrate
+Calendar, Pomodoro and the HTML renderer onto it. Until then the built-in UI
+plugins below use their own small registry.
+
+**Built-in UI plugins** — the browser-side kind of plugin, separate from the Lua layer.
 Each plugin is a plain ES-module object `{id, name, description, init(slug), destroy()}`.
 `lib/ui-plugins.js` keeps two kinds of `localStorage` state: enabled state per
 notebook (`noteroot_uiplugins_<slug>`) and plugin preferences per user
@@ -440,10 +465,10 @@ persist across restarts via `getUiPluginPrefs`/`setUiPluginPrefs`). The timer
 keeps ticking while its widget is hidden — the top-bar button marks that with a
 `running` class, and a phase ending in that state opens a `body`-level
 "Time is up" dialog instead of flashing the hidden widget.
-Settings → Plugins shows both UI plugins (with per-notebook toggles) and Lua
-plugins (fetched from `GET /n/{slug}/plugins`) with a *Reload* button.
+Settings → Plugins shows both kinds: UI plugins (with per-notebook toggles) and
+Lua plugins (fetched from `GET /n/{slug}/plugins`) with a *Reload* button.
 
-**Lua plugins** — `.notebook/plugins/<dir>/{plugin.toml,plugin.lua}`.
+**Lua plugins** — the server-side kind of plugin, `.notebook/plugins/<dir>/{plugin.toml,plugin.lua}`.
 Manifest validation is strict (name must match the directory, entry
 cannot escape, permissions via the shared grant grammar); a bad or
 disabled plugin is listed with its problem and never fails boot. One
@@ -459,7 +484,8 @@ Panels land in `ui.panels` kv and render in the frontend status strip.
 maps a scope miss to 403 and an unknown/revoked hash to the same 401;
 corrupt stored scopes fail closed.
 
-**Integrations** — outbound configs in `.notebook/integrations/*.toml`
+**Integrations** — connections with external services (see *Plugins vs
+integrations* above); the webhook halves are outbound configs in `.notebook/integrations/*.toml`
 (url, events, enabled), secrets in platform.db set over the API and
 rotated in place. Deliveries are signed POSTs with the event's depth in
 `X-Noteroot-Depth`; redirects are failures. Inbound hooks in
