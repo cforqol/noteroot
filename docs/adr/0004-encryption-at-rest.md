@@ -119,6 +119,15 @@ not securely wiped (filesystem/SSD dependent). Importing an archive with a
 git history bundle into an encrypted notebook skips the history. No password
 change or key rotation.
 
+## Tested by
+
+`web/e2e/encryption.spec.js` (#173) runs enable, lock/unlock, restart,
+decrypt, offline `noteroot decrypt` and the wrong-attempt throttle against
+the real binary, and checks that plaintext and the password never reach disk
+(`.git` objects excluded, they are compressed), URL, console, storage, DOM or
+server log. Gaps: writes paused during conversion and resuming after an
+interrupted run are not covered (the seed converts too fast to interrupt).
+
 ## Rejected
 
 - **End-to-end / zero-knowledge** — the server needs plaintext to index,

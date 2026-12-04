@@ -131,6 +131,7 @@ curl -X PUT 'http://localhost:8080/n/demo/note?path=beta.md' \
 | jsdom integration | `__tests__/integration/{dialog,tree-view}.test.js` | dialogs, context menu, tree rendering and callbacks |
 | App integration | `__tests__/integration/app-ui.test.js` | the real `index.html` + `app.js` against an in-memory fake of the HTTP API: tree, collapse, decorations, CRUD through dialogs, trash restore, status bar, theme, placement, phone drawer, trash retention |
 | Browser E2E | `e2e/ui-notes.spec.js` | the built binary in Chromium: CRUD, status bar (plain and Vim), persistence across reload, theme vs OS preference, left/right/hidden placement, 375 px phone drawer, folder API safety and CSRF |
+| Browser E2E (encryption) | `e2e/encryption.spec.js` | encryption at rest against the built binary (port 18710, own temp data dir, serial): password validation, enable, plaintext absent on disk (notes and an attachment; `.git` objects excluded as compressed), password never in URL/console/storage/DOM/server log, lock and `423 encryption_locked` on read/write, wrong/right password, restart means locked, distinct from content lock, decrypt, offline `noteroot decrypt`, wrong-attempt throttle (429). Not covered: writes paused mid-conversion and resume after an interrupted run (the seed converts too fast to interrupt) |
 | Vim editor integration | `__tests__/integration/vim-editor.test.js` | ResizeObserver‑based canvas resize, syncSize, watchSize, close, and DPR-aware backing store |
 
 ```bash
@@ -138,6 +139,7 @@ make build
 cd web
 node --experimental-vm-modules ../node_modules/.bin/jest --config jest.config.js --coverage
 npx playwright test --config playwright.config.js e2e/ui-notes.spec.js
+npx playwright test --config playwright.config.js e2e/encryption.spec.js
 ```
 
 Go side: `go test ./internal/vault ./internal/state ./internal/httpapi -run 'Mkdir|RenameDir|IsDir|RenameIdentityPrefix|Folder'`.

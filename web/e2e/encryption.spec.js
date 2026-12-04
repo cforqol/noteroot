@@ -1,0 +1,342 @@
+// E2E: encryption at rest (Settings > Encryption) over the real binary in a
+// real browser (#173, #93): enable with validation, nothing readable on disk
+// afterwards, lock / unlock, wrong password, restart means locked, decrypt,
+// the offline `noteroot decrypt` CLI, the wrong-attempt throttle, and that
+// the password never leaves the request body.
+// Run with: npx playwright test --config web/playwright.config.js e2e/encryption.spec.js
+// Requires `make build`.
+//
+// Not covered here (see #173): E10 writes paused mid-conversion and E11
+// resume after an interrupted run, which need a conversion slow enough to
+// interrupt. The seed here converts in well under a second.
+
+import { test, expect } from '@playwright/test';
+import { spawn, execSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const PORT = 18710;
+const BASE = `http://127.0.0.1:${PORT}`;
+const SLUG = 'encnb';
+const ROOT = join(import.meta.dirname, '..', '..');
+const BIN = join(ROOT, 'bin/noteroot');
+const PASSWORD = 'correct horse battery';
+const MARKER = 'ZEBRA-MARKER-7731';
+const ATTACH_MARKER = 'OKAPI-ATTACHMENT-4410';
+
+let serverProc = null;
+let dataDir = null;
+let outDir = null;
+const serverLog = [];
+
+function startServer() {
+  serverProc = spawn(BIN, [], {
+    env: {
+      ...process.env,
+      NOTEROOT_DATA_DIR: dataDir,
+      NOTEROOT_LISTEN: `127.0.0.1:${PORT}`,
+      NOTEROOT_AUTH_MODE: 'none',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  serverProc.stdout.on('data', (d) => serverLog.push(String(d)));
+  serverProc.stderr.on('data', (d) => serverLog.push(String(d)));
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('server start timeout')), 15000);
+    const poll = setInterval(async () => {
+      try {
+        if ((await fetch(`${BASE}/healthz`)).ok) {
+          clearInterval(poll);
+          clearTimeout(timeout);
+          resolve();
+        }
+      } catch { /* not ready */ }
+    }, 200);
+  });
+}
+
+async function stopServer() {
+  if (!serverProc) return;
+  const p = serverProc;
+  serverProc = null;
+  await new Promise((resolve) => {
+    p.once('exit', resolve);
+    p.kill();
+  });
+}
+
+const JSON_HEADERS = { 'Content-Type': 'application/json', 'X-CSRF-Token': '1' };
+const api = (path, body) => fetch(`${BASE}/n/${SLUG}/${path}`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body ?? {}) });
+
+async function put(path, body) {
+  const r = await fetch(`${BASE}/n/${SLUG}/note?path=${encodeURIComponent(path)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'X-CSRF-Token': '1' },
+    body,
+  });
+  return r;
+}
+
+async function status() {
+  return (await fetch(`${BASE}/n/${SLUG}/encryption`)).json();
+}
+
+async function waitJob(state = 'done') {
+  await expect.poll(async () => (await status()).job?.state, { timeout: 20000 }).toBe(state);
+}
+
+function filesUnder(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...filesUnder(p));
+    else out.push(p);
+  }
+  return out;
+}
+
+// Files (outside .git, whose objects are compressed anyway) containing text.
+function filesContaining(dir, text) {
+  return filesUnder(dir)
+    .filter((p) => !p.split('/').includes('.git'))
+    .filter((p) => readFileSync(p).includes(text));
+}
+
+const nbDir = () => join(dataDir, 'notebooks', SLUG);
+
+test.beforeAll(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'nr-e2e-enc-'));
+  outDir = mkdtempSync(join(tmpdir(), 'nr-e2e-enc-out-'));
+  execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${SLUG}`, { cwd: ROOT });
+  await startServer();
+  expect((await put('plain.md', `# Plain\n\nthe secret word is ${MARKER}.\n`)).ok).toBe(true);
+  expect((await put('docs/inner.md', `# Inner\n\nnested ${MARKER}\n`)).ok).toBe(true);
+  // An attachment carrying its own marker.
+  const form = new FormData();
+  form.append('file', new Blob([`attachment body ${ATTACH_MARKER}`], { type: 'text/plain' }), 'secret.txt');
+  const up = await fetch(`${BASE}/n/${SLUG}/resources`, { method: 'POST', headers: { 'X-CSRF-Token': '1' }, body: form });
+  expect(up.ok, `attachment upload: ${up.status}`).toBe(true);
+});
+
+test.afterAll(async () => {
+  await stopServer();
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  if (outDir) rmSync(outDir, { recursive: true, force: true });
+});
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('nr.editorPref', 'textarea');
+    localStorage.setItem('nr.helpSeen', '1');
+  });
+});
+
+async function openApp(page) {
+  await page.goto(BASE);
+  await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+  await page.selectOption('#notebooks', SLUG);
+}
+
+async function openEncryptionSettings(page) {
+  await page.locator('#settingsbtn').click();
+  await page.locator('.settings-nav [data-target="set-encryption"]').click();
+  await expect(page.locator('#set-encryption')).toBeVisible();
+}
+
+const dialog = (page) => page.locator('.modal.dialog');
+async function submitDialog(page, fields) {
+  for (const [name, value] of Object.entries(fields)) await dialog(page).locator(`input[name="${name}"]`).fill(value);
+  await dialog(page).locator('button[type="submit"]').click();
+}
+
+test.describe.configure({ mode: 'serial' });
+
+test('E1: an unencrypted notebook offers only Encrypt…', async ({ page }) => {
+  await openApp(page);
+  await openEncryptionSettings(page);
+  await expect(page.locator('#encryption-info')).toContainText('Not encrypted');
+  await expect(page.locator('#encryption-enable')).toBeVisible();
+  for (const id of ['unlock', 'lock', 'resume', 'disable']) await expect(page.locator(`#encryption-${id}`)).toBeHidden();
+  // Control for the at-rest check below: before encrypting, the marker IS on disk.
+  expect(filesContaining(nbDir(), MARKER).length).toBeGreaterThan(0);
+  expect(filesContaining(nbDir(), ATTACH_MARKER).length).toBeGreaterThan(0);
+});
+
+test('E2: enabling validates the password and encrypts nothing on a bad one', async ({ page }) => {
+  await openApp(page);
+  await openEncryptionSettings(page);
+  await page.locator('#encryption-enable').click();
+  await submitDialog(page, { password: 'short', confirm: 'short' });
+  await expect(dialog(page)).toContainText('Use at least 8 characters.');
+  await submitDialog(page, { password: PASSWORD, confirm: `${PASSWORD}x` });
+  await expect(dialog(page)).toContainText('Passwords do not match.');
+  await dialog(page).locator('button', { hasText: 'Cancel' }).click();
+  expect((await status()).enabled).toBe(false);
+  expect(filesContaining(nbDir(), MARKER).length).toBeGreaterThan(0);
+});
+
+test('E3, E4, E14: enable encrypts the files on disk and the password only travels in the request body', async ({ page }) => {
+  const seenUrls = [];
+  const consoleText = [];
+  page.on('request', (r) => seenUrls.push(r.url()));
+  page.on('console', (m) => consoleText.push(m.text()));
+  await openApp(page);
+  await openEncryptionSettings(page);
+  await page.locator('#encryption-enable').click();
+  await submitDialog(page, { password: PASSWORD, confirm: PASSWORD });
+
+  await expect(page.locator('#encryption-info')).toContainText('Encrypted and unlocked', { timeout: 20000 });
+  await expect(page.locator('#encryption-job')).toContainText(/Finished encrypting \d+ files?\./);
+  await expect(page.locator('#encryption-lock')).toBeVisible();
+  await expect(page.locator('#encryption-disable')).toBeVisible();
+  await expect(page.locator('#encryption-enable')).toBeHidden();
+
+  // E4: no note or attachment holds the plaintext any more.
+  expect(filesContaining(nbDir(), MARKER)).toEqual([]);
+  expect(filesContaining(nbDir(), ATTACH_MARKER)).toEqual([]);
+  // The notes themselves still read through the app.
+  await page.locator('#settings-close').click();
+  await page.locator('#tree [data-path="plain.md"]').click();
+  await expect(page.locator('#note')).toContainText(MARKER);
+
+  // E14: the password is in no URL, console line, storage, page text or server log.
+  expect(seenUrls.filter((u) => u.includes(PASSWORD) || u.includes(encodeURIComponent(PASSWORD)))).toEqual([]);
+  expect(consoleText.filter((t) => t.includes(PASSWORD))).toEqual([]);
+  const leaked = await page.evaluate((pw) => ({
+    local: JSON.stringify({ ...localStorage }).includes(pw),
+    session: JSON.stringify({ ...sessionStorage }).includes(pw),
+    dom: document.documentElement.outerHTML.includes(pw),
+  }), PASSWORD);
+  expect(leaked).toEqual({ local: false, session: false, dom: false });
+  expect(serverLog.join('').includes(PASSWORD)).toBe(false);
+});
+
+test('E5, E6: locking empties the notebook and refuses writes', async ({ page }) => {
+  await openApp(page);
+  await openEncryptionSettings(page);
+  await page.locator('#encryption-lock').click();
+  await expect(page.locator('#encryption-info')).toContainText('Encrypted and locked');
+  await expect(page.locator('#encryption-unlock')).toBeVisible();
+  await expect(page.locator('#encryption-lock')).toBeHidden();
+  await expect(page.locator('#encryption-disable')).toBeDisabled();
+
+  // The API refuses reads and writes with 423 encryption_locked.
+  const write = await put('blocked.md', 'should not land');
+  expect(write.status).toBe(423);
+  expect((await write.json()).code).toBe('encryption_locked');
+  const read = await fetch(`${BASE}/n/${SLUG}/note?path=plain.md`);
+  expect(read.status).toBe(423);
+  const search = await fetch(`${BASE}/n/${SLUG}/search?q=${MARKER}`);
+  expect(search.ok ? JSON.stringify(await search.json()) : '').not.toContain(MARKER);
+  expect(existsSync(join(nbDir(), 'blocked.md'))).toBe(false);
+});
+
+test('E7: a wrong password keeps the notebook locked, the right one opens it', async ({ page }) => {
+  await openApp(page);
+  // Opening a locked notebook asks for the password straight away.
+  await expect(dialog(page)).toContainText('Unlock encrypted notebook');
+  await submitDialog(page, { password: 'definitely wrong' });
+  await expect(dialog(page)).toContainText('Wrong password. Try again.');
+  expect((await status()).locked).toBe(true);
+  await submitDialog(page, { password: PASSWORD });
+  await expect(page.locator('#toast')).toContainText('Unlocked');
+  expect((await status()).locked).toBe(false);
+  await page.locator('#tree [data-path="plain.md"]').click();
+  await expect(page.locator('#note')).toContainText(MARKER);
+});
+
+test('E12: after a server restart the notebook is locked again and unlocks with the password', async ({ page }) => {
+  await stopServer();
+  await startServer();
+  expect((await status()).locked).toBe(true);
+  await openApp(page);
+  await expect(dialog(page)).toContainText('Unlock encrypted notebook');
+  await submitDialog(page, { password: PASSWORD });
+  await expect(page.locator('#toast')).toContainText('Unlocked');
+  await page.locator('#tree [data-path="docs/inner.md"]').click();
+  await expect(page.locator('#note')).toContainText('nested');
+});
+
+test('E13: encryption is distinct from the content lock', async ({ page }) => {
+  await openApp(page);
+  await page.locator('#settingsbtn').click();
+  await page.locator('.settings-nav [data-target="set-lock"]').click();
+  await expect(page.locator('#set-lock')).toContainText('not encryption');
+  await page.locator('.settings-nav [data-target="set-encryption"]').click();
+  await expect(page.locator('#set-encryption')).toContainText('separate from the Lock');
+  // Still unlocked and encrypted: nothing above changed the encryption state.
+  const st = await status();
+  expect(st.enabled).toBe(true);
+  expect(st.locked).toBe(false);
+});
+
+test('E9: decrypt asks to confirm, checks the password and restores plain files', async ({ page }) => {
+  await openApp(page);
+  await openEncryptionSettings(page);
+
+  // Cancel at the confirmation: nothing changes.
+  await page.locator('#encryption-disable').click();
+  await expect(dialog(page)).toContainText(/\d+ notes? \(/);
+  await expect(dialog(page)).toContainText(/\d+ attachments? \(/);
+  await dialog(page).locator('button', { hasText: 'Cancel' }).click();
+  expect((await status()).enabled).toBe(true);
+
+  // Wrong password at the second step.
+  await page.locator('#encryption-disable').click();
+  await dialog(page).locator('button[type="submit"]').click(); // Continue
+  await submitDialog(page, { password: 'not the password' });
+  await expect(page.locator('#toast')).toContainText('Wrong password.');
+  expect((await status()).enabled).toBe(true);
+
+  // Right password.
+  await page.locator('#encryption-disable').click();
+  await dialog(page).locator('button[type="submit"]').click();
+  await submitDialog(page, { password: PASSWORD });
+  await expect(page.locator('#encryption-info')).toContainText('Not encrypted', { timeout: 20000 });
+  await expect(page.locator('#encryption-job')).toContainText(/Finished decrypting \d+ files?\./);
+  expect(filesContaining(nbDir(), MARKER).length).toBeGreaterThan(0);
+  expect(filesContaining(nbDir(), ATTACH_MARKER).length).toBeGreaterThan(0);
+});
+
+test('E15: the offline `noteroot decrypt` command reproduces the content and rejects a wrong password', async () => {
+  // Encrypt again over the API, then decrypt a copy with the CLI.
+  expect((await api('encryption/enable', { password: PASSWORD })).ok).toBe(true);
+  await waitJob('done');
+  expect(filesContaining(nbDir(), MARKER)).toEqual([]);
+
+  const pwFile = join(outDir, 'pw.txt');
+  writeFileSync(pwFile, `${PASSWORD}\n`, { mode: 0o600 });
+  const out = join(outDir, 'plain-copy');
+  const ok = spawnSync(BIN, ['decrypt', nbDir(), '--out', out, '--password-file', pwFile], { encoding: 'utf8' });
+  expect(ok.status, ok.stderr).toBe(0);
+  expect(ok.stdout + ok.stderr).not.toContain(PASSWORD);
+  expect(filesContaining(out, MARKER).length).toBeGreaterThan(0);
+  expect(filesContaining(out, ATTACH_MARKER).length).toBeGreaterThan(0);
+  // The notebook itself is untouched: still encrypted on disk.
+  expect(filesContaining(nbDir(), MARKER)).toEqual([]);
+
+  const badPw = join(outDir, 'bad.txt');
+  writeFileSync(badPw, 'not the password\n', { mode: 0o600 });
+  const bad = spawnSync(BIN, ['decrypt', nbDir(), '--out', join(outDir, 'bad-copy'), '--password-file', badPw], { encoding: 'utf8' });
+  expect(bad.status).not.toBe(0);
+  expect(bad.stderr.toLowerCase()).toContain('wrong password');
+  expect(existsSync(join(outDir, 'bad-copy')) ? filesContaining(join(outDir, 'bad-copy'), MARKER) : []).toEqual([]);
+});
+
+test('E8: repeated wrong passwords are throttled', async ({ page }) => {
+  // The notebook is encrypted and unlocked from E15; lock it, then guess.
+  expect((await api('encryption/lock')).ok).toBe(true);
+  let throttled = false;
+  for (let i = 0; i < 8 && !throttled; i += 1) {
+    const r = await api('encryption/unlock', { password: `wrong guess ${i}` });
+    throttled = r.status === 429;
+  }
+  expect(throttled).toBe(true);
+  // Even the right password is refused while throttled, and the UI says so.
+  await openApp(page);
+  await expect(dialog(page)).toContainText('Unlock encrypted notebook');
+  await submitDialog(page, { password: PASSWORD });
+  await expect(page.locator('#toast')).toContainText('Too many wrong attempts');
+  expect((await status()).locked).toBe(true);
+});
