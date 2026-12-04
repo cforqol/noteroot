@@ -12,6 +12,7 @@ import {
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getBookmarks, addBookmark, removeBookmark, toggleBookmark,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
+  TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout, resetTopbarLayout,
   getLastNotebook, setLastNotebook,
   DEFAULT_KEYBINDINGS, KEYBINDING_LABELS, getKeybindings, setKeybinding,
   resetKeybindings, matchesBinding,
@@ -680,5 +681,71 @@ describe('keybindings', () => {
     expect(getKeybindings(brokenStore).save).toEqual(norm(DEFAULT_KEYBINDINGS.save));
     expect(setKeybinding('save', { key: 'q' }, brokenStore)).toEqual({ key: 'q', ctrl: false, shift: false, alt: false });
     expect(resetKeybindings(undefined, brokenStore)).toBeUndefined();
+  });
+});
+
+describe('top bar layout (#82, #165)', () => {
+  const DEFAULT_IDS = TOPBAR_ITEMS.map((i) => i.id);
+  beforeEach(() => window.localStorage.clear());
+
+  test('every item has a stable id, label and icon', () => {
+    expect(new Set(DEFAULT_IDS).size).toBe(DEFAULT_IDS.length);
+    for (const i of TOPBAR_ITEMS) {
+      expect(i.id && i.label && i.icon && i.elementId).toBeTruthy();
+    }
+    expect(TOPBAR_ITEMS.find((i) => i.id === 'settings').hideable).toBe(false);
+  });
+
+  test('defaults to registry order with nothing hidden', () => {
+    expect(getTopbarLayout()).toEqual({ order: DEFAULT_IDS, hidden: [] });
+  });
+
+  test('persists and restores order and visibility', () => {
+    const order = [...DEFAULT_IDS].reverse();
+    setTopbarLayout({ order, hidden: ['help', 'theme'] });
+    expect(getTopbarLayout()).toEqual({ order, hidden: ['help', 'theme'] });
+  });
+
+  test('non-hideable, unknown and duplicate hidden ids are dropped', () => {
+    const out = setTopbarLayout({ order: DEFAULT_IDS, hidden: ['settings', 'bogus', 'help', 'help'] });
+    expect(out.hidden).toEqual(['help']);
+  });
+
+  test('unknown/duplicate order entries dropped; new items keep default position', () => {
+    window.localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: ['settings', 'bogus', 'settings', 'help'], hidden: [],
+    }));
+    const { order } = getTopbarLayout();
+    expect(order.indexOf('settings')).toBeLessThan(order.indexOf('help'));
+    expect(order).not.toContain('bogus');
+    expect([...order].sort()).toEqual([...DEFAULT_IDS].sort());
+  });
+
+  test('a missing item is inserted after its default predecessor', () => {
+    const without = DEFAULT_IDS.filter((id) => id !== 'brand');
+    setTopbarLayout({ order: without, hidden: [] });
+    expect(getTopbarLayout().order).toEqual(DEFAULT_IDS);
+  });
+
+  test.each(['not json', '[1]', 'null', '{"order":5,"hidden":"x"}'])(
+    'corrupt stored value %s falls back to the default', (raw) => {
+      window.localStorage.setItem('nr.topbarLayout', raw);
+      expect(getTopbarLayout()).toEqual({ order: DEFAULT_IDS, hidden: [] });
+    });
+
+  test('invalid input to setTopbarLayout yields the default', () => {
+    expect(setTopbarLayout(null)).toEqual({ order: DEFAULT_IDS, hidden: [] });
+  });
+
+  test('reset restores the default and clears storage', () => {
+    setTopbarLayout({ order: [...DEFAULT_IDS].reverse(), hidden: ['help'] });
+    expect(resetTopbarLayout()).toEqual({ order: DEFAULT_IDS, hidden: [] });
+    expect(window.localStorage.getItem('nr.topbarLayout')).toBeNull();
+  });
+
+  test('inaccessible storage reads as default', () => {
+    const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }, removeItem() { throw new Error('denied'); } };
+    expect(getTopbarLayout(broken)).toEqual({ order: DEFAULT_IDS, hidden: [] });
+    expect(resetTopbarLayout(broken).order).toEqual(DEFAULT_IDS);
   });
 });

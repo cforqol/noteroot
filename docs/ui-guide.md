@@ -508,6 +508,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `nr.theme` | `auto` / `light` / `dark` / `solarized-light` / `solarized-dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
+| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Only the data layer exists so far (#165); the top bar does not use it yet. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, `settings` can never be hidden, and a corrupt value falls back to the default |
 | `nr.homepage` | `{notebook: note path}` — the start page, if any |
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
 | `noteroot_uiplugins_<slug>` | per-notebook built-in UI plugin enabled state (`{html-renderer: true, …}`) |

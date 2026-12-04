@@ -493,6 +493,89 @@ export function setSidebarSectionOrder(order, storage = defaultStorage()) {
   return clean;
 }
 
+// --- top bar layout: item visibility & order (#82, #165) -----------------
+
+// Every customizable top bar item, in default order. `id` is the stable
+// key stored in the layout; `elementId` is the DOM node it controls.
+// Items with `hideable: false` can never be hidden, so the user cannot
+// lock themselves out of Settings.
+export const TOPBAR_ITEMS = [
+  { id: 'sidebar-toggle', elementId: 'treebtn', label: 'Sidebar toggle', icon: '☰', hideable: true },
+  { id: 'online-dot', elementId: 'online-dot', label: 'Connectivity indicator', icon: '●', hideable: true },
+  { id: 'brand', elementId: 'brand', label: 'Brand', icon: 'N', hideable: true },
+  { id: 'notebooks', elementId: 'notebooks', label: 'Notebook selector', icon: '📓', hideable: true },
+  { id: 'notebook-lock', elementId: 'notebook-lock-btn', label: 'Notebook lock', icon: '🔓', hideable: true },
+  { id: 'search', elementId: 'q', label: 'Search', icon: '🔍', hideable: true },
+  { id: 'note-actions', elementId: 'notemenu', label: 'Note actions', icon: '⋯', hideable: true },
+  { id: 'split', elementId: 'splitbtn', label: 'Split view', icon: '◫', hideable: true },
+  { id: 'read-pane', elementId: 'readpanebtn', label: 'Note panel', icon: '▤', hideable: true },
+  { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: '◐', hideable: true },
+  { id: 'help', elementId: 'helpbtn', label: 'Help', icon: '?', hideable: true },
+  { id: 'settings', elementId: 'settingsbtn', label: 'Settings', icon: '⚙', hideable: false },
+];
+
+const K_TOPBAR_LAYOUT = 'nr.topbarLayout';
+const TOPBAR_IDS = TOPBAR_ITEMS.map((i) => i.id);
+const TOPBAR_HIDEABLE = new Set(TOPBAR_ITEMS.filter((i) => i.hideable).map((i) => i.id));
+
+function sanitizeTopbarLayout(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const seen = new Set();
+  const order = [];
+  for (const id of Array.isArray(src.order) ? src.order : []) {
+    if (TOPBAR_IDS.includes(id) && !seen.has(id)) {
+      order.push(id);
+      seen.add(id);
+    }
+  }
+  // Items absent from the stored order (new or stale) go after their
+  // default predecessor, so they never vanish or jump to the end.
+  TOPBAR_IDS.forEach((id, i) => {
+    if (seen.has(id)) return;
+    let at = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const pos = order.indexOf(TOPBAR_IDS[j]);
+      if (pos !== -1) { at = pos + 1; break; }
+    }
+    order.splice(at, 0, id);
+    seen.add(id);
+  });
+  const hidden = [];
+  for (const id of Array.isArray(src.hidden) ? src.hidden : []) {
+    if (TOPBAR_HIDEABLE.has(id) && !hidden.includes(id)) hidden.push(id);
+  }
+  return { order, hidden };
+}
+
+/** Saved top bar layout `{ order, hidden }`, sanitized; default when unset or corrupt. */
+export function getTopbarLayout(storage = defaultStorage()) {
+  let raw = null;
+  try {
+    const v = storage?.getItem(K_TOPBAR_LAYOUT);
+    raw = v ? JSON.parse(v) : null;
+  } catch {
+    raw = null;
+  }
+  return sanitizeTopbarLayout(raw);
+}
+
+/** Persist a top bar layout (sanitized first) and return what was stored. */
+export function setTopbarLayout(layout, storage = defaultStorage()) {
+  const clean = sanitizeTopbarLayout(layout);
+  writeJSON(K_TOPBAR_LAYOUT, clean, storage);
+  return clean;
+}
+
+/** Forget the saved layout, restoring the default order and visibility. */
+export function resetTopbarLayout(storage = defaultStorage()) {
+  try {
+    storage?.removeItem(K_TOPBAR_LAYOUT);
+  } catch {
+    /* ignore: preferences are best-effort */
+  }
+  return sanitizeTopbarLayout(null);
+}
+
 const K_LAST_NOTEBOOK = 'nr.lastNotebook';
 
 /** Slug of the last notebook the user had open, or '' before any pick. */
