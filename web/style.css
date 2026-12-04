@@ -1449,3 +1449,9 @@ body.offline .online-dot { background: var(--danger); }
 .root-zone { display: flex; align-items: center; gap: 4px; }
 .root-zone .root-node { flex: 1; min-width: 0; }
 .root-zone:hover .row-menu, .root-zone:focus-within .row-menu { opacity: 1; }
+
+.table-grid { overflow: auto; max-height: 55vh; margin: 8px 0; }
+.tg-table { border-collapse: separate; border-spacing: 4px; }
+.tg-cell { min-width: 90px; width: 100%; }
+.tg-align { font-size: 12px; }
+.tg-actions { display: flex; gap: 8px; margin-top: 6px; }

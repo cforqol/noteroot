@@ -299,6 +299,31 @@ a note is open for editing. It swaps the live buffer between Vim (vim.wasm) and
 the plain textarea without saving or losing content. If Vim is not yet enabled
 in Settings → Editor, the button is disabled with a tooltip pointing there.
 
+## Edit toolbar: Copy, Paste and Table
+
+- **Copy** copies the selection, or the whole note when nothing is selected,
+  and shows a toast. In Vim mode it copies the whole buffer (the button is
+  disabled while the buffer is being read).
+- **Paste** reads the system clipboard (`navigator.clipboard.readText`) and
+  inserts it as plain text, verbatim, at the cursor (or the Vim insert point).
+  An empty clipboard shows *Clipboard is empty.*; denied clipboard access
+  shows an error toast.
+- **▦ Table** (visible while editing). In the plain editor it opens a menu
+  with add row above/below, add column before/after, delete row, delete
+  column and delete table, enabled only while the cursor is inside a pipe
+  table, followed by **Edit table…**. The header row and the last column
+  can't be deleted and no row can be added above the header; tables inside
+  code fences or frontmatter are ignored. Each action is one undo step and the
+  table is reformatted as on save. In Vim mode the menu has only
+  **Edit table…**.
+- **Edit table…** opens a grid dialog: edit cells, set each column's
+  alignment, **+ Row** / **+ Column**, delete a row or column. It edits the
+  table under the cursor, or asks which table when the note has several (Vim
+  has no cursor access, so it always asks). **Apply** writes the formatted
+  table back; in Vim the buffer is replaced, which restarts Vim on the note
+  (cursor and undo history reset) and a toast says so. **Cancel** changes
+  nothing.
+
 ## Plain-text editor: automatic formatting
 
 Settings → *Editor* has a few toggles specific to the plain-text editor

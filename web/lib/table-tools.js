@@ -51,27 +51,34 @@ export function tableMenuItems(value, pos, onPick) {
 }
 
 /**
- * Apply `op` to the table under the textarea's cursor. Only the changed
- * span is replaced, through the browser's insertText command where it
- * exists so the whole edit is one undo step. `onChange` runs after a
- * successful edit (mark dirty, refresh status).
- * @returns {{ok: true} | {ok: false, error: string}}
+ * Replace the textarea's text with `content`, touching only the changed
+ * span and going through the browser's insertText command where it exists
+ * so the whole edit is one undo step.
  */
-export function applyTableEdit(ta, op, { onChange }) {
+export function replaceText(ta, content) {
   const old = ta.value;
-  const { line, col } = cursorLineCol(old, ta.selectionStart);
-  const r = editTable(old, { op, line, col });
-  if (!r.ok) return r;
   let a = 0;
-  while (a < old.length && a < r.content.length && old[a] === r.content[a]) a += 1;
+  while (a < old.length && a < content.length && old[a] === content[a]) a += 1;
   let b = 0;
-  while (b < old.length - a && b < r.content.length - a
-    && old[old.length - 1 - b] === r.content[r.content.length - 1 - b]) b += 1;
-  const insert = r.content.slice(a, r.content.length - b);
+  while (b < old.length - a && b < content.length - a
+    && old[old.length - 1 - b] === content[content.length - 1 - b]) b += 1;
+  const insert = content.slice(a, content.length - b);
   ta.focus();
   ta.setSelectionRange(a, old.length - b);
   const done = typeof document.execCommand === 'function' && document.execCommand('insertText', false, insert);
   if (!done) ta.setRangeText(insert, a, old.length - b, 'end');
+}
+
+/**
+ * Apply `op` to the table under the textarea's cursor. `onChange` runs
+ * after a successful edit (mark dirty, refresh status).
+ * @returns {{ok: true} | {ok: false, error: string}}
+ */
+export function applyTableEdit(ta, op, { onChange }) {
+  const { line, col } = cursorLineCol(ta.value, ta.selectionStart);
+  const r = editTable(ta.value, { op, line, col });
+  if (!r.ok) return r;
+  replaceText(ta, r.content);
   const pos = offsetOf(ta.value, r.line, 0);
   ta.setSelectionRange(pos, pos);
   onChange();

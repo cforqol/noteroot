@@ -1935,12 +1935,12 @@ describe('edit toolbar Table menu (#86, #170)', () => {
     await until(() => $('editor').hidden, 'editor closed');
   });
 
-  test('the Table button shows in the plain editor and opens the seven-entry menu', () => {
+  test('the Table button shows in the plain editor and opens the menu: seven tools plus the aid', () => {
     expect($('tablebtn').hidden).toBe(false);
     $('tablebtn').click();
     expect(menuItems().map((b) => b.textContent)).toEqual([
       'Add row above', 'Add row below', 'Add column before', 'Add column after',
-      'Delete row', 'Delete column', 'Delete table',
+      'Delete row', 'Delete column', 'Delete table', 'Edit table…',
     ]);
   });
 
@@ -1948,7 +1948,9 @@ describe('edit toolbar Table menu (#86, #170)', () => {
     const ta = $('editbody');
     ta.setSelectionRange(0, 0);
     $('tablebtn').click();
-    expect(menuItems().every((b) => b.disabled)).toBe(true);
+    const tools = menuItems().filter((b) => b.textContent !== 'Edit table…');
+    expect(tools).toHaveLength(7);
+    expect(tools.every((b) => b.disabled)).toBe(true);
   });
 
   test('Add row below acts on the table under the cursor and marks the note dirty', () => {
@@ -1976,6 +1978,38 @@ describe('edit toolbar Table menu (#86, #170)', () => {
     $('tablebtn').click();
     pick('Delete table');
     expect(ta.value).toBe('intro\n\noutro');
+  });
+
+  test('Edit table… opens the grid for the table under the cursor and Apply writes it back', async () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| 1 |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    pick('Edit table…');
+    await until(() => q('.dialog .table-grid'), 'grid dialog');
+    q('.dialog input[aria-label="Row 1, column 2"]').value = 'two';
+    q('.dialog form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await until(() => ta.value.includes('two'), 'applied');
+    expect(ta.value).toBe('intro\n\n| A   | B   |\n| --- | --- |\n| 1   | two |\n\noutro');
+  });
+
+  test('Edit table… with Cancel changes nothing', async () => {
+    const ta = $('editbody');
+    const before = ta.value;
+    $('tablebtn').click();
+    pick('Edit table…');
+    await until(() => q('.dialog .table-grid'), 'grid dialog');
+    q('.dialog .dialog-buttons .btn:not(.primary)').click();
+    expect(ta.value).toBe(before);
+  });
+
+  test('Edit table… in a note without tables says so', async () => {
+    const ta = $('editbody');
+    ta.value = 'no tables here';
+    $('tablebtn').click();
+    pick('Edit table…');
+    await until(() => $('toast').textContent === 'No tables found in this note.', 'message');
+    expect($('toast').className).toContain('error');
   });
 
   test('the button is hidden again once the editor closes', async () => {

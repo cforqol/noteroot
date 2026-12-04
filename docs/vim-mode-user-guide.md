@@ -73,6 +73,8 @@ If Vim crashes 3 times consecutively, it's automatically disabled:
 - **Small Feature Set**: Current build uses vim.wasm 'small' features (no syntax highlighting, limited plugins)
 - **Draft Autosave**: Only saves on `:w` command (not real-time like textarea)
 - **Attach menu**: File uploads and links go through the 📎 Attach menu in the toolbar — the insert lands in the Vim buffer once Vim is ready; save with `:w` (or Save/Done) to store it on the server
+- **Table tools**: the toolbar's ▦ Table menu has only **Edit table…** in Vim (no cursor access, so you always pick the table). Applying replaces the buffer and restarts Vim on the note, which resets the cursor and undo history
+- **Toolbar Copy/Paste**: Copy takes the whole buffer; Paste inserts the clipboard as plain text at the Vim insert point
 - **Startup Time**: Vim takes 1-2 seconds to load (larger binary than textarea)
 
 ## Troubleshooting
