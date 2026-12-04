@@ -83,6 +83,7 @@ export const HELP_SECTIONS = [
     items: [
       'Put the sidebar on the left or right, or hide it with {☰}. On phones it slides in from the side. Ctrl/⌘-click notes to pick several, Shift-click for a range, then Delete in the bar above the list.',
       '◫ Split view puts a second pane next to the note. Open a note there from its **⋯** menu (**Open in split pane**), edit it in plain text and swap the panes with **⇄**. Split view is desktop-only: it is not available on phones (720 px wide or less).',
+      'Show, hide and reorder the top bar icons in **Settings → Top bar** (drag rows, or Alt+↑/↓ on a focused row). Shortcuts of hidden items keep working; Settings itself always stays.',
       'Theme, text size, reading width, the status bar and other preferences are stored in this browser only.',
     ],
   },

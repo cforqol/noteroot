@@ -579,6 +579,27 @@ describe('top bar layout (#82, #166)', () => {
     expect(localStorage.getItem('nr.theme')).toBeTruthy();
   });
 
+  test('Settings > Top bar hides, reorders and resets the live top bar (#167)', () => {
+    $('settingsbtn').click();
+    const row = (id) => q(`#topbar-settings .topbar-row[data-id="${id}"]`);
+    expect(qa('#topbar-settings .topbar-row').length).toBeGreaterThan(5);
+
+    const cb = row('help').querySelector('input[type=checkbox]');
+    cb.checked = false;
+    cb.dispatchEvent(new Event('change'));
+    expect($('helpbtn').classList.contains('topbar-hidden')).toBe(true);
+    expect(JSON.parse(localStorage.getItem('nr.topbarLayout')).hidden).toEqual(['help']);
+
+    row('settings').querySelector('.topbar-up').click();
+    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'settingsbtn', 'helpbtn']);
+
+    q('#topbar-settings .topbar-reset').click();
+    expect(localStorage.getItem('nr.topbarLayout')).toBeNull();
+    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']);
+    expect($('helpbtn').classList.contains('topbar-hidden')).toBe(false);
+    $('settings-close').click();
+  });
+
   test('a corrupt saved layout falls back to the default', () => {
     localStorage.setItem('nr.topbarLayout', 'not json');
     window.dispatchEvent(new Event('nr:topbar-layout'));

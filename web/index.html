@@ -250,6 +250,7 @@
         <button type="button" data-target="set-appearance">Appearance</button>
         <button type="button" data-target="set-localization">Localization</button>
         <button type="button" data-target="set-tree">Sidebar</button>
+        <button type="button" data-target="set-topbar">Top bar</button>
         <button type="button" data-target="set-status">Status bar</button>
         <button type="button" data-target="set-homepage">Startpage</button>
         <div class="settings-nav-group" role="presentation">Writing</div>
@@ -365,6 +366,12 @@
             <span class="setting-label">Lock section order<small>When off, drag a section's title (Daily Notes, Tags, Trash) up or down to reorder it. Pins and the notebook tree always stay put.</small></span>
             <input type="checkbox" data-setting="sidebarSectionsLocked">
           </label>
+        </section>
+
+        <section class="settings-section" id="set-topbar">
+          <h3>Top bar</h3>
+          <p class="muted">Untick an item to hide it, and drag rows (or use Alt+↑/↓ on a focused row) to reorder. The Settings button always stays. Keyboard shortcuts keep working for hidden items.</p>
+          <div id="topbar-settings"></div>
         </section>
 
         <section class="settings-section" id="set-status">

@@ -181,6 +181,16 @@ header.topbar {
    over each item's own display rule yet keeps its handlers alive. */
 header.topbar .topbar-hidden { display: none !important; }
 
+/* Settings > Top bar item list (#167) */
+.topbar-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.topbar-row {
+  display: flex; align-items: center; gap: 10px; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--subtle); cursor: grab;
+}
+.topbar-row:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+.topbar-row-icon { width: 1.6em; text-align: center; }
+.topbar-row-name { flex: 1; }
+
 /* Notebook selector */
 #notebooks { max-width: 220px; min-width: 0; }
 

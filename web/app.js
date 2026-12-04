@@ -38,6 +38,7 @@ import {
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
+import { renderTopbarSettings } from '/lib/topbar-settings.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -6493,6 +6494,8 @@ function populateTimezoneSelect() {
 
 function syncSettingsForm() {
   populateTimezoneSelect();
+  const tb = $("topbar-settings");
+  if (tb) renderTopbarSettings(tb);
   for (const key of SETTING_KEYS) {
     const el = q(`[data-setting="${key}"]`);
     if (!el) continue;

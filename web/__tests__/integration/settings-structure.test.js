@@ -10,7 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, '..', '..', 'index.html'), 'utf8');
 
 const GROUPS = [
-  ['Interface', ['appearance', 'localization', 'tree', 'status', 'homepage']],
+  ['Interface', ['appearance', 'localization', 'tree', 'topbar', 'status', 'homepage']],
   ['Writing', ['editor', 'keybindings', 'templates', 'daily', 'attachments']],
   ['Notebook', ['data', 'trash', 'offline']],
   ['Security', ['lock', 'encryption']],

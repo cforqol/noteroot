@@ -74,7 +74,7 @@ and in code comments:
 A **Trash** section sits in the sidebar alongside Daily Notes and Tags —
 outside the notebook tree, always visible, and collapsible the same way
 (fold state remembered per browser). Its header shows a count and, right
-aligned: a sort button, a direction toggle (▲/▼), and a red **Empty
+aligned: a sort button, a direction toggle (↑/↓), and a red **Empty
 trash** button.
 
 - Each trashed note is a flat row: a `(#)` days-left-until-delete prefix
@@ -362,7 +362,7 @@ body lists the sections in the same order (#145):
 
 | Group | Sections |
 |---|---|
-| Interface | Appearance, Localization, Sidebar, Status bar, Startpage |
+| Interface | Appearance, Localization, Sidebar, Top bar, Status bar, Startpage |
 | Writing | Editor, Shortcuts, Templates, Daily notes, Attachments |
 | Notebook | Data, Trash, Offline |
 | Security | Lock, Encryption |
@@ -371,6 +371,18 @@ body lists the sections in the same order (#145):
 
 The headings are labels only; each section keeps its name, `set-*` id and
 contents.
+
+### Top bar customization
+
+Settings → *Top bar* (`#set-topbar`, rendered by `renderTopbarSettings` in
+`lib/topbar-settings.js`, #167) lists one row per top bar item with its icon,
+name, a visibility checkbox and ↑/↓ buttons. *Settings* itself can't be hidden
+(its checkbox is disabled). Rows can be reordered by drag-and-drop, or from the
+keyboard with `Alt+ArrowUp` / `Alt+ArrowDown` on a focused row. **Reset to
+default** restores the stock order and visibility. Every change is saved at
+once to `nr.topbarLayout` (see below), applied live to the header via the
+`nr:topbar-layout` window event, and the list re-renders. The layout is
+per-device.
 
 ## Appearance and layout
 
@@ -508,7 +520,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `nr.theme` | `auto` / `light` / `dark` / `solarized-light` / `solarized-dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
-| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by the Settings UI, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; runtime-added plugin buttons (calendar/pomodoro) are not in the registry yet. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, `settings` can never be hidden, and a corrupt value falls back to the default |
+| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; runtime-added plugin buttons (calendar/pomodoro) are not in the registry yet. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, `settings` can never be hidden, and a corrupt value falls back to the default |
 | `nr.homepage` | `{notebook: note path}` — the start page, if any |
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
 | `noteroot_uiplugins_<slug>` | per-notebook built-in UI plugin enabled state (`{html-renderer: true, …}`) |
