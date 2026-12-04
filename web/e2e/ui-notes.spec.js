@@ -76,6 +76,11 @@ async function openApp(page) {
   await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
 }
 
+// "+" opens a scratchpad (#22); the name-first dialog is in the caret menu.
+async function newNamed(page) {
+  await page.click('#new-more');
+  await page.locator('.ctx-menu .ctx-item', { hasText: 'New note with name…' }).click();
+}
 const row = (page, path) => page.locator(`#tree [data-path="${path}"]`);
 async function rowMenu(page, path, item) {
   await row(page, path).hover();
@@ -110,7 +115,7 @@ test('create a folder and a note inside it; tree shows icon, count and status', 
   await expect(page.locator('#tree-status')).toHaveText('0 notes · 1 folder');
 
   // The new folder is selected, so "+ Note" lands inside it.
-  await page.click('#new-note');
+  await newNamed(page);
   await expect(page.locator('.dialog-message')).toContainText('projects');
   await fillDialog(page, { name: 'roadmap' });
   await expect(page.locator('#editor')).toBeVisible();
@@ -123,7 +128,7 @@ test('create a folder and a note inside it; tree shows icon, count and status', 
 
 test('new note validation and duplicate protection', async ({ page }) => {
   await openApp(page);
-  await page.click('#new-note');
+  await newNamed(page);
   await fillDialog(page, { name: '../evil' });
   await expect(page.locator('.dialog-error')).toBeVisible();
   await page.locator('.dialog button', { hasText: 'Cancel' }).click();
@@ -131,7 +136,7 @@ test('new note validation and duplicate protection', async ({ page }) => {
 
   await row(page, 'projects').click(); // select projects
   await row(page, 'projects').click();
-  await page.click('#new-note');
+  await newNamed(page);
   await fillDialog(page, { name: 'roadmap' }); // already exists
   await expect(page.locator('#toast')).toContainText('already exists');
   await expect(page.locator('#editor')).toBeHidden();
@@ -416,7 +421,7 @@ test('phone viewport: tree is a drawer, status bar compacts, no horizontal scrol
 
   // Dialogs fit the screen.
   await page.click('#treebtn');
-  await page.click('#new-note');
+  await newNamed(page);
   const box = await page.locator('.dialog .modal-content').boundingBox();
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(375);
@@ -565,10 +570,11 @@ test('keybindings: rebind the new-note shortcut and run it', async ({ page }) =>
   await page.keyboard.press('Escape');
   await expect(page.locator('#shortcuts-modal')).toBeHidden();
   await page.keyboard.press('n');
-  await expect(page.locator('.dialog')).toHaveCount(0);
+  await expect(page.locator('#editor')).toBeHidden();
   await page.keyboard.press('Control+Shift+M');
-  await expect(page.locator('.dialog')).toBeVisible();
+  await expect(page.locator('#editor')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.locator('#editor')).toBeHidden();
 
   // Reset restores the default N binding.
   await page.click('#settingsbtn');
@@ -577,8 +583,9 @@ test('keybindings: rebind the new-note shortcut and run it', async ({ page }) =>
   await expect(newNote).toContainText('n');
   await page.click('#shortcuts-close');
   await page.keyboard.press('n');
-  await expect(page.locator('.dialog')).toBeVisible();
+  await expect(page.locator('#editor')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.locator('#editor')).toBeHidden();
 });
 
 // --- read-mode line numbers & the folder icon picker ---------------------

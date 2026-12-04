@@ -167,7 +167,7 @@ describe('New note from URL (#103)', () => {
   });
 
   test('a note without url: frontmatter hides the Source section', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'plain' });
     await until(() => notes.has('plain.md'), 'plain note created');
     await until(() => q('#tree [data-path="plain.md"]'), 'plain note in tree');

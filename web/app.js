@@ -39,6 +39,7 @@ import {
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
 import { initSidebarNav, focusSwitchTarget } from '/lib/sidebar-nav.js';
+import { SCRATCH_PATH, SCRATCH_START, scratchIsEmpty, scratchTitle, scratchFileName, scratchNoteContent } from '/lib/scratchpad.js';
 import { luaPluginRow } from '/lib/lua-plugins.js';
 import { collapsedMenuItems } from '/lib/topbar-menu.js';
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
@@ -1381,7 +1382,7 @@ function showNoSelection() {
     icon: "🗒",
     title: "Nothing open",
     body: locked ? "Pick a note from the list." : "Pick a note from the list, or start a new one.",
-    action: locked ? null : actionButton("New note", () => actionNewNote()),
+    action: locked ? null : actionButton("New note", () => actionNewScratch()),
   }));
   setView("empty");
 }
@@ -1472,6 +1473,7 @@ async function openNote(path, btn) {
   if (!slug) return;
   // Picking the note you are editing keeps you in the editor.
   if (editing && editing.path === path) return;
+  if (editing?.scratch && !(await flushEditor(true))) return; // Save cancelled: stay
   // Going anywhere else ends the editing session: save, then close it.
   // A session left running behind the reader still counted as "open
   // for editing": Edit did nothing, and Rename/Delete refused.
@@ -3127,7 +3129,7 @@ function vimAvailable() {
 
 function syncModeSwitch() {
   const b = $("modeswitch");
-  if (!editing) {
+  if (!editing || editing.scratch) {
     b.hidden = true;
     return;
   }
@@ -3202,7 +3204,7 @@ function markDirty() {
   editing.dirty = true;
   clearTimeout(editing.saveTimer);
   const ms = Number(getSetting("autosave"));
-  if (ms > 0) editing.saveTimer = setTimeout(() => { flushEditor(); }, ms);
+  if (ms > 0 && !editing.scratch) editing.saveTimer = setTimeout(() => { flushEditor(); }, ms);
   clearTimeout(padTimer);
   padTimer = setTimeout(writePad, 500);
   setSaveState("Editing…", "dirty");
@@ -3234,6 +3236,7 @@ async function readEditorContent() {
 // flush, not the deliberate finish a rename prompt should wait for.
 async function flushEditor(checkRename = false) {
   if (!editing) return true;
+  if (editing.scratch) return flushScratch();
   clearTimeout(editing.saveTimer);
   let content;
   try {
@@ -3468,6 +3471,7 @@ async function renameOpenNote(ed, renamePath) {
 async function saveNoteContent(content, manual, checkRename = manual) {
   const ed = editing;
   if (!ed) return false;
+  if (ed.scratch) return Boolean(await saveScratch(content));
   clearTimeout(ed.saveTimer);
   if (content === ed.lastSaved) {
     if (manual) setSaveState("No changes.", "");
@@ -3612,7 +3616,7 @@ function closeEditorNow() {
   clearTimeout(ed.saveTimer);
   clearInterval(ed.lockTimer);
   clearTimeout(padTimer);
-  releaseLock(ed.path, false);
+  if (!ed.scratch) releaseLock(ed.path, false);
   if (ed.mode === "vim" && ed.editor) ed.editor.close();
   // The vim clipboard listener lives on #vim-input (a persistent element,
   // not recreated per session): without this, each vim session would
@@ -4331,8 +4335,11 @@ async function saveAndCloseEditor() {
   // Path is read after the flush, not before: a confirmed rename
   // during it changes editing.path, and closing should reopen
   // wherever the note actually ended up.
-  await flushEditor(true);
-  const path = editing && editing.path;
+  const ok = await flushEditor(true);
+  if (!ok && editing?.scratch) return; // Save cancelled: the scratchpad stays open
+  const saved = scratchSavedPath;
+  scratchSavedPath = null;
+  const path = saved || (editing && editing.path);
   await closeEditor();
   if (path && slug) await openNote(path, null);
 }
@@ -4342,7 +4349,7 @@ $("closebtn")?.addEventListener("click", () => saveAndCloseEditor());
 window.addEventListener("pagehide", () => {
   if (editing) {
     writePad();
-    releaseLock(editing.path, true);
+    if (!editing.scratch) releaseLock(editing.path, true);
   }
 });
 
@@ -4374,6 +4381,10 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (action === "new-note") {
+    if (slug) { e.preventDefault(); actionNewScratch(); }
+    return;
+  }
+  if (action === "new-note-named") {
     if (slug) { e.preventDefault(); actionNewNote(); }
     return;
   }
@@ -4551,6 +4562,103 @@ async function guarded(fn) {
   } catch (e) {
     toast(e.status === 412 ? "That name already exists." : e.message, true);
   }
+}
+
+// --- scratchpad (#22): a new note that exists only in the editor until saved ---
+
+let scratchSavedPath = null; // set when leaving saved the scratchpad as a note
+
+async function actionNewScratch(dir = contextDir()) {
+  if (!slug) { toast("Create or import a notebook first.", true); return; }
+  if (editing?.scratch) { $("editbody")?.focus(); return; }
+  if (editing) {
+    const left = editing.path;
+    if (!(await flushEditor())) toast(`Could not save “${left}”; your changes are kept as a draft in this browser.`, true);
+    closeEditorNow();
+  }
+  editing = {
+    path: SCRATCH_PATH, scratch: true, folder: dir || "", mode: "textarea", editor: null,
+    baseSha: "", lastSaved: "", dirty: false, noteId: "", created: "", updated: "",
+    baselineTitle: "", baselineH1: "", saveTimer: 0, lockTimer: 0,
+  };
+  currentEditorMode = "textarea";
+  setView("edit");
+  setSaveState("", "");
+  $("lockstate").textContent = "Scratchpad: not saved yet";
+  setBanner("");
+  openTextareaEditor(SCRATCH_START);
+  const ta = $("editbody");
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+/** Leaving the scratchpad: drop it when empty, else ask Save or Discard. True when it is resolved. */
+async function flushScratch() {
+  const ed = editing;
+  if (!ed?.scratch || ed.prompting) return false;
+  const content = await readEditorContent();
+  if (scratchIsEmpty(content)) {
+    clearPad(SCRATCH_PATH);
+    closeEditorNow();
+    return true;
+  }
+  ed.prompting = true;
+  const save = await formDialog({
+    title: "Save this scratchpad?",
+    message: "It is not saved yet. Save it as a note, or discard it.",
+    okLabel: "Save…",
+    cancelLabel: "Discard",
+  });
+  ed.prompting = false;
+  if (!save) {
+    clearPad(SCRATCH_PATH);
+    closeEditorNow();
+    return true;
+  }
+  const path = await saveScratch(content, { reopen: false });
+  if (path) scratchSavedPath = path;
+  return Boolean(path);
+}
+
+/**
+ * Save the scratchpad as a normal note: ask for a name (prefilled from its
+ * H1) and folder, create it, then continue on the note. Returns the new
+ * path, or null when cancelled or refused (the scratchpad stays open).
+ */
+async function saveScratch(content, { reopen = true } = {}) {
+  const ed = editing;
+  if (!ed?.scratch) return null;
+  if (scratchIsEmpty(content)) { toast("Nothing to save yet.", true); return null; }
+  const heading = scratchTitle(content);
+  const folders = treeData ? folderChoices(treeData) : [{ value: "", label: "Notebook root", depth: 0 }];
+  const r = await formDialog({
+    title: "Save as a note",
+    message: heading ? "The note is named after its first heading." : "Give the note a name. It becomes the heading and the file name.",
+    fields: [
+      { name: "name", label: "Name", value: scratchFileName(heading), placeholder: "ideas/todo", hint: "Subfolders are created as needed; .md is added for you." },
+      { name: "folder", label: "Folder", type: "select", options: folders, value: ed.folder || "" },
+    ],
+    okLabel: "Save",
+    validate: (v) => { const c = resolveChild(v.folder || "", v.name, { asNote: true }); return c.ok ? null : c.error; },
+  });
+  if (!r) return null;
+  const { path } = resolveChild(r.folder || "", r.name, { asNote: true });
+  const title = heading || baseName(path).replace(/\.md$/i, "");
+  try {
+    await notesApi.createNote(slug, path, scratchNoteContent(content, title));
+  } catch (e) {
+    toast(e.status === 409 ? `“${path}” already exists; pick another name.` : e.message, true);
+    return null;
+  }
+  clearPad(SCRATCH_PATH);
+  closeEditorNow();
+  ensureExpanded(parentDir(path));
+  await refreshTree();
+  if (reopen) {
+    await openNote(path, null);
+    if (lastNote && lastNote.path === path) await openEditor();
+  }
+  return path;
 }
 
 async function actionNewNote(dir = contextDir()) {
@@ -5125,7 +5233,7 @@ function showNodeMenu(node, x, y) {
   const lockItems = lockMenuItems(node);
   const items = node.isDir
     ? [
-      { label: "New note here", onSelect: () => actionNewNote(node.path) },
+      { label: "New note here", onSelect: () => actionNewScratch(node.path) },
       { label: "New note from template…", onSelect: () => actionNewNoteFromTemplate(node.path) },
       { label: "New note from URL…", onSelect: () => actionNewNoteFromUrl(node.path) },
       { label: "New folder here", onSelect: () => actionNewFolder(node.path) },
@@ -5350,7 +5458,8 @@ $("notemenu")?.addEventListener("click", (e) => {
   showNodeMenu({ path: current, isDir: false }, r.left, r.bottom + 4);
 });
 
-$("new-note")?.addEventListener("click", () => actionNewNote());
+$("new-note")?.addEventListener("click", () => actionNewScratch());
+$("new-note-named")?.addEventListener("click", () => actionNewNote());
 $("todays-note")?.addEventListener("click", () => actionTodaysNote());
 $("new-folder")?.addEventListener("click", () => actionNewFolder());
 $("import-note-file")?.addEventListener("click", () => importNoteFromFile());
@@ -5367,7 +5476,8 @@ $("new-more")?.addEventListener("click", (e) => {
   // the action and clears aria-expanded.
   const run = (fn) => () => { caret.setAttribute("aria-expanded", "false"); fn(); };
   showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 120), [
-    { label: "New note", onSelect: run(() => actionNewNote()) },
+    { label: "New note", onSelect: run(() => actionNewScratch()) },
+    { label: "New note with name…", onSelect: run(() => actionNewNote()) },
     { label: "New note from template…", onSelect: run(() => actionNewNoteFromTemplate()) },
     { label: "New note from URL…", onSelect: run(() => actionNewNoteFromUrl()) },
     { label: "New folder", onSelect: run(() => actionNewFolder()) },
@@ -7986,7 +8096,7 @@ if ("serviceWorker" in navigator) {
 // which is the real guarantee — this list is just the small set of
 // "start something new" controls worth disabling proactively so an
 // attempt doesn't have to fail first to tell the user why.
-const OFFLINE_GATED_IDS = ["editbtn", "new-note", "new-more", "todays-note", "split-edit"];
+const OFFLINE_GATED_IDS = ["editbtn", "new-note", "new-note-named", "new-more", "todays-note", "split-edit"];
 
 function updateNetStatus() {
   const el = $("netstatus");

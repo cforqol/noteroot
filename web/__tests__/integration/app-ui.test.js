@@ -400,7 +400,7 @@ describe('plain-text Tab', () => {
 
 describe('CRUD', () => {
   test('new note: validated dialog, create-only PUT, opens in the editor', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: '../escape' });
     expect(q('.dialog-error').hidden).toBe(false);
     await submitDialog({ name: 'journal/day one' });
@@ -420,13 +420,100 @@ describe('CRUD', () => {
   test('creating an existing note reports a conflict and changes nothing', async () => {
     // Context folder is the open note's folder ("journal").
     const before = new Map(notes);
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'day one' });
     await until(() => !$('toast').hidden, 'toast');
     expect($('toast').className).toContain('error');
     expect($('toast').textContent).toMatch(/already exists/);
     expect(notes).toEqual(before);
     expect($('editor').hidden).toBe(true);
+  });
+
+  describe('scratchpad (#22, #187, #188)', () => {
+    const type = (text) => { $('editbody').value = text; $('editbody').dispatchEvent(new Event('input')); };
+    const press = (key, init = {}) => { document.activeElement?.blur?.(); document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })); };
+    const openScratch = async () => {
+      press('n');
+      await until(() => !$('editor').hidden && $('editbody').value === '# ', 'scratchpad');
+    };
+    const cancelDialog = () => [...qa('.dialog button')].find((b) => b.textContent === 'Discard').click();
+    const writes = () => requests.filter((r) => r.startsWith('PUT /n/nb/note'));
+
+    afterEach(async () => {
+      if (!$('editor').hidden) { type(''); $('closebtn').click(); await until(() => $('editor').hidden && !q('.dialog'), 'closed'); }
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    test('N opens a scratchpad without creating anything; empty is dropped silently', async () => {
+      const before = writes().length;
+      await openScratch();
+      expect($('editbody').value).toBe('# ');
+      expect(writes().length).toBe(before);
+      $('closebtn').click();
+      await until(() => $('editor').hidden, 'closed');
+      expect(q('.dialog')).toBeNull();
+      expect(writes().length).toBe(before);
+    });
+
+    test('leaving a non-empty scratchpad asks; Discard drops it without a write', async () => {
+      const before = writes().length;
+      await openScratch();
+      type('# Idea\n\nwords');
+      $('closebtn').click();
+      await until(() => q('.dialog'), 'save or discard');
+      expect(q('.dialog').textContent).toContain('Save this scratchpad?');
+      cancelDialog();
+      await until(() => $('editor').hidden, 'closed');
+      expect(writes().length).toBe(before);
+    });
+
+    test('Save names the note after its H1 and creates it once, create-only', async () => {
+      await openScratch();
+      type('# Scratch idea\n\nbody words');
+      $('savebtn')?.click();
+      await until(() => q('.dialog [name="name"]'), 'name dialog');
+      expect(q('.dialog [name="name"]').value).toBe('Scratch idea');
+      await submitDialog({});
+      await until(() => [...notes.keys()].some((k) => k.endsWith('Scratch idea.md')), 'note created');
+      const path = [...notes.keys()].find((k) => k.endsWith('Scratch idea.md'));
+      expect(notes.get(path)).toContain('# Scratch idea');
+      await until(() => !$('editor').hidden && !/Scratchpad/.test($('lockstate').textContent), 'editor continues on the note');
+    });
+
+    test('without an H1 the dialog asks for a name that becomes the heading; cancel keeps the scratchpad', async () => {
+      await openScratch();
+      type('just words, no heading');
+      $('savebtn')?.click();
+      await until(() => q('.dialog [name="name"]'), 'name dialog');
+      expect(q('.dialog [name="name"]').value).toBe('');
+      [...qa('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+      await until(() => !q('.dialog'), 'dialog closed');
+      expect($('editbody').value).toBe('just words, no heading');
+      $('savebtn')?.click();
+      await submitDialog({ name: 'named-from-dialog' });
+      await until(() => [...notes.keys()].some((k) => k.endsWith('named-from-dialog.md')), 'note created');
+      const path = [...notes.keys()].find((k) => k.endsWith('named-from-dialog.md'));
+      expect(notes.get(path)).toContain('# named-from-dialog');
+      expect(notes.get(path)).toContain('just words, no heading');
+      await until(() => !$('editor').hidden && !/Scratchpad/.test($('lockstate').textContent), 'editor continues on the note');
+    });
+
+    test('an existing name is refused and the scratchpad stays open', async () => {
+      await openScratch();
+      type('# day one\n\nclash');
+      $('savebtn')?.click();
+      await until(() => q('.dialog [name="name"]'), 'name dialog');
+      await submitDialog({ folder: 'journal' });
+      await until(() => !$('toast').hidden && /already exists/.test($('toast').textContent), 'conflict toast');
+      expect($('editbody').value).toBe('# day one\n\nclash');
+    });
+
+    test('Shift+N still opens the name-first dialog', async () => {
+      press('N', { shiftKey: true });
+      await until(() => q('.dialog [name="name"]'), 'named dialog');
+      expect($('editor').hidden).toBe(true);
+      [...qa('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+    });
   });
 
   test('new folder inside the selected folder', async () => {
@@ -702,7 +789,7 @@ describe('view transitions', () => {
   });
 
   test('a note that auto-opens in the editor hides the Edit action', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'fresh-start' });
     await until(() => !$('editor').hidden, 'editor opened');
     expect($('editbtn').hidden).toBe(true);
@@ -918,7 +1005,7 @@ describe('trash sidebar section (#109)', () => {
   // "Days until delete" option, which only appears while retention is on.
   test('two notes land in the sidebar section, sorted by title numeric-aware, with days left shown', async () => {
     for (const name of ['zz13', 'zz2']) {
-      $('new-note').click();
+      $('new-note-named').click();
       await submitDialog({ name });
       await until(() => notes.has(`${name}.md`), `${name} created`);
       $('closebtn').click();
@@ -1204,7 +1291,7 @@ describe('templates settings', () => {
 
 describe('editor title/H1 rename sync', () => {
   test('editing the H1 syncs the frontmatter title and, once confirmed, renames the file', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'rename-sync-demo' });
     await until(() => notes.has('rename-sync-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1233,7 +1320,7 @@ describe('editor title/H1 rename sync', () => {
   });
 
   test('editing only the frontmatter title syncs the H1; declining the rename keeps the filename', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'decline-rename-demo' });
     await until(() => notes.has('decline-rename-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1257,7 +1344,7 @@ describe('editor title/H1 rename sync', () => {
 
   test('autosave never offers a rename, even when the H1 changed', async () => {
     localStorage.setItem('nr.autosave', '1000'); // smallest valid choice; real timer, not mocked
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'autosave-no-rename-demo' });
     await until(() => notes.has('autosave-no-rename-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1284,7 +1371,7 @@ describe('localization settings', () => {
   test('a timezone preference changes how dates are displayed, server default shown first', async () => {
     // A throwaway note, trashed so it lands on the fake server's fixed
     // deletedAt (1700000000) to compare formatted output against.
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'tz-demo' });
     await until(() => notes.has('tz-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1377,7 +1464,7 @@ describe('url frontmatter (#103)', () => {
   });
 
   test('Set source URL… adds, changes and removes the url: field, and the note panel follows it', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'set-url-demo' });
     await until(() => notes.has('set-url-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1415,7 +1502,7 @@ describe('frontmatter from an imported note (#110)', () => {
   // standing in for "this is what actually landed on disk from an
   // import" — the test then opens it exactly like a user would.
   test('created_at/updated_at are migrated and reformatted instead of losing the original moment', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'imported-1' });
     await until(() => notes.has('imported-1.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1454,7 +1541,7 @@ describe('frontmatter from an imported note (#110)', () => {
   });
 
   test('an already-canonical key with a non-canonical format (trailing Z) is reformatted on open', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'imported-2' });
     await until(() => notes.has('imported-2.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1509,7 +1596,7 @@ describe('sidebar multi-select', () => {
 
     // Bulk delete uses the regular delete API, one note at a time.
     const make = async (name) => {
-      $('new-note').click();
+      $('new-note-named').click();
       await submitDialog({ name });
       await until(() => !$('editor').hidden, 'new note editor');
       $('closebtn').click();
@@ -1539,7 +1626,7 @@ describe('sidebar multi-select', () => {
 
     // Create two fresh notes to move
     const make = async (name) => {
-      $('new-note').click();
+      $('new-note-named').click();
       await submitDialog({ name });
       await until(() => !$('editor').hidden, 'new note editor');
       $('closebtn').click();
@@ -1618,7 +1705,7 @@ describe('sidebar multi-select', () => {
     // when both are targeted at the notebook root. Clicking the folder pins
     // contextDir() for the new-note dialog.
     node('starred').click();
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'move-a' });
     await until(() => !$('editor').hidden, 'new note editor');
     $('closebtn').click();
@@ -1662,7 +1749,7 @@ describe('line-number gutter', () => {
   const gutterLines = (id) => [...qa(`#${id} .ln`)].map((s) => s.textContent);
 
   test('the plain editor gutter tracks the line count as you edit', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'gutter-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     const ta = $('editbody');
@@ -1691,7 +1778,7 @@ describe('paste image upload', () => {
   };
 
   test('pasting a clipboard image into the editor uploads and embeds it', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     pasteImage($('editbody'));
@@ -1706,7 +1793,7 @@ describe('paste image upload', () => {
   // alongside HTML that still has the real <img src> — recover the
   // original filename from that instead of uploading it as "image.png".
   test('pasting a copied web image recovers its original filename from the paste HTML', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-source-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     pasteImage(
@@ -1723,7 +1810,7 @@ describe('paste image upload', () => {
   });
 
   test('pasting a genuinely named clipboard image is left untouched', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-named-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     pasteImage(
@@ -1739,7 +1826,7 @@ describe('paste image upload', () => {
   });
 
   test('falls back to the generic name if the File cannot be reconstructed', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-unreconstructible-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     // Build the clipboard File with the real constructor first; only
@@ -1779,7 +1866,7 @@ describe('drop image upload (#111)', () => {
   };
 
   test('dropping a dragged web image recovers its original filename from the drop HTML', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'drop-source-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     dropFile(
@@ -1796,7 +1883,7 @@ describe('drop image upload (#111)', () => {
   });
 
   test('dropping a real file (OS drag) keeps its own filename', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'drop-named-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     dropFile($('editor'), 'report.png');

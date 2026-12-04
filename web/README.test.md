@@ -133,6 +133,7 @@ curl -X PUT 'http://localhost:8080/n/demo/note?path=beta.md' \
 | Browser E2E | `e2e/ui-notes.spec.js` | the built binary in Chromium: CRUD, status bar (plain and Vim), persistence across reload, theme vs OS preference, left/right/hidden placement, 375 px phone drawer, folder API safety and CSRF |
 | Browser E2E (encryption) | `e2e/encryption.spec.js` | encryption at rest against the built binary (port 18710, own temp data dir, serial): password validation, enable, plaintext absent on disk (notes and an attachment; `.git` objects excluded as compressed), password never in URL/console/storage/DOM/server log, lock and `423 encryption_locked` on read/write, wrong/right password, restart means locked, distinct from content lock, decrypt, offline `noteroot decrypt`, wrong-attempt throttle (429). Not covered: writes paused mid-conversion and resume after an interrupted run (the seed converts too fast to interrupt) |
 | Browser E2E (keyboard focus) | `e2e/keyboard-focus.spec.js` | `Tab` note ↔ sidebar switch and sidebar arrow-key navigation against the built binary (port 18720); unit coverage in `__tests__/unit/sidebar-nav.test.js`, app wiring in `app-ui.test.js` |
+| Browser E2E (scratchpad) | `e2e/scratchpad.spec.js` | scratchpad new-note flow against the built binary (port 18730): nothing written until Save, Save-as dialog, leave prompt, crash-pad restore; unit coverage in `__tests__/unit/scratchpad.test.js`, app wiring in `app-ui.test.js` |
 | Vim editor integration | `__tests__/integration/vim-editor.test.js` | ResizeObserver‑based canvas resize, syncSize, watchSize, close, and DPR-aware backing store |
 
 ```bash
@@ -142,6 +143,7 @@ node --experimental-vm-modules ../node_modules/.bin/jest --config jest.config.js
 npx playwright test --config playwright.config.js e2e/ui-notes.spec.js
 npx playwright test --config playwright.config.js e2e/encryption.spec.js
 npx playwright test --config playwright.config.js e2e/keyboard-focus.spec.js
+npx playwright test --config playwright.config.js e2e/scratchpad.spec.js
 ```
 
 Go side: `go test ./internal/vault ./internal/state ./internal/httpapi -run 'Mkdir|RenameDir|IsDir|RenameIdentityPrefix|Folder'`.

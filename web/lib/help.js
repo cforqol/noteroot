@@ -12,7 +12,8 @@ export const SHORTCUTS = [
   { keys: ['Ctrl/⌘', 'Shift', 'Z'], action: 'Redo (plain-text editor)' },
   { keys: ['Ctrl/⌘', 'Shift', 'N'], action: "Open today's daily note" },
   { keys: ['E'], action: 'Edit the open note' },
-  { keys: ['N'], action: 'New note' },
+  { keys: ['N'], action: 'New note: a scratchpad you save as a note when you are ready' },
+  { keys: ['Shift', 'N'], action: 'New note with a name and folder' },
   { keys: ['J'], action: 'Read the next note' },
   { keys: ['K'], action: 'Read the previous note' },
   { keys: ['/'], action: 'Search' },
@@ -24,7 +25,7 @@ export const SHORTCUTS = [
 
 export const QUICK_START = [
   'Pick a notebook from the list at the top.',
-  'Create a note with **+ Note** (or press {N}). Typing `ideas/todo` puts it in a new "ideas" folder.',
+  'Start a note with **+ Note** (or press {N}): it opens a scratchpad that is not a file yet. **Save** it to give it a name and folder (typing `ideas/todo` as the name puts it in a new "ideas" folder). Press {Shift}+{N} to create a named note straight away.',
   'Write in Markdown. **Edit** (or {E}) opens the editor; changes save by themselves when you pause and before you switch notes. {Ctrl/⌘}+{S} saves right away.',
   'Organize with the **⋯** button or a right-click on any note or folder: **Rename…**, **Move…**, **Delete…**.',
   'Find anything with the search box (press {/}).',
@@ -230,6 +231,7 @@ const DEFAULT_SHORTCUT_BINDINGS = {
   search: { key: '/' },
   edit: { key: 'e' },
   'new-note': { key: 'n' },
+  'new-note-named': { key: 'n', shift: true },
   'refresh-note': { key: 'r' },
   undo: { key: 'z', ctrl: true },
   redo: { key: 'z', ctrl: true, shift: true },

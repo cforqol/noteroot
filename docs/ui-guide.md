@@ -147,7 +147,9 @@ in N days* and carries **Restore** and **Delete permanently** buttons.
 
 | Action | How | Notes |
 |---|---|---|
-| New note | **+ Note**, or ⋯ → *New note here* | `ideas/todo` creates `ideas/todo.md` and any missing folders; opens in the editor. Fails if the note exists. |
+| New note | **+ Note**, shortcut `N` (`new-note`), ⋯ → *New note here*, or the empty-state **New note** button | Opens a **scratchpad** (#22): a plain-text editor session (no Vim) holding `# `. It exists only in the browser: no file, no git commit, no tree entry, no autosave, no edit lock. Its text is kept in a local crash pad (key `.scratchpad`) and offered back on the next scratchpad after a reload or crash. **Save** (button, Ctrl/Cmd+S, or via the leave prompt) opens *Save as a note* with **Name** (prefilled from the first H1, empty if none) and **Folder** (the folder it was started from). The name becomes the file name (`ideas/todo` creates any missing folders) and, without an H1, the first heading; frontmatter `title` is set to it. An existing name is refused with a toast and the scratchpad stays open; cancelling keeps it open; after saving, the editor continues on the new note. Leaving it (Done, opening another note, switching notebook) drops an empty scratchpad silently, otherwise asks *Save this scratchpad?* with **Save…** / **Discard** (Discard clears the crash pad). |
+| New note with a name | `Shift+N` (`new-note-named`), or **+** caret menu → *New note with name…* | The original name-and-folder dialog: creates the file immediately and opens it in the editor. Fails if the note exists. |
+| Rebind | Settings → Shortcuts | *New note (scratchpad)* and *New note with a name* are both configurable. |
 | New folder | **+ Folder**, or ⋯ → *New folder here* | Empty folders are real and show in the sidebar. |
 | Rename / move | ⋯ → *Rename / move…* | Type the new full path; slashes move between folders. Folders move with all contents; note ids (and so wikilinks) are preserved. |
 | Delete | ⋯ → *Delete…* | Notes go to the trash. A folder's notes are trashed individually and the folder is removed. |
