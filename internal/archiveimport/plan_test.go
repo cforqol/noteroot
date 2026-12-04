@@ -95,8 +95,23 @@ func TestIndexResolve(t *testing.T) {
 		"Notes/a.md", "Notes/files/pic.png", "Notes/files/My Doc.pdf",
 		"assets/logo.svg", "x/dup.png", "y/dup.png", "y/z/dup.png",
 	}
+	files = append(files, "n/work/resources/aaa", "n/other/resources/aaa")
 	ix := NewIndex(files)
 	cases := []struct {
+		member, target, want string
+		ok                   bool
+	}{
+		// A site-absolute link names the entry from the archive root even
+		// when another entry shares its basename (noteroot's own export).
+		{"Notes/a.md", "/n/work/resources/aaa", "n/work/resources/aaa", true},
+		{"Notes/a.md", "/n/other/resources/aaa", "n/other/resources/aaa", true},
+	}
+	for _, c := range cases {
+		if got, ok := ix.Resolve(c.member, c.target); got != c.want || ok != c.ok {
+			t.Errorf("Resolve(%q,%q) = %q,%v want %q,%v", c.member, c.target, got, ok, c.want, c.ok)
+		}
+	}
+	cases = []struct {
 		member, target, want string
 		ok                   bool
 	}{

@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -114,6 +116,7 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 	imp := &foreignImport{s: s, r: r, nb: nb, root: root, dryRun: dryRun, index: archiveimport.NewIndex(res.Files),
 		v: vault.Open(nb.Layout.Vault()), taken: map[string]bool{}, shas: map[string]string{}, bad: map[string]string{}}
 	defer imp.close()
+	imp.loadManifest(res.Files)
 
 	var results []archiveNoteResult
 	var sum archiveImportSummary
@@ -143,8 +146,8 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 		s.emit(r, nb, "notebook.import", "", map[string]any{"entries": sum.Notes, "source": "archive", "format": string(format)})
 	}
 	s.log.Info("import archive: done", "notebook", slug, "format", format, "dry_run", dryRun,
-		"notes", sum.Notes, "attachments", sum.Attachments, "skipped_refs", sum.SkippedRefs,
-		"errors", sum.Errors, "request_id", reqID)
+		"notes", sum.Notes, "attachments", sum.Attachments, "links_rewritten", imp.rewrites,
+		"skipped_refs", sum.SkippedRefs, "errors", sum.Errors, "request_id", reqID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dryRun": dryRun, "format": format, "notes": results, "summary": sum,
 	})
@@ -206,6 +209,12 @@ type foreignImport struct {
 	taken map[string]bool   // vault paths claimed by this import
 	shas  map[string]string // archive member -> committed sha
 	bad   map[string]string // archive member -> why it could not be uploaded
+
+	// manifest is noteroot's own resources.json (sha -> original filename
+	// and MIME type) when the archive came from its zip export; empty for
+	// archives written by other apps.
+	manifest map[string]resourceMeta
+	rewrites int
 
 	store   resources.Store
 	journal *resources.Journal
@@ -292,6 +301,9 @@ func (f *foreignImport) note(member, dest string) archiveNoteResult {
 			return "", false
 		}
 		nr.Attachments++
+		f.rewrites++
+		s.log.Debug("import archive: link rewritten", "notebook", slug, "member", member,
+			"target", target, "attachment", att, "sha", sha, "request_id", reqID)
 		return "/n/" + slug + "/resources/" + sha, true
 	})
 
@@ -346,12 +358,18 @@ func (f *foreignImport) upload(member string) (string, error) {
 		return "", errors.New("unreadable")
 	}
 	policy := s.resourcePolicy()
-	filename := path.Base(member)
-	mime := resources.SniffMIME(filename)
-	name, err := policy.Validate(filename, info.Size(), mime)
+	filename, mimeType := f.attachmentType(member, p)
+	name, err := policy.Validate(filename, info.Size(), mimeType)
 	if err != nil {
 		return "", err
 	}
+	reqID := requestIDFrom(f.r.Context())
+	if mimeType == "application/octet-stream" {
+		s.log.Warn("import archive: attachment type unknown", "notebook", slug, "member", member,
+			"filename", name, "mime", mimeType, "hint", "no known extension and unrecognised content", "request_id", reqID)
+	}
+	s.log.Debug("import archive: attachment stored", "notebook", slug, "member", member,
+		"filename", name, "mime", mimeType, "size", info.Size(), "dry_run", f.dryRun, "request_id", reqID)
 	if f.dryRun {
 		return strings.Repeat("0", 64), nil
 	}
@@ -373,7 +391,7 @@ func (f *foreignImport) upload(member string) (string, error) {
 			return sha, nil // deduplicated against an already committed blob
 		}
 	}
-	id, err := s.reserveQuota(f.r.Context(), f.journal, name, mime, info.Size())
+	id, err := s.reserveQuota(f.r.Context(), f.journal, name, mimeType, info.Size())
 	if err != nil {
 		if created {
 			s.undo(f.r.Context(), slug, "blob delete", f.store.Delete(sha), "sha", sha)
@@ -387,4 +405,81 @@ func (f *foreignImport) upload(member string) (string, error) {
 		s.log.Error("import archive: journal commit failed", "notebook", slug, "sha", sha, "err", err)
 	}
 	return sha, nil
+}
+
+const maxArchiveManifest = 8 << 20
+
+// loadManifest reads noteroot's resources.json from the archive root, if
+// any. It is only a hint for attachment names and types: a malformed or
+// oversized manifest is ignored, never an import error.
+func (f *foreignImport) loadManifest(files []string) {
+	f.manifest = map[string]resourceMeta{}
+	slug, reqID := f.r.PathValue("slug"), requestIDFrom(f.r.Context())
+	for _, m := range files {
+		if m != resourceManifestName {
+			continue
+		}
+		file, err := os.Open(filepath.Join(f.root, resourceManifestName))
+		if err != nil {
+			return
+		}
+		defer func() { _ = file.Close() }()
+		var metas []resourceMeta
+		if err := json.NewDecoder(io.LimitReader(file, maxArchiveManifest)).Decode(&metas); err != nil {
+			f.s.log.Warn("import archive: manifest ignored", "notebook", slug,
+				"reason", "unreadable resources.json", "request_id", reqID)
+			return
+		}
+		for _, meta := range metas {
+			if shaPattern.MatchString(meta.SHA) {
+				f.manifest[meta.SHA] = meta
+			}
+		}
+		f.s.log.Debug("import archive: manifest loaded", "notebook", slug,
+			"entries", len(f.manifest), "request_id", reqID)
+		return
+	}
+}
+
+// attachmentType decides the stored filename and MIME type of one archive
+// member: the manifest's original name and type when it describes the
+// member (an exported blob is named by its sha), else the member's own
+// name; the type falls back from the manifest to the extension to the
+// file's content, and is application/octet-stream only when none knows it.
+func (f *foreignImport) attachmentType(member, diskPath string) (filename, mimeType string) {
+	filename = path.Base(member)
+	if meta, ok := f.manifest[filename]; ok {
+		if meta.Filename != "" && meta.Filename != meta.SHA {
+			filename = meta.Filename
+		}
+		if t, _, err := mime.ParseMediaType(meta.MIME); err == nil && strings.Contains(t, "/") {
+			mimeType = t
+		}
+	}
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		mimeType = resources.SniffMIME(filename)
+	}
+	if mimeType == "application/octet-stream" {
+		if t := sniffContentType(diskPath); t != "" {
+			mimeType = t
+		}
+	}
+	return filename, mimeType
+}
+
+// sniffContentType detects the type from the first bytes of the file; ""
+// when nothing more specific than a binary stream is recognised.
+func sniffContentType(p string) string {
+	file, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = file.Close() }()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(file, head)
+	t, _, err := mime.ParseMediaType(http.DetectContentType(head[:n]))
+	if err != nil || t == "application/octet-stream" {
+		return ""
+	}
+	return t
 }

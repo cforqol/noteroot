@@ -27,6 +27,35 @@ export function isMarkdown(name) {
   return /\.(md|markdown)$/i.test(String(name ?? ''));
 }
 
+export function isTextFile(name) {
+  return /\.txt$/i.test(String(name ?? ''));
+}
+
+/** The `accept` list of every import file picker (sidebar and settings). */
+export const IMPORT_ACCEPT = '.zip,.tar,.gz,.tgz,.md,.markdown,.txt,'
+  + 'application/zip,application/x-zip-compressed,application/x-tar,application/gzip,'
+  + 'application/x-gzip,text/markdown,text/plain';
+
+/**
+ * Decide how a picked/dropped selection is imported: a zip/tar from
+ * another app, a noteroot .tar.gz export, notes (.md/.txt, other files
+ * being attachment companions), or unsupported.
+ */
+export function classifyImport(files) {
+  const list = files ? [...files] : [];
+  const foreign = list.find((f) => isForeignArchive(f.name));
+  if (foreign) return { kind: 'foreign-archive', file: foreign };
+  const archive = list.find((f) => isArchive(f.name));
+  if (archive) return { kind: 'archive', file: archive };
+  if (list.some((f) => isMarkdown(f.name) || isTextFile(f.name))) return { kind: 'markdown', files: list };
+  return { kind: 'unsupported', files: list };
+}
+
+/** Name, size and type of each file, for diagnostics; never the content. */
+export function describeImportFiles(files) {
+  return (files ? [...files] : []).map((f) => ({ name: f.name, size: f.size, type: f.type }));
+}
+
 /** "notes-2026-10-17.tar.gz" */
 export function exportFileName(slug, date = new Date()) {
   return `${slug}-${localDate(date)}.tar.gz`;

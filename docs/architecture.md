@@ -555,14 +555,40 @@ links/images, `<img src>`), resolving relative to the note, then the archive
 root, then by file name anywhere. `internal/httpapi/archive_import.go` runs the
 plan: attachments go through the resource pipeline (policy, quota, dedup,
 journal), existing notes are never overwritten (` (2)` suffix), unresolvable
-links stay as written, and `dry_run=true` previews. Log events (all prefixed
+links stay as written, and `dry_run=true` previews. Attachment metadata
+(#191): `resources.json`, when present, supplies each attachment's original
+filename and MIME; otherwise filename = member name and MIME falls back
+manifest → extension → `http.DetectContentType` → `application/octet-stream`.
+The manifest is only a hint (malformed ones are ignored; policy and the SVG
+rejection still apply). Note links are rewritten to the new
+`/n/<slug>/resources/<sha>`. Log events (all prefixed
 `import archive:`): `start`, `rejected`, `no notes`, `note failed`,
-`attachment skipped`, `store failed`, `journal commit failed`, `done`.
+`attachment skipped`, `attachment stored` (filename, mime, size),
+`attachment type unknown` (Warn), `link rewritten`, `manifest loaded` /
+`manifest ignored`, `store failed`, `journal commit failed`, `done` (with
+`links_rewritten`).
 Client side: `lib/transfer.js` (`isForeignArchive`, `looksLikeNoterootExport`,
 `archiveEntries`, `describeArchiveImport`), `lib/notes-api.js`
 `importForeignArchive`, and the `importForeignArchive` dialog in `app.js`
 (preview, then confirm; a `.tar.gz` that is not a noteroot export falls back
-to it). See [api.md](api.md).
+to it). The sidebar's **Import file…**, Settings → Import and drag-and-drop
+share one `importFiles` pipeline; `lib/transfer.js` provides `IMPORT_ACCEPT`,
+`classifyImport` and `describeImportFiles`. Unsupported files, no open
+notebook and failed imports always toast and log to the console with an
+`[import]` prefix; an archive import before the tree has loaded loads it
+first. See [api.md](api.md).
+
+**Zip download of notes** (#190) — `GET /n/{slug}/export/selection`
+(`exportSelection` in `internal/httpapi/importexport.go`, path mapping in
+`export_paths.go`). With `attachments=1` every referenced resource is written
+at the path its note links to (site-absolute `/n/<slug>/resources/<sha>` →
+entry `n/<slug>/resources/<sha>`; relative links resolve against the note's
+folder; query/fragment dropped, percent-escapes decoded; one entry per
+distinct path), so notes are exported unchanged. Traversal and note
+collisions are rejected at Warn. `resources.json` is still included. Log
+events (`selection export:`): `start`, `resource added`, `resource path
+rejected`, `resource path collides with a note`, `done` (fields `notebook`,
+`request_id`, counts).
 
 ## 12a. Encryption at rest
 

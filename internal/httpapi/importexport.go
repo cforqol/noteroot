@@ -243,9 +243,12 @@ func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 // by prefix, not a per-path lookup. Streams a .zip (not .tar.gz, unlike
 // the other archive exports here) because that is what was asked for —
 // double-clickable on every OS without extra tooling. attachments=1
-// adds every referenced resource blob, deduplicated across the whole
-// selection, in the same resources.json + resources/<sha> layout
-// exportNoteArchive already uses.
+// adds every referenced resource blob at exactly the path its note links
+// to (#190: /n/<slug>/resources/<sha> becomes n/<slug>/resources/<sha>,
+// a relative link is resolved against the note's folder), plus a
+// resources.json manifest with each blob's original filename and MIME
+// type that the archive import reads back (#191). Notes are exported
+// unchanged.
 func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	nb, ok := s.reg.Get(slug)
@@ -314,12 +317,19 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+archiveName+`.zip"`)
 	w.WriteHeader(http.StatusOK)
 
+	reqID := requestIDFrom(r.Context())
+	s.log.Info("selection export: start", "notebook", slug, "paths", len(selected),
+		"notes", len(notePaths), "attachments", includeAttachments, "request_id", reqID)
+
 	zw := zip.NewWriter(w)
 	defer func() { _ = zw.Close() }()
 
+	noteSet := map[string]bool{}
+	contents := map[string][]byte{}
 	for _, rel := range notePaths {
 		content, rerr := v.Read(rel)
 		if rerr != nil {
+			s.log.Warn("selection export: note unreadable", "notebook", slug, "note", rel, "request_id", reqID)
 			continue
 		}
 		f, cerr := zw.Create(rel)
@@ -327,34 +337,60 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		_, _ = f.Write(content)
+		noteSet[rel] = true
+		contents[rel] = content
 	}
 
 	if !includeAttachments {
+		s.log.Info("selection export: done", "notebook", slug, "notes", len(noteSet), "resources", 0, "request_id", reqID)
 		return
 	}
 	store, journal, cleanup, rerr := s.openResources(r.Context(), nb)
 	if rerr != nil {
-		s.log.Warn("selection export: resources unavailable", "notebook", slug, "err", rerr)
+		s.log.Warn("selection export: resources unavailable", "notebook", slug, "err", rerr, "request_id", reqID)
 		return
 	}
 	defer cleanup()
 
+	// Each resource is written at exactly the path its note links to
+	// (#190), once per distinct path, so links resolve after extraction.
+	// resources.json keeps the original filename and MIME for re-import.
 	seen := map[string]bool{}
+	written := map[string]bool{}
 	var metas []resourceMeta
+	metaBySHA := map[string]resourceMeta{}
+	type entry struct{ sha, path string }
+	var entries []entry
 	for _, rel := range notePaths {
-		content, rerr := v.Read(rel)
-		if rerr != nil {
+		content, ok := contents[rel]
+		if !ok {
 			continue
 		}
+		known := map[string]bool{}
 		for _, m := range noteResourceSHAs(content, store, journal) {
-			if seen[m.SHA] {
-				continue
+			known[m.SHA] = true
+			if !seen[m.SHA] {
+				seen[m.SHA] = true
+				metas = append(metas, m)
+				metaBySHA[m.SHA] = m
 			}
-			seen[m.SHA] = true
-			metas = append(metas, m)
+		}
+		for _, ref := range noteResourceRefs(rel, content, func(sha string) bool { return known[sha] }) {
+			switch {
+			case ref.Err != nil:
+				s.log.Warn("selection export: resource path rejected", "notebook", slug, "note", rel,
+					"sha", ref.SHA, "reason", ref.Err.Error(), "request_id", reqID)
+			case noteSet[ref.Path]:
+				s.log.Warn("selection export: resource path collides with a note", "notebook", slug, "note", rel,
+					"sha", ref.SHA, "request_id", reqID)
+			case !written[ref.Path]:
+				written[ref.Path] = true
+				entries = append(entries, entry{ref.SHA, ref.Path})
+			}
 		}
 	}
 	if len(metas) == 0 {
+		s.log.Info("selection export: done", "notebook", slug, "notes", len(noteSet), "resources", 0, "request_id", reqID)
 		return
 	}
 	if mf, merr := json.Marshal(metas); merr == nil {
@@ -362,18 +398,23 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 			_, _ = f.Write(mf)
 		}
 	}
-	for _, m := range metas {
-		rc, gerr := store.Get(m.SHA)
+	added := 0
+	for _, e := range entries {
+		rc, gerr := store.Get(e.sha)
 		if gerr != nil {
-			s.log.Error("selection export: blob unreadable", "sha", m.SHA, "err", gerr)
+			s.log.Error("selection export: blob unreadable", "notebook", slug, "sha", e.sha, "err", gerr, "request_id", reqID)
 			continue
 		}
-		f, cerr := zw.Create(resourceDirPrefix + m.SHA)
+		f, cerr := zw.Create(e.path)
 		if cerr == nil {
 			_, _ = io.Copy(f, rc)
+			added++
+			s.log.Debug("selection export: resource added", "notebook", slug, "sha", e.sha, "entry", e.path,
+				"filename", metaBySHA[e.sha].Filename, "mime", metaBySHA[e.sha].MIME, "request_id", reqID)
 		}
 		_ = rc.Close()
 	}
+	s.log.Info("selection export: done", "notebook", slug, "notes", len(noteSet), "resources", added, "request_id", reqID)
 }
 
 // importNoteArchive handles POST /n/{slug}/note/import — accepts a .tar.gz

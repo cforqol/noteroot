@@ -12,6 +12,8 @@ import { join } from 'node:path';
 const PORT = 18630;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SLUG = 'archivenb';
+const SLUG2 = 'sidebarnb';
+const SLUG3 = 'roundtripnb';
 const ROOT = join(import.meta.dirname, '..', '..');
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -29,6 +31,9 @@ test.beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'nr-e2e-archive-'));
   workDir = mkdtempSync(join(tmpdir(), 'nr-e2e-archive-src-'));
   execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${SLUG}`, { cwd: ROOT });
+  for (const extra of [SLUG2, SLUG3]) {
+    execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${extra}`, { cwd: ROOT });
+  }
 
   // The archive: one markdown note, one html note, an image in a folder
   // with an arbitrary name, and a link to a file that is not in the archive.
@@ -110,4 +115,74 @@ test('the endpoint refuses a file that is not an archive with 415', async () => 
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.from('not an archive'),
   });
   expect(r.status).toBe(415);
+});
+
+async function openNotebook(page, slug) {
+  await page.goto(BASE);
+  await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+  await page.selectOption('#notebooks', slug);
+  await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
+}
+
+async function pickViaSidebar(page, file) {
+  await page.click('#new-more');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.locator('.ctx-menu .ctx-item', { hasText: 'Import file…' }).click(),
+  ]);
+  await chooser.setFiles(file);
+}
+
+test('sidebar "Import file…" accepts a zip, previews it and imports notes with attachments (#191)', async ({ page }) => {
+  await openNotebook(page, SLUG2);
+  await pickViaSidebar(page, zipPath);
+  const dialog = page.locator('.dialog');
+  await expect(dialog).toContainText('Import trip.zip');
+  await dialog.getByRole('button', { name: 'Preview' }).click();
+  await dialog.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.locator('.dialog')).toContainText('Import complete');
+  await page.getByRole('button', { name: 'Done' }).click();
+  const plan = await (await fetch(`${BASE}/n/${SLUG2}/raw?path=${encodeURIComponent('Trip/plan.md')}`)).text();
+  expect(plan).toMatch(new RegExp(`!\\[map\\]\\(/n/${SLUG2}/resources/[0-9a-f]{64}\\)`));
+});
+
+test('sidebar import refuses an unsupported file with a visible message (#191)', async ({ page }) => {
+  await openNotebook(page, SLUG2);
+  const bad = join(workDir, 'photo.png');
+  writeFileSync(bad, PNG);
+  await pickViaSidebar(page, bad);
+  await expect(page.locator('.toast')).toContainText('Import accepts .zip');
+});
+
+test('a zip downloaded with attachments re-imports with filename, type and links intact (#190, #191)', async ({ page }) => {
+  // Source notebook: one note linking an uploaded image.
+  const up = await fetch(`${BASE}/n/${SLUG}/resources?filename=cat.png`, {
+    method: 'POST', headers: { 'Content-Type': 'image/png' }, body: PNG,
+  });
+  const { sha } = await up.json();
+  await fetch(`${BASE}/n/${SLUG}/note?path=${encodeURIComponent('Pets/cat.md')}`, {
+    method: 'PUT', headers: { 'Content-Type': 'text/markdown' },
+    body: `# Cat\n\n![cat](/n/${SLUG}/resources/${sha})\n`,
+  });
+  const exp = await fetch(`${BASE}/n/${SLUG}/export/selection?path=${encodeURIComponent('Pets/cat.md')}&attachments=1`);
+  expect(exp.status).toBe(200);
+  const exported = join(workDir, 'pets.zip');
+  writeFileSync(exported, Buffer.from(await exp.arrayBuffer()));
+  // The image sits in the zip at exactly the path the note links to.
+  const listing = execFileSync('unzip', ['-Z1', exported]).toString().split('\n');
+  expect(listing).toContain(`n/${SLUG}/resources/${sha}`);
+
+  await openNotebook(page, SLUG3);
+  await pickViaSidebar(page, exported);
+  const dialog = page.locator('.dialog');
+  await dialog.getByRole('button', { name: 'Preview' }).click();
+  await dialog.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.locator('.dialog')).toContainText('Import complete');
+  await page.getByRole('button', { name: 'Done' }).click();
+
+  const list = await (await fetch(`${BASE}/n/${SLUG3}/resources?state=committed`)).json();
+  const entry = list.resources.find((r) => r.Filename === 'cat.png');
+  expect(entry?.MIME).toBe('image/png');
+  const note = await (await fetch(`${BASE}/n/${SLUG3}/raw?path=${encodeURIComponent('Pets/cat.md')}`)).text();
+  expect(note).toContain(`/n/${SLUG3}/resources/${entry.SHA}`);
 });

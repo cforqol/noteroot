@@ -96,12 +96,35 @@ archive or a multipart `file` field.
   journal) and the reference is rewritten to the resource link. A reference
   that cannot be resolved is left as written and counted in `skippedRefs`.
 - An existing note is never overwritten: the new note's name gets ` (2)`.
+- Attachment name and type (#191): if the archive contains noteroot's
+  `resources.json` manifest (written by the zip download below), each
+  attachment keeps its original filename and MIME type. Without it the
+  filename is the member's own name and the MIME is taken from the
+  extension, then content sniffing (`http.DetectContentType`), then
+  `application/octet-stream` (logged at Warn, `attachment type unknown`).
+  The manifest is only a hint: a malformed one is ignored with a Warn, the
+  MIME is still checked against the resource policy and SVG is still
+  rejected. Note links to imported attachments are rewritten to the new
+  `/n/<slug>/resources/<sha>`.
 - Extraction limits: 10000 entries, 50 MiB per entry, 2 GiB total. Path
   traversal, absolute paths and duplicate entries are rejected; symlinks and
   OS metadata (`__MACOSX`, `.DS_Store`) are ignored; password-protected
   archives are rejected. A bad archive writes nothing.
 - Errors: `400` corrupt, unsafe, encrypted or no notes found; `413` too
   large; `415` unsupported type; plus `423`/`507` as elsewhere.
+
+## Zip download of notes (browser API)
+
+`GET /n/{slug}/export/selection?attachments=1` (#190) streams the selected
+notes as a zip. With `attachments=1`, each referenced resource is written at
+exactly the path its note links to: a site-absolute link
+`/n/<slug>/resources/<sha>` becomes the entry `n/<slug>/resources/<sha>`, a
+relative link is resolved against the note's folder; query and fragment are
+dropped and percent-escapes decoded; one entry per distinct path. Path
+traversal and entries that collide with a note are rejected (Warn). Notes are
+exported unchanged. The legacy `resources/<sha>` entries are no longer
+written. `resources.json` (sha, original filename, MIME, size) is still
+included and is read back by archive import.
 
 ## Locked notebooks
 

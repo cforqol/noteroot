@@ -162,6 +162,16 @@ A note that is open in the editor cannot be renamed or deleted until you close
 the editor. Names may not start with a dot, contain `..`, or (for folders) end
 in `.md`; paths are limited to five levels.
 
+## Importing and downloading notes
+
+The sidebar's ⋮ menu (next to +) has **Import file…**. It accepts `.md`,
+`.markdown`, `.txt` and archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`), through
+the same pipeline as Settings → Import and drag-and-drop (#191). An
+unsupported file, no open notebook or a failed import always shows a toast
+(and an `[import]` console message). Archives from noteroot's **Download as
+zip…** keep each attachment's original filename and type; the zip itself holds
+the notes unchanged, with attachments at the paths the notes link to (#190).
+
 ## Status bar
 
 | Field | Meaning |

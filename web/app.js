@@ -57,7 +57,7 @@ import { describeEncryption, describeJob, describeEstimate, isEncryptionLocked, 
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
-  isArchive, isForeignArchive, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
+  isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
   isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
   downloadUrl,
 } from '/lib/transfer.js';
@@ -4561,6 +4561,7 @@ async function guarded(fn) {
   try {
     await fn();
   } catch (e) {
+    console.error("[ui] action failed", { status: e.status, message: e.message });
     toast(e.status === 412 ? "That name already exists." : e.message, true);
   }
 }
@@ -6326,7 +6327,15 @@ async function importArchive(file) {
 // until the user confirms; attachments are uploaded and links rewritten
 // there, and a link whose file is missing is left as written.
 async function importForeignArchive(file) {
-  if (!treeData) return;
+  if (!treeData) {
+    console.info("[import] notebook tree not loaded yet; loading it before the archive import", { name: file.name });
+    await refreshTree();
+  }
+  if (!treeData) {
+    console.warn("[import] archive ignored: notebook tree unavailable", { name: file.name });
+    toast("The notebook could not be loaded; try the import again.", true);
+    return;
+  }
   const choices = folderChoices(treeData).map((c) => ({
     value: c.value,
     label: `${"\u2003".repeat(c.depth)}${c.label}`,
@@ -6504,24 +6513,38 @@ function pickAnyFile() {
   });
 }
 
-function isTextFile(name) {
-  return /\.(txt)$/i.test(String(name ?? ""));
-}
-
-function importFiles(files) {
-  if (!slug || !files || !files.length) return;
-  const list = [...files];
-  if (list.some((f) => isForeignArchive(f.name))) {
-    importForeignArchive(list.find((f) => isForeignArchive(f.name)));
-  } else if (list.some((f) => isArchive(f.name))) {
-    importArchive(list.find((f) => isArchive(f.name)));
-  } else if (list.some((f) => isMarkdown(f.name) || isTextFile(f.name))) {
-    // Any non-note files in the same drop are attachment companions
-    // (#107): resolveImportAttachments matches them against the
-    // note(s)' own attachment references by filename.
-    importMarkdown(list);
-  } else {
-    toast("Import accepts .zip, .tar or .tar.gz archives, and .md or .txt files.", true);
+// Single entry point of every import (sidebar "Import file…", Settings,
+// drag-and-drop): archives and notes take the same pipeline, and every
+// outcome, including a refusal, is logged and shown to the user (#191).
+function importFiles(files, source = "unknown") {
+  const picked = describeImportFiles(files);
+  if (!slug) {
+    console.warn("[import] ignored: no notebook open", { source, files: picked });
+    toast("Open a notebook before importing.", true);
+    return;
+  }
+  if (!picked.length) {
+    console.warn("[import] ignored: nothing selected", { source });
+    return;
+  }
+  const plan = classifyImport(files);
+  console.info("[import] selected", { source, kind: plan.kind, files: picked });
+  switch (plan.kind) {
+    case "foreign-archive":
+      guarded(() => importForeignArchive(plan.file));
+      break;
+    case "archive":
+      guarded(() => importArchive(plan.file));
+      break;
+    case "markdown":
+      // Any non-note files in the same drop are attachment companions
+      // (#107): resolveImportAttachments matches them against the
+      // note(s)' own attachment references by filename.
+      importMarkdown(plan.files);
+      break;
+    default:
+      console.warn("[import] rejected: unsupported file type", { source, files: picked });
+      toast("Import accepts .zip, .tar or .tar.gz archives, and .md or .txt files.", true);
   }
 }
 
@@ -6529,9 +6552,12 @@ async function importNoteFromFile() {
   if (!slug) return;
   const input = document.createElement("input");
   input.type = "file";
-  input.accept = ".md,.markdown,.txt,text/markdown,text/plain";
+  input.accept = IMPORT_ACCEPT;
   input.multiple = true;
-  input.onchange = () => { if (input.files?.length) importMarkdown([...input.files]); };
+  input.onchange = () => {
+    if (input.files?.length) importFiles([...input.files], "sidebar");
+    else console.info("[import] picker closed without a selection", { source: "sidebar" });
+  };
   input.click();
 }
 
@@ -6558,7 +6584,7 @@ function setupTreeDropZone() {
     e.preventDefault();
     depth = 0;
     side.classList.remove("drop-target");
-    if (e.dataTransfer?.files?.length) importFiles(e.dataTransfer.files);
+    if (e.dataTransfer?.files?.length) importFiles(e.dataTransfer.files, "drop");
   });
 }
 
@@ -7059,7 +7085,7 @@ $("reset-vim")?.addEventListener("click", () => {
 $("export-notebook")?.addEventListener("click", actionExportNotebook);
 $("import-notes")?.addEventListener("click", () => $("import-file").click());
 $("import-file")?.addEventListener("change", (e) => {
-  if (e.target.files?.length) importFiles(e.target.files);
+  if (e.target.files?.length) importFiles(e.target.files, "settings");
   e.target.value = "";
 });
 
