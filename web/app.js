@@ -39,7 +39,7 @@ import {
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
 import { initSidebarNav, focusSwitchTarget } from '/lib/sidebar-nav.js';
-import { SCRATCH_PATH, SCRATCH_START, scratchIsEmpty, scratchTitle, scratchFileName, scratchNoteContent } from '/lib/scratchpad.js';
+import { SCRATCH_PATH, SCRATCH_START, thresholdReached, scratchIsEmpty, scratchTitle, scratchFileName, scratchNoteContent } from '/lib/scratchpad.js';
 import { luaPluginRow } from '/lib/lua-plugins.js';
 import { collapsedMenuItems } from '/lib/topbar-menu.js';
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
@@ -3209,6 +3209,7 @@ function markDirty() {
   padTimer = setTimeout(writePad, 500);
   setSaveState("Editing…", "dirty");
   updateEditorStatus();
+  maybeOfferScratchSave();
 }
 
 async function readEditorContent() {
@@ -4590,6 +4591,17 @@ async function actionNewScratch(dir = contextDir()) {
   const ta = $("editbody");
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+/** Once the word-count setting is reached, offer to save the scratchpad: once per scratchpad. */
+async function maybeOfferScratchSave() {
+  const ed = editing;
+  if (!ed?.scratch || ed.offered || ed.prompting) return;
+  const text = $("editbody").value;
+  if (!thresholdReached(text, getSetting("scratchMinWords"))) return;
+  ed.offered = true;
+  ed.prompting = true;
+  try { await saveScratch(text); } finally { ed.prompting = false; }
 }
 
 /** Leaving the scratchpad: drop it when empty, else ask Save or Discard. True when it is resolved. */

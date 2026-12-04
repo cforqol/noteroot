@@ -215,6 +215,7 @@ export const SETTINGS = {
   readingWidth: { key: 'nr.readingWidth', choices: ['narrow', 'normal', 'wide'], fallback: 'normal' },
   headingArrowSize: { key: 'nr.headingArrowSize', choices: ['small', 'medium', 'large'], fallback: 'medium' },
   autosave: { key: 'nr.autosave', choices: ['1000', '2000', '5000', '10000', '0'], fallback: '2000' },
+  scratchMinWords: { key: 'nr.scratchMinWords', choices: ['0', '25', '50', '100', '200', '500'], fallback: '0' },
   tabKey: { key: 'nr.tabKey', choices: ['focus', '2', '4', 'tab'], fallback: '4' },
   spellcheck: { key: 'nr.spellcheck', choices: ['on', 'off'], fallback: 'off' },
   wrap: { key: 'nr.wrap', choices: ['on', 'off'], fallback: 'on' },

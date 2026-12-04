@@ -508,6 +508,33 @@ describe('CRUD', () => {
       expect($('editbody').value).toBe('# day one\n\nclash');
     });
 
+    test('the word-count setting offers to save once, and never when off (#189)', async () => {
+      await openScratch();
+      type('# Long\n\n' + 'word '.repeat(40));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q('.dialog')).toBeNull(); // default is Never
+      $('closebtn').click();
+      await until(() => q('.dialog'), 'leave prompt');
+      cancelDialog();
+      await until(() => $('editor').hidden, 'closed');
+
+      localStorage.setItem('nr.scratchMinWords', '25');
+      await openScratch();
+      type('# Short\n\nfew words');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q('.dialog')).toBeNull();
+      type('# Long\n\n' + 'word '.repeat(40));
+      await until(() => q('.dialog [name="name"]'), 'automatic save dialog');
+      expect(q('.dialog [name="name"]').value).toBe('Long');
+      [...qa('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+      await until(() => !q('.dialog'), 'dialog closed');
+      type('# Long\n\n' + 'word '.repeat(60));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q('.dialog')).toBeNull(); // once per scratchpad
+      expect($('editbody').value).toContain('word word');
+      localStorage.removeItem('nr.scratchMinWords');
+    });
+
     test('Shift+N still opens the name-first dialog', async () => {
       press('N', { shiftKey: true });
       await until(() => q('.dialog [name="name"]'), 'named dialog');
