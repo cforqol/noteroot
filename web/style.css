@@ -177,6 +177,10 @@ header.topbar {
 .brand { font-weight: 650; letter-spacing: -0.02em; margin-right: 6px; }
 .brand-version { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 5px; }
 
+/* Items the user hid in Settings > Top bar (#82). Class-based so it wins
+   over each item's own display rule yet keeps its handlers alive. */
+header.topbar .topbar-hidden { display: none !important; }
+
 /* Notebook selector */
 #notebooks { max-width: 220px; min-width: 0; }
 

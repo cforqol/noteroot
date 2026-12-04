@@ -37,6 +37,7 @@ import {
   folderChoices, displayName, renameTarget, moveTarget,
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
+import { applyTopbarLayout } from '/lib/topbar.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -74,7 +75,7 @@ import {
   getKeybindings, setKeybinding, resetKeybindings, DEFAULT_KEYBINDINGS,
   KEYBINDING_LABELS, matchesBinding,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
-  getLastNotebook, setLastNotebook,
+  getLastNotebook, setLastNotebook, getTopbarLayout,
 } from '/lib/prefs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -6399,8 +6400,11 @@ function syncPhoneLayout() {
     closeSearchPopup();
   }
   setView(view);
+  applyTopbarLayout(getTopbarLayout());
 }
 syncPhoneLayout();
+// Settings (#167) fires this after the user changes the layout.
+window.addEventListener("nr:topbar-layout", () => applyTopbarLayout(getTopbarLayout()));
 
 $("noteactionsbtn")?.addEventListener("click", () => {
   const btn = $("noteactionsbtn");

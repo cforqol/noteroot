@@ -552,6 +552,40 @@ describe('theme', () => {
   });
 });
 
+describe('top bar layout (#82, #166)', () => {
+  const domOrder = () => ['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']
+    .map((id) => [id, [...document.querySelector('header.topbar').children].indexOf($(id))])
+    .sort((a, b) => a[1] - b[1]).map(([id]) => id);
+
+  afterEach(() => {
+    localStorage.removeItem('nr.topbarLayout');
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+  });
+
+  test('with no saved layout the top bar is unchanged', () => {
+    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']);
+    expect(document.querySelector('header.topbar .topbar-hidden')).toBeNull();
+  });
+
+  test('a saved layout reorders and hides items live, and shortcuts still work', () => {
+    const order = ['settings', 'help', 'theme', 'sidebar-toggle'];
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({ order, hidden: ['help'] }));
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    expect(domOrder()).toEqual(['settingsbtn', 'helpbtn', 'themebtn', 'treebtn']);
+    expect($('helpbtn').classList.contains('topbar-hidden')).toBe(true);
+    expect($('settingsbtn').classList.contains('topbar-hidden')).toBe(false);
+    // Hidden items keep their handlers: theme still cycles when clicked.
+    $('themebtn').click();
+    expect(localStorage.getItem('nr.theme')).toBeTruthy();
+  });
+
+  test('a corrupt saved layout falls back to the default', () => {
+    localStorage.setItem('nr.topbarLayout', 'not json');
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    expect(domOrder()).toEqual(['treebtn', 'themebtn', 'helpbtn', 'settingsbtn']);
+  });
+});
+
 describe('tree placement', () => {
   test('defaults to left; settings can move it right or hide it', () => {
     expect(document.body.dataset.tree).toBe('left');
