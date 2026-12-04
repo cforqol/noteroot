@@ -296,7 +296,7 @@ is held to 100 % Jest coverage:
 | `lib/error-log.js` | `installGlobalErrorLogging` (#132): logs uncaught errors and unhandled promise rejections to `console.error` tagged `[global]`, rate-limited, and hands each one it prints to an optional `send` callback; `serverReporter` is the callback `app.js` passes — it posts the report to `POST /api/v1/client-errors` (text cut to 2000 characters, at most 20 reports per page load, delivery failures dropped silently; see "Logging", §13–15). Listed in `sw.js` `STATIC_ASSETS` |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`); a menu item may be `disabled` |
 | `lib/daily-notes.js` | sidebar Daily Notes list renderer (#143): rows carry the same cache-status dot (`buildCacheDot` from `tree-view.js`) and a ⋯ button / right-click hook as tree notes; the menu itself is built by `app.js` |
-| `lib/ui-plugins.js` | built-in UI plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
+| `lib/ui-plugins.js` | front-end plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
 | `lib/plugins/calendar.js` | Calendar widget plugin: floating draggable monthly calendar toggled from the top bar |
 | `lib/plugins/pomodoro.js` | Pomodoro timer plugin: floating three-row timer (phase buttons / SVG ring countdown / Start-Reset), configurable sound + widget-flash notifications, background running indicator on the top-bar button; lengths and notification flags read from / written to the plugin preference store |
@@ -440,19 +440,24 @@ Two different things, kept apart on purpose:
   tests the connection; nothing is configured there.
 - **Plugins** are *internal extensions of the application*, geared toward the
   front end. A plugin may or may not use an integration with an external
-  service. Today there are two kinds: **built-in UI plugins** (browser-side ES
-  modules: Calendar, Pomodoro timer, HTML renderer) and **Lua plugins**
-  (server-side, `.notebook/plugins/`, which can publish status panels to the
+  service. Today there are two kinds: **front-end plugins** (browser-side ES
+  modules: Calendar, Pomodoro timer, HTML renderer) and **server-side (Lua) plugins**
+  (`.notebook/plugins/`, which can publish status panels to the
   UI). Both are managed in Settings → Plugins.
+
+The **core UI is not a plugin**: the status bar, the sidebar sections (Daily
+Notes, Tags, Trash), the note panel, the network indicator and the rest of the
+application chrome are part of noteroot itself, always present, and cannot be
+switched off per notebook. Plugins are the optional extensions layered on top.
 
 "Widget" is not a third concept: Calendar and Pomodoro are plugins that happen
 to show a floating widget.
 
 Planned: a follow-up will unify the front-end plugin contract and migrate
-Calendar, Pomodoro and the HTML renderer onto it. Until then the built-in UI
+Calendar, Pomodoro and the HTML renderer onto it. Until then the front-end
 plugins below use their own small registry.
 
-**Built-in UI plugins** — the browser-side kind of plugin, separate from the Lua layer.
+**Front-end plugins** — the browser-side kind of plugin, separate from the server-side (Lua) layer. They are optional extensions enabled per notebook, not part of the core UI, and ship with noteroot today (first-party).
 Each plugin is a plain ES-module object `{id, name, description, init(slug), destroy()}`.
 `lib/ui-plugins.js` keeps two kinds of `localStorage` state: enabled state per
 notebook (`noteroot_uiplugins_<slug>`) and plugin preferences per user
@@ -468,7 +473,7 @@ keeps ticking while its widget is hidden — the top-bar button marks that with 
 Settings → Plugins shows both kinds: UI plugins (with per-notebook toggles) and
 Lua plugins (fetched from `GET /n/{slug}/plugins`) with a *Reload* button.
 
-**Lua plugins** — the server-side kind of plugin, `.notebook/plugins/<dir>/{plugin.toml,plugin.lua}`.
+**Server-side (Lua) plugins** — the server-side kind of plugin, `.notebook/plugins/<dir>/{plugin.toml,plugin.lua}`.
 Manifest validation is strict (name must match the directory, entry
 cannot escape, permissions via the shared grant grammar); a bad or
 disabled plugin is listed with its problem and never fails boot. One

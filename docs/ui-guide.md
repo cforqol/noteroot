@@ -355,13 +355,13 @@ separate concept: Calendar and Pomodoro are plugins that happen to show a
 floating widget.
 
 Settings → Extensions → **Plugins** lists the two kinds of plugin there are
-today: built-in UI plugins (browser-side) and Lua plugins (server-side). A
+today: front-end plugins (browser-side) and server-side (Lua) plugins. A
 planned follow-up will unify the front-end plugin contract and migrate the
-built-in UI plugins onto it.
+front-end plugins onto it.
 
-### Built-in UI plugins
+### Front-end plugins
 
-Browser-side. Toggled per notebook (state is browser-local). Takes effect immediately.
+Browser-side, optional extensions shipped with noteroot (not part of the core UI, which includes the status bar, sidebar sections and note panel). Enabled per notebook (state is browser-local). Takes effect immediately.
 
 | Plugin | What it does |
 |---|---|
@@ -369,9 +369,9 @@ Browser-side. Toggled per notebook (state is browser-local). Takes effect immedi
 | **Calendar widget** | Adds a 📅 button to the top bar that opens a floating draggable monthly calendar. Navigate months with ‹/›; *Today* jumps back. Drag by the title bar. |
 | **Pomodoro timer** | Adds a 🍅 button to the top bar that opens a floating timer in three rows: the phase buttons *Work / Short / Long* across the top, the countdown (SVG ring) in the middle, *Start / Reset* underneath (Start toggles Pause/Resume). Phases default to 25 / 5 / 15 min and completed pomodoros are counted for the session. Drag by the title bar. The ⚙ button opens the settings panel with the phase lengths (whole minutes, 1–180 per phase) and the notifications: **Sound** (off by default) and **Flash widget** (on by default — blinks the widget window for ~3 s when a phase ends). Everything is saved to your plugin preferences the moment you change it (see below). Changing the length of the phase on screen re-arms the countdown if it has not started, or re-scales it (never longer than the new length) if it is already running. Hiding the widget never stops the countdown: the 🍅 button then carries a running indicator (pulsing accent dot, hover text *running*). If a phase ends while the widget is hidden and flashing is enabled, a small **⏰ Time is up** dialog appears instead (OK, or Esc, dismisses it); with flashing off you only get the beep. |
 
-### Lua plugins
+### Server-side (Lua) plugins
 
-Server-side. Lists every Lua plugin found in `.notebook/plugins/` for the current notebook,
+Server-side. Lists every server-side (Lua) plugin found in `.notebook/plugins/` for the current notebook,
 with a loaded / disabled badge; these plugins can publish status panels to the
 status strip at the foot of the window. **Reload Lua plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
@@ -409,6 +409,33 @@ body lists the sections in the same order (#145):
 
 The headings are labels only; each section keeps its name, `set-*` id and
 contents.
+
+### Integrations
+
+Settings → *Integrations* (`#set-integrations`) reports on the external
+services noteroot is connected to. See [Plugins vs
+integrations](architecture.md#plugins-vs-integrations) for how these differ
+from plugins.
+
+- **Status**: S3 / MinIO, Slink and Karakeep each show *Configured* or *Not
+  configured*, re-checked every time Settings opens.
+- **Test connection**: one button per service, enabled only when that service
+  is configured. It shows *Testing…*, then *✓ Connected* or *✗ Failed*, with a
+  toast carrying the error on failure.
+- **Use Slink for image uploads**: when Slink is configured, pasted, dropped
+  or attached images upload to Slink and embed its link instead of using the
+  notebook's own storage.
+- **Archive pasted URLs with Karakeep**: when Karakeep is configured, pasting
+  a plain URL archives it and adds an "(archived)" link beside it.
+- **Bookmarks…**: opens the Karakeep bookmarks manager. It works with
+  archiving turned off (it lists what is already archived in notes) but is
+  disabled when Karakeep is not configured.
+
+Nothing is configured here. S3, Slink and Karakeep are set by server
+environment variables (`NOTEROOT_S3_*`, `NOTEROOT_SLINK_URL`/`_KEY`,
+`NOTEROOT_KARAKEEP_URL`/`_KEY`) and a change needs a server restart. Webhooks
+are file-configured (`.notebook/integrations/` and `.notebook/hooks/`) and are
+not shown or editable in the UI (`web/index.html` has no webhook controls).
 
 ### Top bar customization
 
@@ -573,8 +600,8 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are in the registry but only exist while their plugin is enabled. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, `settings` can never be hidden, and a corrupt value falls back to the default |
 | `nr.homepage` | `{notebook: note path}` — the start page, if any |
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
-| `noteroot_uiplugins_<slug>` | per-notebook built-in UI plugin enabled state (`{html-renderer: true, …}`) |
-| `noteroot_uipluginprefs` | per-user built-in UI plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
+| `noteroot_uiplugins_<slug>` | per-notebook front-end plugin enabled state (`{html-renderer: true, …}`) |
+| `noteroot_uipluginprefs` | per-user front-end plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
 | `noteroot_upload_<slug>_<sha>` | id of an unfinished chunked upload of the file with that SHA-256 (see Attachments → Large files), so picking the file again resumes it; removed once the file is stored. Not a preference: never exported, imported or reset |
 | `nr.trashRetention` | **server-side**: notebook‑level auto‑delete after N days (default 30) or never; stored in `notebook.toml`, not in localStorage |
 | `nr.trashCollapsed` | fold state of the sidebar Trash section |

@@ -7082,7 +7082,7 @@ function renderPluginsSection() {
   const luaList = $("lua-plugins-list");
   if (!uiList) return;
 
-  // Built-in UI plugins
+  // Front-end plugins
   uiList.replaceChildren();
   for (const plugin of UI_PLUGIN_REGISTRY) {
     const row = document.createElement("div");
