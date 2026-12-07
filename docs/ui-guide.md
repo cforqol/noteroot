@@ -468,18 +468,35 @@ from plugins.
 
 - **Status**: S3 / MinIO, Slink and Karakeep each show *Configured* or *Not
   configured*, re-checked every time Settings opens.
-- **Status badge**: beside that text each service shows a badge: *Checking…*
+- **Status badge**: only a configured service gets a badge: *Checking…*
   first, then *Enabled* (green) or *Disabled: <reason>* (red; the state is
   also spelled out in text, not conveyed by colour alone). A service that is
-  not configured shows *Disabled: Not configured* without any request.
-  A configured service is probed once each time Settings opens, using the
-  existing `GET /api/v1/integrations/{s3,slink,karakeep}/test` endpoint: ok
-  gives *Enabled*; an error, HTTP failure or network failure gives *Disabled*
-  with the server's redacted reason. The logic is `probeIntegration` in
-  `web/lib/services.js`; each check logs `[integrations] check`
-  (`{name, state, ms}`) to the console at debug level, never any secret. The
-  badge is informational for now: disabling dependent features when a check
-  fails is not done yet (#197).
+  not configured shows just the text *Not configured*: no badge and no
+  connection check. A configured service is probed with the existing
+  `GET /api/v1/integrations/{s3,slink,karakeep}/test` endpoint, once at app
+  start and again each time Settings opens or *Test connection* is pressed:
+  ok gives *Enabled*; an error, HTTP failure or network failure gives
+  *Disabled* with the server's redacted reason. The last result is remembered
+  per service. The logic is `probeIntegration` in `web/lib/services.js`; each
+  check logs `[integrations] check` (`{name, state, ms}`) to the console at
+  debug level, never any secret.
+- **Disabled integrations (#197)**: a configured service whose last check
+  failed is treated as disabled until a check succeeds. A check that has not
+  finished yet never blocks anything.
+  - Slink image uploads (editor and split editor) fall back to the notebook's
+    own resource storage and show an error toast, "Slink is disabled
+    (<reason>): Slink upload is unavailable."
+  - Karakeep URL archiving on paste is skipped with the same kind of toast,
+    and the "Archive this page via Karakeep" checkbox in *New note from URL*
+    is not offered.
+  - In Settings the *Use Slink…* and *Use Karakeep…* toggles and the
+    *Bookmarks…* button are disabled, with the reason as hover title.
+  - Each blocked use logs `[integrations] blocked` (`{name, feature,
+    reason}`) to the console at info level, never any secret.
+  - Re-running *Test connection* updates the badge and re-enables the
+    features without a reload; any successful check re-enables them.
+  - S3 is display-only: S3 being disabled does not change storage behaviour
+    (open question on #193).
 - **Test connection**: one button per service, enabled only when that service
   is configured. It shows *Testing…*, then *✓ Connected* or *✗ Failed*, with a
   toast carrying the error on failure.
@@ -713,7 +730,7 @@ expired** applies the schedule right now — it does not replace it — while
 The build version shows beside *noteroot* in the top bar and in
 Settings → *About*, read once from `GET /healthz` (`version` field;
 `noteroot --version` prints the same value on the command line). Dev builds
-read `X.Y.Z+N` (e.g. `0.3.0+1`); release builds the bare `X.Y.Z` (see README,
+read `X.Y.Z+N` (e.g. `0.3.0+2`); release builds the bare `X.Y.Z` (see README,
 "Versioning").
 
 ## HTTP API (session surface)

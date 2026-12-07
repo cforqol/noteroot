@@ -1,7 +1,7 @@
 /**
  * Integration test for #196: Settings → Integrations shows an
  * Enabled/Disabled badge per integration, driven by its test endpoint.
- * S3 is unconfigured (disabled, no probe), Slink passes, Karakeep fails.
+ * S3 is unconfigured (no badge, no probe), Slink passes, Karakeep fails.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -61,10 +61,10 @@ beforeAll(async () => {
 });
 
 describe('Integration status badges (#196)', () => {
-  test('unconfigured integration is Disabled with its reason and is never probed', async () => {
-    await until(() => badge('s3')?.textContent.includes('Disabled'), 's3 badge');
-    expect(badge('s3').classList.contains('badge-err')).toBe(true);
-    expect(badge('s3').textContent).toContain('Not configured');
+  test('unconfigured integration has no badge and is never probed', async () => {
+    await until(() => badge('slink')?.textContent.includes('Enabled'), 'checks finished');
+    expect(badge('s3')).toBeNull();
+    expect(document.querySelector('#integrations-info').textContent).toContain('Not configured');
     expect(requests).not.toContain('GET /api/v1/integrations/s3/test');
   });
 

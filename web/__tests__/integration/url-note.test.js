@@ -59,6 +59,8 @@ async function fakeFetch(url, init = {}) {
     case 'GET /n/nb/tree': return respond(200, buildTree());
     case 'GET /n/nb/tags': return respond(200, { tags: {} });
     case 'GET /api/v1/integrations/status': return respond(200, { slink: false, karakeep: true, s3: false });
+    // A configured integration whose check passes is enabled (#197).
+    case 'GET /api/v1/integrations/karakeep/test': return respond(200, { ok: true });
     case 'POST /api/v1/integrations/karakeep/archive': {
       const body = JSON.parse(init.body);
       return respond(200, { bookmarkUrl: `https://karakeep.example/bookmarks/${encodeURIComponent(body.url)}` });

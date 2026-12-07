@@ -26,7 +26,7 @@ and on the event bus.
 `GET /healthz` and `GET /readyz` are unauthenticated and carry a `version`
 field: the build version string (#198). A release build reports the bare
 `X.Y.Z`; a dev build reports `X.Y.Z+N` (milestone, build counter), e.g.
-`0.3.0+1`. The same value appears in
+`0.3.0+2`. The same value appears in
 `noteroot --version`, the diagnostics bundle and Settings → About.
 
 ## Scopes

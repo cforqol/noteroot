@@ -55,7 +55,7 @@ import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachm
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
-import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
+import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, isIntegrationUsable, integrationHealth, logIntegrationBlocked, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
   isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -3928,12 +3928,22 @@ function wantsKarakeepForUrls() {
   return getSetting('useKarakeepForUrls') !== 'off';
 }
 
+// Gate for features that depend on an integration (#197): true when it is
+// configured, wanted and healthy. A configured, wanted integration whose
+// check failed is logged and explained, and the caller falls back.
+function useIntegration(integ, name, wanted, feature) {
+  if (!integ[name] || !wanted) return false;
+  if (isIntegrationUsable(integ, name)) return true;
+  toast(logIntegrationBlocked(name, feature), true);
+  return false;
+}
+
 async function handleFileUpload(file) {
   if (!editing) return;
   setSaveState(`Uploading ${file.name}…`, "dirty");
   try {
     const integ = await fetchIntegrationStatus();
-    if (integ.slink && wantsSlinkForImages() && file.type.startsWith('image/')) {
+    if (useIntegration(integ, 'slink', wantsSlinkForImages() && file.type.startsWith('image/'), 'Slink upload')) {
       const hostedUrl = await slinkUpload(file);
       const label = file.name.replace(/([\\[\]()])/g, '\\$1');
       await insertIntoEditor(`![${label}](${hostedUrl})`);
@@ -3969,7 +3979,7 @@ async function handleSplitFileUpload(file) {
   setSplitSaveState(`Uploading ${file.name}…`, "dirty");
   try {
     const integ = await fetchIntegrationStatus();
-    if (integ.slink && wantsSlinkForImages() && file.type.startsWith('image/')) {
+    if (useIntegration(integ, 'slink', wantsSlinkForImages() && file.type.startsWith('image/'), 'Slink upload')) {
       const hostedUrl = await slinkUpload(file);
       const label = file.name.replace(/([\\[\]()])/g, '\\$1');
       insertIntoSplitEditor(`![${label}](${hostedUrl})`);
@@ -4046,7 +4056,7 @@ async function handlePaste(e, editorEl) {
   const plain = getPlainText(e.clipboardData);
   if (isHttpUrl(plain)) {
     const integ = await fetchIntegrationStatus();
-    if (integ.karakeep && wantsKarakeepForUrls()) {
+    if (useIntegration(integ, 'karakeep', wantsKarakeepForUrls(), 'URL archiving')) {
       karakeepArchive(plain).then(async (archiveUrl) => {
         await insertIntoEditor(` ([archived](${archiveUrl}))`);
         markDirty();
@@ -4111,7 +4121,7 @@ function setupSplitPasteZone() {
     const plain = getPlainText(e.clipboardData);
     if (isHttpUrl(plain)) {
       const integ = await fetchIntegrationStatus();
-      if (integ.karakeep && wantsKarakeepForUrls()) {
+      if (useIntegration(integ, 'karakeep', wantsKarakeepForUrls(), 'URL archiving')) {
         karakeepArchive(plain).then(async (archiveUrl) => {
           await insertIntoSplitEditor(` ([archived](${archiveUrl}))`);
         }).catch(() => { /* archive failure is non-fatal */ });
@@ -4779,7 +4789,7 @@ async function actionNewNoteFromUrl(dir = contextDir()) {
     { name: "name", label: "Note name", placeholder: "article-title", hint: "Subfolders are created as needed; .md is added for you." },
     { name: "folder", label: "Folder", type: "select", options: folders, value: dir || "" },
   ];
-  if (integ.karakeep) {
+  if (isIntegrationUsable(integ, "karakeep")) {
     fields.push({ name: "archive", label: "Archive this page via Karakeep", type: "checkbox", value: wantsKarakeepForUrls() });
   }
   const r = await formDialog({
@@ -6850,6 +6860,53 @@ async function updateServerInfo() {
   }
 }
 
+const INTEGRATIONS = [["s3", "S3 / MinIO"], ["slink", "Slink"], ["karakeep", "Karakeep"]];
+let integrationStatus = {};
+
+// Fill one integration's badge from a check result. Not configured has
+// no result ("none") and so no badge; the row's text says it already.
+function applyIntegrationBadge(key, res) {
+  const el = document.querySelector(`#integrations-info [data-integration="${key}"]`);
+  if (!el) return;
+  if (res.state === "none") { el.remove(); return; }
+  const on = res.state === "enabled";
+  el.className = `plugin-badge ${on ? "badge-ok" : "badge-err"}`;
+  el.textContent = on ? "Enabled" : `Disabled: ${res.reason}`;
+}
+
+// Toggles and the bookmarks button follow the integration's health: a
+// configured integration whose check failed is unavailable, with the
+// reason on hover (#197).
+function syncIntegrationControls() {
+  const usable = (key) => isIntegrationUsable(integrationStatus, key);
+  const why = (key) => {
+    const h = integrationHealth(key);
+    return h?.state === "disabled" ? `${INTEGRATIONS.find(([k]) => k === key)[1]} is disabled: ${h.reason}` : "";
+  };
+  const set = (id, key) => {
+    const el = $(id);
+    if (!el) return;
+    el.disabled = !usable(key);
+    el.title = why(key);
+  };
+  set("integ-slink-use", "slink");
+  set("integ-karakeep-use", "karakeep");
+  // The bookmark manager lists what is already in notes, so archiving
+  // being switched off does not matter; a failed Karakeep does.
+  set("bookmarks-manage", "karakeep");
+}
+
+// Check every configured integration once, in parallel, and keep the
+// feature gates in step with the results.
+function checkIntegrations(integ) {
+  integrationStatus = integ;
+  syncIntegrationControls();
+  return Promise.all(INTEGRATIONS.map(([key]) => probeIntegration(key, !!integ[key]).then((res) => {
+    applyIntegrationBadge(key, res);
+    syncIntegrationControls();
+  })));
+}
+
 async function updateIntegrationsInfo() {
   const dl = $("integrations-info");
   if (!dl) return;
@@ -6859,103 +6916,36 @@ async function updateIntegrationsInfo() {
     console.warn("[integrations] status check failed; showing \"Not configured\" for everything", e);
     return {};
   });
-  const defs = [["s3", "S3 / MinIO"], ["slink", "Slink"], ["karakeep", "Karakeep"]];
-  const rows = defs.map(([key, label]) => integrationRow(key, label, !!integ[key]));
-  dl.replaceChildren(...rows);
-  // Probe each integration once, in parallel; badges flip from
-  // "Checking…" to Enabled/Disabled as results arrive.
-  for (const [key] of defs) {
-    probeIntegration(key, !!integ[key]).then((res) => {
-      const el = dl.querySelector(`[data-integration="${key}"]`);
-      if (!el) return;
-      const on = res.state === "enabled";
-      el.className = `plugin-badge ${on ? "badge-ok" : "badge-err"}`;
-      el.textContent = on ? "Enabled" : `Disabled: ${res.reason}`;
-    });
+  dl.replaceChildren(...INTEGRATIONS.map(([key, label]) => integrationRow(key, label, !!integ[key])));
+  // Test buttons need a configured integration to test.
+  for (const [key] of INTEGRATIONS) {
+    const btn = $(`test-${key}`);
+    if (btn) btn.disabled = !integ[key];
   }
-  // Enable S3 test button only when S3 is configured.
-  const testS3Btn = $("test-s3");
-  if (testS3Btn) testS3Btn.disabled = !integ.s3;
-  const testSlinkBtn = $("test-slink");
-  if (testSlinkBtn) testSlinkBtn.disabled = !integ.slink;
-  const useSlinkToggle = $("integ-slink-use");
-  if (useSlinkToggle) useSlinkToggle.disabled = !integ.slink;
-  const testKarakeepBtn = $("test-karakeep");
-  if (testKarakeepBtn) testKarakeepBtn.disabled = !integ.karakeep;
-  const useKarakeepToggle = $("integ-karakeep-use");
-  if (useKarakeepToggle) useKarakeepToggle.disabled = !integ.karakeep;
-  // The bookmark manager is useful even with archiving turned off right
-  // now — it just lists what's already in notes — but there is nothing
-  // to show when Karakeep was never configured at all.
-  const bookmarksBtn = $("bookmarks-manage");
-  if (bookmarksBtn) bookmarksBtn.disabled = !integ.karakeep;
+  await checkIntegrations(integ);
 }
 
-$("test-s3")?.addEventListener("click", async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  btn.textContent = "Testing…";
-  try {
-    const r = await fetch("/api/v1/integrations/s3/test");
-    const j = await r.json().catch(() => ({}));
-    if (j.ok) {
+// Test button: runs the same check as the badge, so the badge and every
+// gated feature recover (or fail) together without a reload.
+function wireConnectionTest(key, label) {
+  $(`test-${key}`)?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Testing…";
+    const res = await probeIntegration(key, true);
+    applyIntegrationBadge(key, res);
+    syncIntegrationControls();
+    if (res.state === "enabled") {
       btn.textContent = "✓ Connected";
-      toast("S3 connection OK.");
+      toast(`${label} connection OK.`);
     } else {
       btn.textContent = "✗ Failed";
-      toast(`S3 test failed: ${j.error || "unknown error"}`, true);
+      toast(`${label} test failed: ${res.reason}`, true);
     }
-  } catch (err) {
-    btn.textContent = "✗ Failed";
-    toast(`S3 test failed: ${err.message}`, true);
-  } finally {
     setTimeout(() => { btn.textContent = "Test connection"; btn.disabled = false; }, 3000);
-  }
-});
-
-$("test-slink")?.addEventListener("click", async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  btn.textContent = "Testing…";
-  try {
-    const r = await fetch("/api/v1/integrations/slink/test");
-    const j = await r.json().catch(() => ({}));
-    if (j.ok) {
-      btn.textContent = "✓ Connected";
-      toast("Slink connection OK.");
-    } else {
-      btn.textContent = "✗ Failed";
-      toast(`Slink test failed: ${j.error || "unknown error"}`, true);
-    }
-  } catch (err) {
-    btn.textContent = "✗ Failed";
-    toast(`Slink test failed: ${err.message}`, true);
-  } finally {
-    setTimeout(() => { btn.textContent = "Test connection"; btn.disabled = false; }, 3000);
-  }
-});
-
-$("test-karakeep")?.addEventListener("click", async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  btn.textContent = "Testing…";
-  try {
-    const r = await fetch("/api/v1/integrations/karakeep/test");
-    const j = await r.json().catch(() => ({}));
-    if (j.ok) {
-      btn.textContent = "✓ Connected";
-      toast("Karakeep connection OK.");
-    } else {
-      btn.textContent = "✗ Failed";
-      toast(`Karakeep test failed: ${j.error || "unknown error"}`, true);
-    }
-  } catch (err) {
-    btn.textContent = "✗ Failed";
-    toast(`Karakeep test failed: ${err.message}`, true);
-  } finally {
-    setTimeout(() => { btn.textContent = "Test connection"; btn.disabled = false; }, 3000);
-  }
-});
+  });
+}
+for (const [key, label] of INTEGRATIONS) wireConnectionTest(key, label.split(" ")[0]);
 
 function humanBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "—";
@@ -6975,6 +6965,7 @@ function humanSizePair(used, quota) {
 // (text, not colour alone) that probeIntegration later fills in.
 function integrationRow(key, label, configured) {
   const frag = infoRow(label, configured ? "Configured" : "Not configured");
+  if (!configured) return frag;
   const badge = document.createElement("span");
   badge.dataset.integration = key;
   badge.className = "plugin-badge badge-off";
@@ -8137,8 +8128,12 @@ function initBookmarksEvents() {
 
 initBookmarksEvents();
 
-// Warm the integration status cache so paste handlers don't add latency.
-fetchIntegrationStatus().catch((e) => console.warn("[integrations] status check failed", e));
+// Warm the integration status cache so paste handlers don't add latency,
+// and check each configured integration so a failing one is already
+// treated as disabled before Settings is ever opened.
+fetchIntegrationStatus()
+  .then((integ) => checkIntegrations(integ))
+  .catch((e) => console.warn("[integrations] status check failed", e));
 
 // --- PWA service worker registration ---
 if ("serviceWorker" in navigator) {

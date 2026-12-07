@@ -439,9 +439,19 @@ Two different things, kept apart on purpose:
   `.notebook/integrations/` and `.notebook/hooks/` TOML files, and secrets in
   platform.db. Today: outbound and inbound HMAC webhooks, Karakeep, Slink and
   S3 (routes `/api/v1/integrations/*`, `/n/{slug}/integrations`,
-  `/hooks/{slug}/{name}`). Settings → Integrations only reports status (a
-  Checking…/Enabled/Disabled badge per service, from `probeIntegration` in
-  `web/lib/services.js`) and tests the connection; nothing is configured there.
+  `/hooks/{slug}/{name}`). Settings → Integrations reports status and tests
+  the connection; nothing is configured there. A configured service gets a
+  Checking…/Enabled/Disabled badge from `probeIntegration` in
+  `web/lib/services.js` (a not-configured one shows only "Not configured",
+  with no check); the check runs once at app start and on each Settings open
+  or Test connection, and the last result is remembered per service. A
+  configured service whose last check failed is treated as disabled (#197):
+  Slink uploads fall back to the notebook's own resource storage, Karakeep
+  paste-archiving and the New-note-from-URL archive option are blocked, and
+  the matching Settings toggles and Bookmarks button are disabled, each block
+  logged as `[integrations] blocked`. A pending check never blocks. S3 is
+  display-only: its status does not change storage behaviour (open question
+  on #193).
 - **Plugins** are *internal extensions of the application*, geared toward the
   front end. A plugin may or may not use an integration with an external
   service. Today there are two kinds: **front-end plugins** (browser-side ES
@@ -757,7 +767,7 @@ readable third state) and quota usage, plus a global quota summary line
 (§6) when enabled. Also planned: alerts, remote backup targets.
 
 **Versioning** (#198) — build metadata, not `git describe`. The single
-source of truth is `internal/version/VERSION` (e.g. `0.3.0+1`: milestone
+source of truth is `internal/version/VERSION` (e.g. `0.3.0+2`: milestone
 `X.Y.Z` plus a build counter `N`, bumped in each behaviour-changing commit and
 never reset; the final `chore(release)` commit strips `+N`). `version.V` is
 stamped by `make build`, `make docker-build` and `make docker-up` through
