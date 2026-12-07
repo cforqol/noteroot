@@ -16,6 +16,14 @@ type AuthMode string
 const (
 	AuthForward AuthMode = "forward"
 	AuthNone    AuthMode = "none"
+	// AuthLogin is the built-in single-user login (ADR 0005).
+	AuthLogin AuthMode = "login"
+)
+
+// Defaults for NOTEROOT_SESSION_IDLE and NOTEROOT_SESSION_MAX.
+const (
+	DefaultSessionIdle = 8 * time.Hour
+	DefaultSessionMax  = 7 * 24 * time.Hour
 )
 
 type Config struct {
@@ -24,6 +32,13 @@ type Config struct {
 	LogLevel     string
 	AuthMode     AuthMode
 	PublicOrigin string
+	// Login mode (AuthLogin): the one account and its session lifetimes.
+	// LoginPasswordHash is an argon2id hash from `noteroot hash-password`;
+	// the clear password is never configured. Never log it.
+	LoginUser         string
+	LoginPasswordHash string
+	SessionIdle       time.Duration
+	SessionMax        time.Duration
 	// TrustedProxies (NOTEROOT_TRUSTED_PROXIES) limits which connecting
 	// peers may supply X-Forwarded-For, X-Real-IP and X-Auth-User. Unset
 	// trusts every peer; see ProxyTrust.
@@ -204,6 +219,10 @@ func Load() (Config, error) {
 	}
 	switch c.AuthMode {
 	case AuthForward, AuthNone:
+	case AuthLogin:
+		if err := loadLogin(&c); err != nil {
+			return c, err
+		}
 	default:
 		return c, fmt.Errorf("unknown NOTEROOT_AUTH_MODE %q", c.AuthMode)
 	}
