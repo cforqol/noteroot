@@ -559,5 +559,3 @@ func (s *Server) setLockCookie(w http.ResponseWriter, slug, value string, expire
 		Secure:   secure,
 	})
 }
-
-

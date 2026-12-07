@@ -44,7 +44,7 @@ func hitPaths(t *testing.T, f *cacheFixture, q string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Close()
+	defer func() { _ = h.Close() }()
 	hits, err := h.Index().Search(context.Background(), q, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestIndexCache_reusesOneHandlePerNotebook(t *testing.T) {
 	if h1.Index() != h2.Index() {
 		t.Fatal("expected the same cached *index.Index for two opens")
 	}
-	h1.Close()
+	_ = h1.Close()
 	// A cached handle must survive a request's Close.
 	if _, err := h2.Index().Search(context.Background(), "alpha", 5); err != nil {
 		t.Fatalf("cached index closed by request Close: %v", err)
@@ -158,8 +158,8 @@ func TestIndexCache_encryptedNotebookIsNeverCached(t *testing.T) {
 	if len(f.c.m) != 0 {
 		t.Fatalf("encrypted notebook leaked into cache: %d entries", len(f.c.m))
 	}
-	h1.Close()
-	h2.Close()
+	_ = h1.Close()
+	_ = h2.Close()
 }
 
 func TestIndexCache_concurrentRefreshAndSearch(t *testing.T) {
@@ -176,7 +176,7 @@ func TestIndexCache_concurrentRefreshAndSearch(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			defer h.Close()
+			defer func() { _ = h.Close() }()
 			if err := h.Refresh(ctx, v, refreshForce); err != nil {
 				t.Error(err)
 			}

@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -61,5 +63,32 @@ func TestStreamedExportFailureIsLogged(t *testing.T) {
 	out := buf.String()
 	if strings.Count(out, "\n") != 1 || !strings.Contains(out, `"notebook":"work"`) || !strings.Contains(out, "broken pipe") {
 		t.Errorf("log = %s", out)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("client went away") }
+
+// The HTML export streams a zip after the headers are out, so a failure
+// while finishing it cannot change the status; it must still be logged.
+func TestCloseExportZipLogsFailure(t *testing.T) {
+	srv := newTestServer(t, "none", nil)
+	var buf bytes.Buffer
+	srv.log = slog.New(slog.NewJSONHandler(&buf, nil))
+
+	zw := zip.NewWriter(failingWriter{})
+	srv.closeExportZip(zw, "work")
+	out := buf.String()
+	for _, want := range []string{`"level":"WARN"`, `"notebook":"work"`, "export: zip not finished"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log missing %q: %s", want, out)
+		}
+	}
+
+	buf.Reset()
+	srv.closeExportZip(zip.NewWriter(io.Discard), "work")
+	if buf.Len() != 0 {
+		t.Errorf("a clean close logged: %s", buf.String())
 	}
 }

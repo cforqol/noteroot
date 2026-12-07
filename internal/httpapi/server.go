@@ -17,10 +17,10 @@ import (
 	"noteroot/internal/integrations"
 	rlog "noteroot/internal/log"
 	"noteroot/internal/notebooks"
-	"noteroot/internal/state"
 	"noteroot/internal/platform"
 	"noteroot/internal/plugins"
 	"noteroot/internal/resources"
+	"noteroot/internal/state"
 	"noteroot/internal/vault"
 	"noteroot/internal/version"
 	"noteroot/web"
@@ -482,7 +482,7 @@ func (s *Server) resolveWikilink(nb *notebooks.Notebook, target string) (string,
 	if err != nil {
 		return "", false
 	}
-	defer h.Close()
+	defer func() { _ = h.Close() }() // read-only handle: nothing to lose on close
 	// Search the identity map for the target
 	links, err := h.Index().Outgoing(ctx, "")
 	if err != nil {

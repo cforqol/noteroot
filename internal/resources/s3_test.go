@@ -96,9 +96,9 @@ func TestS3Store_presign_structure(t *testing.T) {
 	}
 	q := u.Query()
 	checks := map[string]string{
-		"X-Amz-Algorithm":  "AWS4-HMAC-SHA256",
-		"X-Amz-Date":       q.Get("X-Amz-Date"),
-		"X-Amz-Expires":    "900",
+		"X-Amz-Algorithm":     "AWS4-HMAC-SHA256",
+		"X-Amz-Date":          q.Get("X-Amz-Date"),
+		"X-Amz-Expires":       "900",
 		"X-Amz-SignedHeaders": "host",
 	}
 	for k, want := range checks {

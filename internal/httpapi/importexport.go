@@ -1222,7 +1222,17 @@ hr { border: 0; border-top: 1px solid #ddd; margin: 2rem 0; }
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.html"`, safeFilename(strings.TrimSuffix(filepath.Base(path), ".md"))))
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(page))
+	// Headers are out; a client that went away cannot be told anything.
+	_, _ = w.Write([]byte(page))
+}
+
+// closeExportZip finishes a streamed zip. The status line is already
+// sent, so a failure here (typically the client disconnecting) can only
+// be logged.
+func (s *Server) closeExportZip(zw *zip.Writer, slug string) {
+	if err := zw.Close(); err != nil {
+		s.log.Warn("export: zip not finished", "notebook", slug, "err", err)
+	}
 }
 
 // exportNotebookHTML exports the entire notebook as a zip of HTML files.
@@ -1242,7 +1252,7 @@ func (s *Server) exportNotebookHTML(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	zw := zip.NewWriter(w)
-	defer zw.Close()
+	defer s.closeExportZip(zw, slug)
 
 	v := vault.Open(nb.Layout.Vault())
 	vaultRoot := nb.Layout.Vault()

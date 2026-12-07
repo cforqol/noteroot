@@ -39,7 +39,7 @@ func runDecrypt(args []string, stdin io.Reader, getenv func(string) string, stdo
 		dir, rest = rest[0], rest[1:]
 	}
 	if err := fs.Parse(rest); err != nil {
-		fmt.Fprint(stderr, decryptUsage)
+		_, _ = fmt.Fprint(stderr, decryptUsage)
 		return 2
 	}
 	if dir == "" && fs.NArg() == 1 {
@@ -48,42 +48,42 @@ func runDecrypt(args []string, stdin io.Reader, getenv func(string) string, stdo
 		dir = "" // stray arguments: fall through to usage
 	}
 	if dir == "" {
-		fmt.Fprint(stderr, decryptUsage)
+		_, _ = fmt.Fprint(stderr, decryptUsage)
 		return 2
 	}
 	if *out == "" {
-		fmt.Fprintln(stderr, "decrypt: --out is required")
-		fmt.Fprint(stderr, decryptUsage)
+		_, _ = fmt.Fprintln(stderr, "decrypt: --out is required")
+		_, _ = fmt.Fprint(stderr, decryptUsage)
 		return 2
 	}
 
 	l := notebooks.NewLayout(dir)
 	var m notebooks.Manifest
 	if _, err := toml.DecodeFile(l.Manifest(), &m); err != nil {
-		fmt.Fprintf(stderr, "decrypt: cannot read %s in the notebook directory\n", notebooks.ManifestFile)
+		_, _ = fmt.Fprintf(stderr, "decrypt: cannot read %s in the notebook directory\n", notebooks.ManifestFile)
 		return 1
 	}
 	if !m.Encrypted() {
-		fmt.Fprintln(stderr, "decrypt: this notebook is not encrypted")
+		_, _ = fmt.Fprintln(stderr, "decrypt: this notebook is not encrypted")
 		return 1
 	}
 	params, err := m.Encryption.Params()
 	if err != nil {
-		fmt.Fprintln(stderr, "decrypt: the notebook's encryption settings are invalid")
+		_, _ = fmt.Fprintln(stderr, "decrypt: the notebook's encryption settings are invalid")
 		return 1
 	}
 
 	pw, err := readDecryptPassword(*pwFile, stdin, getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "decrypt: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "decrypt: %v\n", err)
 		return 1
 	}
 	key, err := params.Unlock([]byte(pw))
 	if err != nil {
 		if errors.Is(err, crypt.ErrWrongPassword) {
-			fmt.Fprintln(stderr, "decrypt: wrong password")
+			_, _ = fmt.Fprintln(stderr, "decrypt: wrong password")
 		} else {
-			fmt.Fprintln(stderr, "decrypt: could not derive the key")
+			_, _ = fmt.Fprintln(stderr, "decrypt: could not derive the key")
 		}
 		return 1
 	}
@@ -93,14 +93,14 @@ func runDecrypt(args []string, stdin io.Reader, getenv func(string) string, stdo
 	if err != nil {
 		var ce *notebooks.ConvertError
 		if errors.As(err, &ce) {
-			fmt.Fprintf(stderr, "decrypt: failed at %s (corrupt, or wrong key)\n", ce.Path)
+			_, _ = fmt.Fprintf(stderr, "decrypt: failed at %s (corrupt, or wrong key)\n", ce.Path)
 		} else {
-			fmt.Fprintf(stderr, "decrypt: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "decrypt: %v\n", err)
 		}
 		return 1
 	}
 	abs, _ := filepath.Abs(*out)
-	fmt.Fprintf(stdout, "decrypted %d file(s) to %s\n", n, abs)
+	_, _ = fmt.Fprintf(stdout, "decrypted %d file(s) to %s\n", n, abs)
 	return 0
 }
 

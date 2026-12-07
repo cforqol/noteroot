@@ -257,4 +257,3 @@ func TestDiagnostics_breakerGuarded(t *testing.T) {
 		t.Fatalf("diagnostics status for the healthy sibling = %d, want 200: %s", rec.Code, rec.Body)
 	}
 }
-

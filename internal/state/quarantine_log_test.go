@@ -23,7 +23,7 @@ func TestOpenLogsQuarantineAndRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if !rebuilt {
 		t.Fatal("expected rebuilt=true")
 	}
@@ -43,7 +43,7 @@ func TestOpenHealthyDBLogsNothing(t *testing.T) {
 	if err != nil || rebuilt {
 		t.Fatalf("err=%v rebuilt=%v", err, rebuilt)
 	}
-	db.Close()
+	_ = db.Close()
 	if buf.Len() != 0 {
 		t.Errorf("unexpected log: %s", buf.String())
 	}
@@ -57,5 +57,5 @@ func TestOpenWithoutLoggerStillRebuilds(t *testing.T) {
 	if err != nil || !rebuilt {
 		t.Fatalf("err=%v rebuilt=%v", err, rebuilt)
 	}
-	db.Close()
+	_ = db.Close()
 }
