@@ -26,9 +26,14 @@ func (s *Server) emit(r *http.Request, nb *notebooks.Notebook, typ, path string,
 func (s *Server) emitAs(ctx context.Context, actor, origin string, depth int,
 	nb *notebooks.Notebook, typ, path string, data map[string]any) {
 	slug := nb.Manifest.Slug
+	encrypted := nb.Manifest.Encrypted()
 
-	detail := ""
-	if len(data) > 0 {
+	// The audit database is readable on disk, so an encrypted notebook's
+	// trail names the event and the notebook only (ADR 0006, #207).
+	resource, detail := slug+"/"+path, ""
+	if encrypted {
+		resource = slug
+	} else if len(data) > 0 {
 		if b, err := json.Marshal(data); err == nil {
 			detail = string(b)
 		}
@@ -36,7 +41,7 @@ func (s *Server) emitAs(ctx context.Context, actor, origin string, depth int,
 	if db, _, err := platform.Open(ctx, nb.Layout.PlatformDB()); err != nil {
 		s.log.Warn("audit open failed", "notebook", slug, "err", err)
 	} else {
-		if err := db.AuditAppend(ctx, actor, typ, slug+"/"+path, detail); err != nil {
+		if err := db.AuditAppend(ctx, actor, typ, resource, detail); err != nil {
 			s.log.Warn("audit append failed", "notebook", slug, "type", typ, "err", err)
 		}
 		_ = db.Close()
@@ -51,6 +56,7 @@ func (s *Server) emitAs(ctx context.Context, actor, origin string, depth int,
 		Depth:  depth,
 		Data:   data,
 
+		Redacted:  encrypted,
 		RequestID: requestIDFrom(ctx),
 	})
 }

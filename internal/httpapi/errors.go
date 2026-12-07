@@ -58,7 +58,7 @@ func (s *Server) importVaultFailure(r *http.Request, slug, op, path string, err 
 	if isSentinel(err) {
 		return op + " failed: " + publicError(err)
 	}
-	s.log.Error("import: note failed", "op", op, "notebook", slug, "path", path,
+	s.log.Error("import: note failed", "op", op, "notebook", slug, "path", s.logPathSlug(slug, path),
 		"err", err, "request_id", requestIDFrom(r.Context()))
 	return withCause(op+" failed", err)
 }

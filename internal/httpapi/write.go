@@ -27,7 +27,7 @@ func (s *Server) upsertIdentity(ctx context.Context, nb *notebooks.Notebook, rel
 	}
 	defer func() { _ = db.Close() }()
 	if err := db.UpsertIdentity(ctx, rel, id); err != nil {
-		s.log.Warn("identity upsert failed", "notebook", nb.Manifest.Slug, "path", rel, "err", err)
+		s.log.Warn("identity upsert failed", "notebook", nb.Manifest.Slug, "path", s.logPath(nb, rel), "err", err)
 	}
 }
 

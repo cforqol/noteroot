@@ -462,6 +462,28 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return err
 }
 
+// redactedPath stands in for a note path in log lines about an encrypted
+// notebook: the log may outlive the key and is not under its protection.
+const redactedPath = "<redacted>"
+
+// logPath returns p, or redactedPath when nb is encrypted.
+func (s *Server) logPath(nb *notebooks.Notebook, p string) string {
+	if nb != nil && nb.Manifest.Encrypted() {
+		return redactedPath
+	}
+	return p
+}
+
+// logPathSlug is logPath for call sites that only have the slug. A slug
+// that names no notebook has nothing encrypted to protect.
+func (s *Server) logPathSlug(slug, p string) string {
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		return p
+	}
+	return s.logPath(nb, p)
+}
+
 // markGitDirty records a mutation for coalesced autocommit. It never fails:
 // the write already succeeded, git is recovery.
 //

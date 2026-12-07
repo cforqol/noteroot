@@ -389,7 +389,7 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 
 	commits, hasMore, err := git.LogFile(r.Context(), nb.Layout.Vault(), path, limit, before)
 	if err != nil {
-		s.log.Warn("note history failed", "notebook", slug, "path", path, "err", err)
+		s.log.Warn("note history failed", "notebook", slug, "path", s.logPath(nb, path), "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "history unavailable"})
 		return
 	}
@@ -443,7 +443,7 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 
 	diff, err := git.DiffFile(r.Context(), nb.Layout.Vault(), path, from, to)
 	if err != nil {
-		s.log.Warn("note diff failed", "notebook", slug, "path", path, "err", err)
+		s.log.Warn("note diff failed", "notebook", slug, "path", s.logPath(nb, path), "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "diff unavailable"})
 		return
 	}

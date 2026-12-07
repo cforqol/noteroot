@@ -49,9 +49,13 @@ as part of the conversion.
    **Exception:** local resource blobs keep their on-disk mtime, because the
    attachment GC ages unreferenced blobs by it; the upload time of an
    attachment therefore stays visible until #209 moves that into the header.
-5. **Metadata stores.** `state.db` path and upload-name columns and the
-   audit log store keyed hashes or sealed values for encrypted notebooks;
-   logs never print a path from an encrypted notebook (#207).
+5. **Metadata stores.** Shipped in #207 (first part): the audit log of an
+   encrypted notebook records the event and the notebook, no path or detail,
+   and log lines about its notes print `<redacted>` for the path (the event
+   bus carries a `Redacted` flag for plugins). Still open: `state.db`
+   (identity, locks, upload names), tracked as a sub-task of #207 and
+   planned as a deterministic sealed-path codec (lookup by equality stays
+   possible, rows decode with the key).
 6. **Git.** Commit messages carry action and actor only (shipped, #206).
    Tree objects hold only opaque ids.
 7. **Recovery.** `noteroot decrypt` restores original names and tree from

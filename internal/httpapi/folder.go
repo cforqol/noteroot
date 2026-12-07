@@ -172,11 +172,11 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	// non-note files either way). Notes are already trashed — never fail
 	// the request over the rmdir.
 	if err := v.RemoveDir(rel); err != nil && !errors.Is(err, vault.ErrConflict) && !errors.Is(err, vault.ErrNotFound) {
-		s.log.Warn("folder delete: remove failed", "notebook", nb.Manifest.Slug, "path", rel, "err", err)
+		s.log.Warn("folder delete: remove failed", "notebook", nb.Manifest.Slug, "path", s.logPath(nb, rel), "err", err)
 	}
 
 	if err := folderprefs.DeletePrefix(nb.Layout.FolderPrefs(), rel); err != nil {
-		s.log.Warn("folder delete: folder-prefs cleanup failed", "notebook", nb.Manifest.Slug, "path", rel, "err", err)
+		s.log.Warn("folder delete: folder-prefs cleanup failed", "notebook", nb.Manifest.Slug, "path", s.logPath(nb, rel), "err", err)
 	}
 	s.reindex(r.Context(), nb, v)
 	s.markGitDirty(nb, git.Op{Action: "delete", Path: rel, Actor: actor})

@@ -326,7 +326,7 @@ func (f *foreignImport) note(member, dest string) archiveNoteResult {
 		return fail(s.importVaultFailure(f.r, slug, "write", nr.Path, err))
 	}
 	s.upsertIdentity(f.r.Context(), f.nb, nr.Path, id)
-	s.log.Debug("import archive: note written", "notebook", slug, "member", member, "path", nr.Path,
+	s.log.Debug("import archive: note written", "notebook", slug, "member", s.logPathSlug(slug, member), "path", s.logPathSlug(slug, nr.Path),
 		"attachments", nr.Attachments, "skipped_refs", len(nr.Skipped), "request_id", reqID)
 	return nr
 }
