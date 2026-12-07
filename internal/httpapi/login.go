@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,13 @@ import (
 
 // sessionCookieName is the login-mode session cookie (ADR 0005).
 const sessionCookieName = "nr_session"
+
+// Failed sign-ins allowed per minute: per client address, and across all
+// addresses together (ADR 0005).
+const (
+	loginFailuresPerIP = 5
+	loginFailuresTotal = 30
+)
 
 // maxLoginBody bounds the login request; a username and password never
 // need more.
@@ -25,6 +33,10 @@ func (s *Server) authMiddleware() func(http.Handler) http.Handler {
 		return s.sessionAuth
 	}
 	return Auth(s.cfg.AuthMode)
+}
+
+func safeMethod(m string) bool {
+	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
 }
 
 func sessionToken(r *http.Request) string {
@@ -42,6 +54,15 @@ func (s *Server) sessionAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.sessions.Valid(sessionToken(r)) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+			return
+		}
+		// A cookie-authenticated write must say where it came from: the
+		// CSRF middleware checks a header that is present, this requires
+		// that one is. Browsers always send Origin or Referer on fetch
+		// writes; scripts use API tokens, not the cookie.
+		if !safeMethod(r.Method) && r.Header.Get("Origin") == "" && r.Header.Get("Referer") == "" {
+			s.log.WarnContext(r.Context(), "auth write without origin refused", "method", r.Method)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin required"})
 			return
 		}
 		user := s.cfg.LoginUser
@@ -81,6 +102,16 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.loginEnabled(w) {
 		return
 	}
+	// Throttled before anything is checked, so a blocked client cannot
+	// learn whether a guess was right, and pays no argon2 cost.
+	ip := clientIP(r)
+	if ok, retry := s.throttle.Allow(ip); !ok {
+		secs := int((retry + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		s.log.WarnContext(r.Context(), "auth login throttled", "ip", ip, "retry_after_s", secs)
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many attempts, try again later"})
+		return
+	}
 	var req loginRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLoginBody))
 	dec.DisallowUnknownFields()
@@ -95,10 +126,12 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		login.Burn(req.Password)
 	}
 	if !ok {
-		s.log.WarnContext(r.Context(), "auth login failed", "ip", clientIP(r))
+		s.throttle.Fail(ip)
+		s.log.WarnContext(r.Context(), "auth login failed", "ip", ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
+	s.throttle.Succeed(ip)
 	tok, err := s.sessions.Create()
 	if err != nil {
 		s.log.ErrorContext(r.Context(), "auth session create failed", "err", err)
@@ -116,7 +149,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteStrictMode,
 		Secure:   s.secureCookie(r),
 	})
-	s.log.InfoContext(r.Context(), "auth login ok", "ip", clientIP(r))
+	s.log.InfoContext(r.Context(), "auth login ok", "ip", ip)
 	w.WriteHeader(http.StatusNoContent)
 }
 

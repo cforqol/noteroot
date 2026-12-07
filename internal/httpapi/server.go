@@ -39,6 +39,7 @@ type Server struct {
 	clientErrs *windowLimiter
 	// sessions holds the login-mode sessions (nil in other modes).
 	sessions *login.Store
+	throttle *login.Throttle
 	http     *http.Server
 
 	// transport is shared by every outbound request this server makes to
@@ -120,6 +121,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.clientErrs = &windowLimiter{now: time.Now}
 	if cfg.AuthMode == config.AuthLogin {
 		s.sessions = login.NewStore(cfg.SessionIdle, cfg.SessionMax)
+		s.throttle = login.NewThrottle(loginFailuresPerIP, loginFailuresTotal, time.Minute)
 	}
 	if tr, err := cfg.BuildTransport(); err != nil {
 		log.Error("custom TLS transport failed, falling back to default", "err", err)
