@@ -489,6 +489,7 @@ Architecture decisions live in `docs/adr/`:
 - `0002` — `state.db` is rebuildable
 - `0003` — local storage and the consolidated app directory
 - `0004` — per-notebook encryption at rest
+- `0005` — single-user `login` auth mode (#88)
 
 Full reference: `docs/architecture.md`. Also `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 
