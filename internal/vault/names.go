@@ -75,6 +75,7 @@ type NameIndex struct {
 	root string
 	key  crypt.Key
 
+	saveMu  sync.Mutex // snapshots reach the disk in the order they were taken
 	mu      sync.RWMutex
 	byPath  map[string]string
 	byID    map[string]string
@@ -414,6 +415,8 @@ func (n *NameIndex) List() []NameEntry {
 
 // Save writes the sealed manifest atomically: temp file, fsync, rename.
 func (n *NameIndex) Save() error {
+	n.saveMu.Lock()
+	defer n.saveMu.Unlock()
 	n.mu.RLock()
 	m := manifest{V: manifestVersion, Files: make(map[string]string, len(n.byID))}
 	for id, p := range n.byID {

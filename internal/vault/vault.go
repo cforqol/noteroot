@@ -32,7 +32,11 @@ func (v *Vault) Stat(rel string) (int64, time.Time, error) {
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	abs, err := v.resolve(clean)
+	idx, err := v.index()
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	abs, err := v.locate(clean, idx)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -53,7 +57,11 @@ func (v *Vault) Read(rel string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	abs, err := v.resolve(clean)
+	idx, err := v.index()
+	if err != nil {
+		return nil, err
+	}
+	abs, err := v.locate(clean, idx)
 	if err != nil {
 		return nil, err
 	}
@@ -124,10 +132,14 @@ func parentKey(rel string) string {
 // Tree walks the vault and returns a nested structure.
 // Directories sort before files, then case-insensitively by name.
 func (v *Vault) Tree() (*Node, error) {
+	idx, err := v.index()
+	if err != nil {
+		return nil, err
+	}
 	root := &Node{IsDir: true}
 	byPath := map[string]*Node{"": root}
 
-	err := filepath.WalkDir(v.root, func(abs string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(v.root, func(abs string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if abs == v.root {
 				// The vault root itself is gone or unreadable: a silent empty
@@ -168,6 +180,9 @@ func (v *Vault) Tree() (*Node, error) {
 		if !IsNote(rel) {
 			return nil
 		}
+		if idx != nil && validID(d.Name()) {
+			return nil // an opaque note: listed from the index
+		}
 		fi, err := d.Info()
 		if err != nil {
 			return nil
@@ -185,6 +200,10 @@ func (v *Vault) Tree() (*Node, error) {
 		return nil, err
 	}
 
+	if idx != nil {
+		dropFanOut(root)
+		v.mergeIndex(root, idx)
+	}
 	sortTree(root)
 	return root, nil
 }

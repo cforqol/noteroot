@@ -52,8 +52,27 @@ func (s State) InspectFile(path string, size int64) (info Info, ok bool) {
 // Keyring holds unlocked notebook keys in memory only. Keys are never
 // persisted; a restart returns every encrypted notebook to locked.
 type Keyring struct {
-	mu sync.RWMutex
-	m  map[string]*entry
+	mu    sync.RWMutex
+	m     map[string]*entry
+	hooks []func(root string)
+}
+
+// OnRelease registers fn to run whenever a root's key is wiped, replaced
+// or disabled, so caches that hold a copy of the key can drop it. fn runs
+// after the keyring's own lock is released.
+func (r *Keyring) OnRelease(fn func(root string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hooks = append(r.hooks, fn)
+}
+
+func (r *Keyring) released(root string) {
+	r.mu.RLock()
+	hooks := append([]func(string){}, r.hooks...)
+	r.mu.RUnlock()
+	for _, fn := range hooks {
+		fn(norm(root))
+	}
 }
 
 type entry struct {
@@ -79,6 +98,7 @@ func (r *Keyring) Enable(root string) {
 
 // Unlock loads the key for root, enabling encryption if needed.
 func (r *Keyring) Unlock(root string, k Key) {
+	defer r.released(root)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e := r.m[norm(root)]
@@ -95,6 +115,7 @@ func (r *Keyring) Unlock(root string, k Key) {
 
 // Lock wipes the key but keeps root marked encrypted.
 func (r *Keyring) Lock(root string) {
+	defer r.released(root)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e := r.m[norm(root)]; e != nil && e.key != nil {
@@ -105,6 +126,7 @@ func (r *Keyring) Lock(root string) {
 
 // Disable wipes the key and treats root as plain again.
 func (r *Keyring) Disable(root string) {
+	defer r.released(root)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e := r.m[norm(root)]; e != nil && e.key != nil {

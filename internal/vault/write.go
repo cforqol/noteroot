@@ -64,7 +64,15 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 	}
 
 	written := time.Now()
-	stored, err := v.encode(content, written)
+	idx, err := v.index()
+	if err != nil {
+		return WriteResult{}, err
+	}
+	sealedPath := ""
+	if idx != nil {
+		sealedPath = clean
+	}
+	stored, err := v.encode(content, written, sealedPath)
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -73,15 +81,49 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 	mu.Lock()
 	defer mu.Unlock()
 
-	parent, err := v.resolveParent(clean)
-	if err != nil {
-		return WriteResult{}, err
+	// In the opaque layout the file is named by the note's id; a plain
+	// file at the path itself (not converted yet) is replaced by it.
+	var parent, target, legacy string
+	minted := false
+	if idx != nil {
+		id, isNew, err := idx.Ensure(clean)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		minted = isNew
+		if parent, err = v.resolveParent(FileFor(id)); err != nil {
+			if isNew {
+				idx.Remove(clean)
+			}
+			return WriteResult{}, err
+		}
+		target = filepath.Join(parent, id)
+		if isNew && v.legacyExists(clean) {
+			legacy, _ = v.resolve(clean)
+		}
+	} else {
+		if parent, err = v.resolveParent(clean); err != nil {
+			return WriteResult{}, err
+		}
+		target = filepath.Join(parent, path.Base(clean))
 	}
-	target := filepath.Join(parent, path.Base(clean))
+	// A failed write must not leave a ghost entry for a note never stored.
+	stored0 := false
+	if idx != nil && minted {
+		defer func() {
+			if !stored0 {
+				idx.Remove(clean)
+			}
+		}()
+	}
 
 	created := false
 	if opts.BaseSha != "" {
-		cur, err := v.ReadFile(target)
+		curPath := target
+		if legacy != "" {
+			curPath = legacy
+		}
+		cur, err := v.ReadFile(curPath)
 		if errors.Is(err, crypt.ErrLocked) {
 			return WriteResult{}, err
 		}
@@ -95,10 +137,12 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		if !os.IsNotExist(err) {
 			return WriteResult{}, err
 		}
-		created = true
+		created = legacy == ""
 	}
 
-	tmp, err := os.CreateTemp(parent, "."+path.Base(clean)+".tmp.*")
+	// Named after the target file (an id in the opaque layout), never after
+	// the note: a crash must not leave a note name behind.
+	tmp, err := os.CreateTemp(parent, "."+filepath.Base(target)+".tmp.*")
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -123,6 +167,15 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		return WriteResult{}, err
 	}
 	syncDir(parent)
+	stored0 = true
+	if legacy != "" {
+		_ = os.Remove(legacy)
+	}
+	if idx != nil && minted {
+		if err := idx.Save(); err != nil {
+			return WriteResult{}, err
+		}
+	}
 
 	modTime := written
 	if v.state().Enabled {
@@ -160,6 +213,16 @@ func (v *Vault) Rename(src, dst string) error {
 	}
 	if cleanSrc == cleanDst {
 		return nil
+	}
+
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil {
+		if _, ok := idx.Lookup(cleanSrc); ok {
+			return v.renameOpaque(idx, cleanSrc, cleanDst)
+		}
 	}
 
 	// Resolve src (must exist inside vault).

@@ -19,7 +19,8 @@ import (
 func (v *Vault) state() crypt.State { return crypt.Keys.Lookup(v.root) }
 
 // encode returns the bytes to store for content.
-func (v *Vault) encode(content []byte, mtime time.Time) ([]byte, error) {
+// path is sealed into the header and only set in the opaque layout.
+func (v *Vault) encode(content []byte, mtime time.Time, path string) ([]byte, error) {
 	st := v.state()
 	if !st.Enabled {
 		return content, nil
@@ -29,7 +30,7 @@ func (v *Vault) encode(content []byte, mtime time.Time) ([]byte, error) {
 		return nil, err
 	}
 	defer k.Zero()
-	return crypt.SealMeta(k, content, crypt.Meta{MTime: mtime})
+	return crypt.SealMeta(k, content, crypt.Meta{MTime: mtime, Path: path})
 }
 
 // decode returns the plaintext for stored bytes. Ciphertext without a

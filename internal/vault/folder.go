@@ -34,6 +34,13 @@ func (v *Vault) Mkdir(rel string) error {
 	if err := checkFolderPath(clean); err != nil {
 		return err
 	}
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil {
+		return v.mkdirOpaque(idx, clean)
+	}
 	parent, err := v.resolveParent(clean)
 	if err != nil {
 		return err
@@ -78,6 +85,19 @@ func (v *Vault) RenameDir(src, dst string) error {
 	}
 	if err := checkFolderPath(cleanDst); err != nil {
 		return fmt.Errorf("dst: %w", err)
+	}
+
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil {
+		if _, isNote := idx.Lookup(cleanSrc); isNote {
+			return ErrNotFile
+		}
+		if idx.IsDir(cleanSrc) {
+			return v.renameDirOpaque(idx, cleanSrc, cleanDst)
+		}
 	}
 
 	srcAbs, err := v.resolve(cleanSrc)
@@ -140,6 +160,18 @@ func (v *Vault) IsDir(rel string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	idx, err := v.index()
+	if err != nil {
+		return false, err
+	}
+	if idx != nil {
+		if idx.IsDir(clean) {
+			return true, nil
+		}
+		if _, isNote := idx.Lookup(clean); isNote {
+			return false, nil
+		}
+	}
 	abs, err := v.resolve(clean)
 	if err != nil {
 		return false, err
@@ -164,6 +196,18 @@ func (v *Vault) RemoveDir(rel string) error {
 	if err != nil {
 		return err
 	}
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil && idx.IsDir(clean) {
+		return v.removeDirOpaque(idx, clean)
+	}
+	return v.removeDirPlain(clean)
+}
+
+// removeDirPlain is RemoveDir for a plain folder.
+func (v *Vault) removeDirPlain(clean string) error {
 	abs, err := v.resolve(clean)
 	if err != nil {
 		return err
