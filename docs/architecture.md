@@ -645,7 +645,7 @@ conversion (`convert.go`), enable/unlock (`encryption.go`) and offline decrypt
 Frontend: `web/lib/encryption.js`, `web/lib/notes-api.js`, Settings →
 Encryption (`#set-encryption`).
 
-*File format.* `NRENC\0` magic, version byte `1`, a 16-byte nonce prefix,
+*File format.* `NRENC\0` magic, version byte `1` (`2` since ADR 0006), a 16-byte nonce prefix,
 then 64 KiB plaintext chunks sealed with XChaCha20-Poly1305. Nonce = prefix ||
 chunk counter; AAD = header plus a final-chunk flag, so reorder, truncation
 and cross-file moves fail authentication.
@@ -710,9 +710,9 @@ ciphertext, so note diff stays 409.
 `notebooks/encryption.go`: an encrypted notebook's `index.db` is never written;
 a shared in-memory SQLite is rebuilt lazily by the next search or update after
 unlock, dropped on lock, deleted from disk on enable and at startup, and
-switched back to disk on decrypt. `state.db` is not encrypted; it holds only
-metadata (paths, upload filenames, content-lock hashes and salts, identity
-map), no note text.
+switched back to disk on decrypt. `state.db` is not encrypted as a file; it holds only
+metadata (content-lock hashes and salts, identity map; paths and upload
+filenames sealed by `crypt.PathCodec`, `nrn1:` prefix), no note text.
 
 *Transform cache and downloads.* `internal/httpapi/transform.go`: thumbnails
 and posters of an encrypted notebook are stored as ciphertext, plaintext
@@ -731,9 +731,31 @@ ciphertext commits and a plain metadata snapshot. Decrypt converts backups
 back. `.notebook/transfers` (chunked uploads, import data, built exports) is
 wiped on enable and on lock.
 
-*Still visible / limits.* File and folder names, tree structure, sizes and
-mtimes; `state.db`; plugin and integration config and `platform.db` (audit log
-with paths, webhook secrets). While unlocked, plaintext and the key are in
+*Opaque names (ADR 0006).* An encrypted notebook stores notes as
+`vault/<ab>/<id>` (random 128-bit hex id, no extension, no folders); the
+encrypted manifest `vault/.nr-manifest` is a cache rebuilt from each file's
+sealed header (format v2: sealed meta with original path and mtime, content
+padded to power-of-two buckets, whole MiB above 1 MiB; v1 stays readable).
+Trash entries are `trash/<id>` with a sealed `<id>.json`. Attachment blobs
+keep their ids, get a normalized disk mtime, and the GC reads the sealed
+upload time (locked or unreadable blobs are never swept). `state.db` paths
+and upload names are sealed with `crypt.PathCodec` (`state.OpenFor`), and
+converted on enable and decrypt followed by `VACUUM`. The audit log has event
+and notebook only, log lines print `<redacted>` for note paths, commit
+messages carry action and actor only, and note history follows the id file.
+A locked notebook lists nothing (tree answers 423). Enable converts
+crash-safely (copy, save manifest, remove the plain copy; orphans swept);
+decrypt restores names, folders and mtimes, and `noteroot decrypt` does so
+from the headers without the manifest (duplicates become
+`<name>.conflict-<id8>`). Exports and reference scans use
+`vault.WalkNotes`/`ReadNote`, which see both layouts.
+
+*Still visible / limits.* The number of notes, bucketed sizes, coarse
+write and commit timing, equal names being visibly equal inside `state.db`;
+plugin and integration config and `platform.db` (webhook secrets). Notebooks
+encrypted before ADR 0006 keep plain names until converted (#218, not yet
+built); the manifest is rewritten in full on each create and rename. While
+unlocked, plaintext and the key are in
 server memory (the in-memory index is freed, not zeroed, on lock). The
 browser's offline cache is purged on enable and on lock, but an unlocked
 session caches notes. Exporting an unlocked notebook yields plaintext by the

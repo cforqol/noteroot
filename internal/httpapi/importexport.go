@@ -280,18 +280,9 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v := vault.Open(nb.Layout.Vault())
-	vaultRoot := nb.Layout.Vault()
 	var notePaths []string
-	_ = filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, werr error) error {
-		if werr != nil || d.IsDir() {
-			return werr
-		}
-		rel, relErr := filepath.Rel(vaultRoot, p)
-		if relErr != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if vault.Ignored(rel) || !vault.IsNote(rel) || !matches(rel) {
+	_ = v.WalkNotes(func(rel string) error {
+		if !matches(rel) {
 			return nil
 		}
 		// A lock on the note or any ancestor this session hasn't opened
@@ -666,21 +657,9 @@ func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook,
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 
-	vaultRoot := nb.Layout.Vault()
-	v := vault.Open(vaultRoot)
-	walkErr := filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, relErr := filepath.Rel(vaultRoot, p)
-		if relErr != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if vault.Ignored(rel) || !vault.IsNote(rel) {
-			return nil
-		}
-		content, readErr := v.ReadFile(p)
+	v := vault.Open(nb.Layout.Vault())
+	walkErr := v.WalkNotes(func(rel string) error {
+		content, readErr := v.ReadNote(rel)
 		if errors.Is(readErr, crypt.ErrLocked) {
 			return readErr
 		}
@@ -1255,22 +1234,9 @@ func (s *Server) exportNotebookHTML(w http.ResponseWriter, r *http.Request) {
 	defer s.closeExportZip(zw, slug)
 
 	v := vault.Open(nb.Layout.Vault())
-	vaultRoot := nb.Layout.Vault()
 
-	err := filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, relErr := filepath.Rel(vaultRoot, p)
-		if relErr != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if vault.Ignored(rel) || !vault.IsNote(rel) {
-			return nil
-		}
-
-		content, readErr := v.Read(rel)
+	err := v.WalkNotes(func(rel string) error {
+		content, readErr := v.ReadNote(rel)
 		if readErr != nil {
 			return nil
 		}

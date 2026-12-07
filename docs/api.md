@@ -193,7 +193,7 @@ disable encryption**, and none of the routes below is on the bearer surface.
 While an encrypted notebook is **locked**, and while a conversion
 (enable/disable) is **running**, every non-GET request to it is refused with
 `423` and `Retry-After` on `/n/{slug}/...`, `/api/v1/n/{slug}/...` and
-`/hooks/{slug}/{name}`. A locked notebook's reads answer
+`/hooks/{slug}/{name}`. A locked notebook's reads, including the tree, answer
 `423 {"code":"encryption_locked"}`; the content lock also answers 423 but
 without that `code`, so clients should branch on it. Search answers 423 while
 locked, `GET .../note/diff` answers 409 for an encrypted notebook, and

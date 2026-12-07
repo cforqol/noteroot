@@ -99,15 +99,20 @@ consequences for design decisions elsewhere.
     only in `/dev/shm`), backups (converted on enable, sealed afterwards) and
     staged transfers (wiped on enable and lock). A sweep test asserts no file
     or git object in the notebook contains a planted marker after enable.
-  - *Still visible by design:* file and folder names, tree structure, sizes
-    and mtimes; `state.db` (metadata only, no note text); plugin and
-    integration config and `platform.db` (audit log with paths, webhook
+  - *Opaque names (ADR 0006, #192):* notes are random ids on disk with
+    names, folders and mtimes inside the sealed headers; sizes are bucketed;
+    `state.db` paths and upload names are sealed; the audit log, log lines
+    and git commit messages carry no note paths.
+  - *Still visible by design:* the number of notes, bucketed sizes, coarse
+    write and commit timing, equal names being visibly equal inside
+    `state.db`; plugin and integration config and `platform.db` (webhook
     secrets); S3-backend blobs (not converted; use S3 SSE); an unlocked
     browser session caches notes (the offline cache is purged on enable and
     lock); an export of an unlocked notebook is plaintext by user choice.
-    Freed disk blocks of deleted plaintext files are not securely wiped
-    (filesystem/SSD dependent), and the in-memory index is freed, not zeroed,
-    on lock.
+    Notebooks encrypted before this release keep plain names until converted
+    (#218, not yet built). Freed disk blocks of deleted plaintext files are
+    not securely wiped (filesystem/SSD dependent), and the in-memory index is
+    freed, not zeroed, on lock.
   - *Operational:* a forgotten password is unrecoverable; there is no key
     rotation or password change yet. `noteroot decrypt` makes a plaintext
     copy offline and so must be run on trusted storage. Passwords and keys

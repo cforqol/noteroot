@@ -26,7 +26,7 @@ and independent of it.
 
 - **Format** (`internal/crypt`; version `2` since #208, see ADR 0006, adds a
   sealed meta block and size padding, version `1` stays readable):
-  `NRENC\0` magic, version byte `1`, 16-byte
+  `NRENC\0` magic, version byte `1` (`2` since ADR 0006), 16-byte
   random nonce prefix, then 64 KiB plaintext chunks each sealed with
   XChaCha20-Poly1305. The chunk nonce is the prefix plus the chunk counter;
   the AAD is the header plus a final-chunk flag, so reordering, truncation
@@ -43,7 +43,8 @@ and independent of it.
 - **Transparent layer**: `vault.Vault` and `resources.LocalStore` encrypt on
   write and decrypt on read when their root is in the keyring. Locked means
   `crypt.ErrLocked`, surfaced as HTTP 423 with code `encryption_locked`.
-  Covered: vault notes, trash notes (`.md`), local resource blobs. The
+  Covered: vault notes, trash notes, local resource blobs (their on-disk
+  names: ADR 0006). The
   resource sha is the sha of the **plaintext**, so dedup is unchanged.
 - **Plaintext stays readable** inside an enabled notebook. An interrupted
   conversion therefore never strands or loses data; reads accept either
@@ -108,15 +109,17 @@ and independent of it.
 
 ## Limitations
 
-File and folder names, tree, sizes and mtimes are addressed by ADR 0006
-(#192); until it ships they remain visible. Autocommit messages no longer
-carry paths for encrypted notebooks (#206).
+File and folder names, tree, sizes and mtimes are hidden by ADR 0006
+(#192, implemented in #205-#217): notes are random ids on disk, names live in
+the sealed headers, sizes are bucketed, `state.db` paths and upload names are
+sealed, the audit log and commit messages carry no paths. Notebooks encrypted
+before that release keep plain names until converted (#218, open).
 
-Still visible by design: file and folder names, tree structure, sizes and
-mtimes; `state.db` (metadata only: content-lock hashes and salts, identity
-map; no note text; its paths and upload names are sealed since ADR 0006,
-#212); plugin and integration
-config and `platform.db` (audit log, without paths since #207; webhook secrets). The
+Still visible: the number of notes, bucketed sizes, coarse write and commit
+timing, equal names being visibly equal inside `state.db`; `state.db`
+(metadata only: content-lock hashes and salts, identity map; no note text);
+plugin and integration config and `platform.db` (audit log without paths;
+webhook secrets). The
 unlocked server holds plaintext and the key in memory (the in-memory index
 is freed, not zeroed, on lock) and an unlocked browser session caches notes
 (the offline cache is purged on enable and on lock). Exporting an unlocked

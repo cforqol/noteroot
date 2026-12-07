@@ -146,7 +146,8 @@ Opt-in per notebook from Settings → Encryption ([ADR 0004](docs/adr/0004-encry
 - **Git history.** On enable, the old history is bundled (`git bundle --all`), written encrypted to `.notebook/history/pre-encryption.bundle`, and `vault/.git` is replaced by a fresh repository whose single commit ("noteroot: history before encryption archived") holds the encrypted files. Decrypting restores the archive as an ordinary bundle at the same path (recover with `git clone`/`git fetch` from it). Commits made while encrypted contain ciphertext, so note diff stays unavailable. Importing an archive that carries a git bundle into an encrypted notebook skips the history (the notes are still imported and encrypted).
 - **Search index, caches, staged data.** The search index of an encrypted notebook is never written to disk (an in-memory index, rebuilt after unlock, dropped on lock; any `index.db` is removed on enable and at startup). Thumbnails and video posters are cached as ciphertext, and the cache is wiped on enable and on lock; ffmpeg sources are only materialised in RAM-backed `/dev/shm` (without it, images serve the original and posters answer `503`). Staged transfers (`.notebook/transfers`: chunked uploads, import data, built exports) are wiped on enable and on lock.
 - **Backups.** Enabling converts existing files in `.notebook/backups`; new backups of an unlocked encrypted notebook are sealed (bundle and state snapshot encrypted, so an S3 upload ships ciphertext). A manual backup of a locked notebook answers `423`; the scheduler still backs up a locked notebook, whose bundle holds ciphertext commits only. `noteroot decrypt` also writes decrypted `backups/` and `history/` to the output directory.
-- **Still visible, by design.** File and folder names, tree structure, sizes and mtimes; `state.db` (metadata only: paths, upload filenames, content-lock hashes and salts, identity map; no note text); plugin/integration config and `platform.db` (audit log with paths, webhook secrets). The unlocked server holds plaintext and the key in memory (the in-memory index is freed, not zeroed, on lock) and an unlocked browser session caches notes; exporting an unlocked notebook is plaintext by your choice; S3-backend attachment blobs are not converted (use S3 SSE); freed disk blocks of deleted plaintext files are not securely wiped (filesystem/SSD dependent); there is no password change or key rotation. It protects against theft of the disk, a snapshot or a backup — not against a compromised running server while unlocked.
+- **Opaque names on disk** ([ADR 0006](docs/adr/0006-opaque-names-on-disk.md), #192). An encrypted notebook stores notes as random ids at `vault/<ab>/<id>` (no extension, no folders) with an encrypted manifest `vault/.nr-manifest` that is only a cache rebuilt from each file's sealed header (original path and mtime; content padded to size buckets). Trash entries are `trash/<id>` plus a sealed `<id>.json`. `state.db` paths and upload names are sealed, the audit log keeps only event and notebook, log lines print `<redacted>` for note paths, and git commit messages carry action and actor only. Note history follows the id file, so it survives renames. A locked notebook lists nothing (`423 encryption_locked`). Enabling converts crash-safely and resumably; decrypting, and `noteroot decrypt` even without the manifest, restore names, folders and mtimes (duplicate paths keep `<name>.conflict-<id8>`). Exports and attachment scans see both layouts. Notebooks encrypted before this release keep plain names until converted (#218, not yet built).
+- **Still visible, by design.** The number of notes, bucketed sizes, coarse write/commit timing, and equal names being visibly equal inside `state.db` (metadata only: content-lock hashes and salts, identity map, sealed paths; no note text); plugin/integration config and `platform.db` (audit log without paths, webhook secrets). The unlocked server holds plaintext and the key in memory (the in-memory index is freed, not zeroed, on lock) and an unlocked browser session caches notes (offline cache); exporting an unlocked notebook is plaintext by your choice; S3-backend attachment blobs are not converted (use S3 SSE); freed disk blocks of deleted plaintext files are not securely wiped (filesystem/SSD dependent); there is no password change or key rotation. The manifest is rewritten in full on each create/rename. It protects against theft of the disk, a snapshot or a backup — not against a compromised running server while unlocked.
 
 ### Operations
 
@@ -211,7 +212,7 @@ noteroot-data/                       # NOTEROOT_DATA_DIR
 
 Three stores per notebook (state, index, platform) plus the vault. One rule: never touch `.notebook/`.
 
-With [encryption at rest](#encryption-at-rest) enabled, the `.md` files and attachment blobs are ciphertext on disk, so the "`cat`/`grep` them without the app" property holds only after `noteroot decrypt` (or while you have the notebook unlocked in the app).
+With [encryption at rest](#encryption-at-rest) enabled, notes and attachment blobs are ciphertext under opaque ids on disk, so the "`cat`/`grep` them without the app" property holds only after `noteroot decrypt` (or while you have the notebook unlocked in the app).
 
 ## Tech stack
 
@@ -476,7 +477,7 @@ Stages 0–8 are the app. Stage 9 is a menu, not a queue.
 - **7** — object storage with presigned upload and authenticated reads
 - **8** — dedup, rename/move, quota, backups, import/export (restore drills deferred)
 - **9** — plugins and integrations ✓ shipped: server-side (Lua) plugins (sandbox, tokens, bus), webhook integrations, and front-end plugins. Unifying the front-end plugin contract is planned as GitHub issue #177 (milestone 0.4.0)
-- **Encryption at rest** (#93) — phases 1 and 2 ✓ shipped: per-notebook, opt-in, notes/trash/local attachments, git history archived encrypted, in-memory search index, encrypted transform cache and backups, offline `noteroot decrypt`. Open: S3 blobs, password change and key rotation
+- **Encryption at rest** (#93) — phases 1 and 2 ✓ shipped: per-notebook, opt-in, notes/trash/local attachments, git history archived encrypted, in-memory search index, encrypted transform cache and backups, opaque names on disk (#192; converting older encrypted notebooks is #218, open), offline `noteroot decrypt`. Open: S3 blobs, password change and key rotation
 
 ### Deferred
 
@@ -505,7 +506,10 @@ Architecture decisions live in `docs/adr/`:
 - `0002` — `state.db` is rebuildable
 - `0003` — local storage and the consolidated app directory
 - `0004` — per-notebook encryption at rest
-- `0005` — single-user `login` auth mode (#88). #149 (offline editing) also calls its ADR 0005, so one of the two will be renumbered
+- `0005` — single-user `login` auth mode (#88)
+- `0006` — opaque names, sizes and metadata for encrypted notebooks (#192)
+
+#149 (offline editing) also called its ADR "0005"; it must take another number.
 
 Full reference: `docs/architecture.md`. Also `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 

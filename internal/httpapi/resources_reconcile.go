@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 
 	"noteroot/internal/crypt"
@@ -29,18 +27,15 @@ func referencedSHAs(ctx context.Context, v *vault.Vault, slug string) (map[strin
 	scanned := 0
 	const maxFiles = 2000
 
-	err := filepath.WalkDir(v.Root(), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
+	err := v.WalkNotes(func(rel string) error {
+		if ctx.Err() != nil {
 			return nil
 		}
 		if scanned >= maxFiles {
 			return filepath.SkipAll
 		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
-			return nil
-		}
 		scanned++
-		data, rerr := v.ReadFile(path)
+		data, rerr := v.ReadNote(rel)
 		if errors.Is(rerr, crypt.ErrLocked) {
 			return rerr
 		}

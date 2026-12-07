@@ -391,7 +391,17 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	commits, hasMore, err := git.LogFile(r.Context(), nb.Layout.Vault(), path, limit, before)
+	// In the opaque layout git tracks the note's id file, not its name.
+	gitPath, err := vault.Open(nb.Layout.Vault()).GitPath(path)
+	if errors.Is(err, crypt.ErrLocked) {
+		writeEncryptionLocked(w)
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		return
+	}
+	commits, hasMore, err := git.LogFile(r.Context(), nb.Layout.Vault(), gitPath, limit, before)
 	if err != nil {
 		s.log.Warn("note history failed", "notebook", slug, "path", s.logPath(nb, path), "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "history unavailable"})

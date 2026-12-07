@@ -1,6 +1,6 @@
 # ADR 0006 — Opaque names, sizes and metadata for encrypted notebooks
 
-**Status:** accepted (design; implementation tracked in #206–#211)
+**Status:** accepted, implemented (#205-#217; existing notebooks convert via #218, open)
 **Date:** 2026-12
 **Issue:** #192 (decision #205). Builds on ADR 0004 (#93).
 
@@ -21,56 +21,64 @@ ADR 0004's list:
 ## Decision
 
 **Option C — opaque ids on disk, names inside the ciphertext.** Applies to
-every encrypted notebook; no toggle. Existing encrypted notebooks convert
-on request (Settings → Encryption → "Hide file names"); new enables do it
-as part of the conversion.
+every encrypted notebook; no toggle. Enabling encryption produces the opaque
+layout directly. A notebook encrypted before this release keeps plain names
+until it is converted (#218, not yet built).
 
-1. **Layout.** An encrypted notebook stores each note, daily note and
-   trash entry as `<id>` with no extension, in a flat or lightly sharded
-   directory (`ab/abcdef…`), where `id` is 128 random bits (hex), never
-   derived from the name. Folders do not exist on disk.
-2. **Header carries the truth.** Each file's encrypted header payload holds
-   the original relative path, the real mtime and the type. Format version
-   byte becomes `2`; version `1` files stay readable (ADR 0004 reads accept
-   either form, so conversion is resumable).
-3. **Manifest is a cache.** An encrypted `manifest` file (id → path) is
-   written for fast listing. It is rebuildable by scanning headers (ADR
-   0002 spirit): losing it costs a rescan, never data. Rename and move edit
-   the manifest only; the file keeps its id.
-4. **Sizes and mtimes.** Plaintext is padded to size buckets (powers of two
-   from 4 KiB; large attachments to the next 1 MiB) before sealing; the
-   padding length is in the header. File mtimes on disk are normalized to a
-   fixed epoch; the real value is restored from the header after unlock.
-   Shipped in #208 as format version 2 (`internal/crypt/format2.go`): the
-   header carries a sealed meta block (mtime, path), the plaintext is
-   followed by zero padding and an 8-byte length, and version 1 files stay
-   readable. Plaintext size and the real mtime come from `crypt.Inspect`, so
-   they need the key (a locked notebook shows the disk's values).
-   **Exception:** local resource blobs keep their on-disk mtime, because the
-   attachment GC ages unreferenced blobs by it; the upload time of an
-   attachment therefore stays visible until #209 moves that into the header.
-5. **Metadata stores.** Shipped in #207 and #212. The audit log of an
-   encrypted notebook records the event and the notebook, no path or detail,
-   and log lines about its notes print `<redacted>` for the path (the event
-   bus carries a `Redacted` flag for plugins). `state.db` (identity map,
-   edit locks, content locks and their sessions, upload file names) stores
-   names through `crypt.PathCodec`: deterministic sealing (SIV style, the
-   nonce is an HMAC of the padded name, names padded to 32 bytes), so
-   equality lookup and primary keys still work and rows decode with the key.
-   Prefix renames and ordering move into Go for sealed rows. Opening goes
-   through `state.OpenFor(path, root)`, which reads the keyring: unlocked
-   seals, locked fails path operations with `crypt.ErrLocked` (HTTP 423).
-   Enable and decrypt convert the rows as the first conversion unit
-   (idempotent, resumable, followed by `VACUUM` and a WAL truncate, because
-   an UPDATE leaves the old value in unused page space); until a row is
-   converted, lookups match both forms, so a content lock is never missed
-   mid-run. Equal names are visibly equal in the file, which is the price of
-   lookup.
-6. **Git.** Commit messages carry action and actor only (shipped, #206).
-   Tree objects hold only opaque ids.
-7. **Recovery.** `noteroot decrypt` restores original names and tree from
-   the headers, also when the manifest is lost and for the current (v1)
-   layout (#210). Decrypt of a notebook restores names the same way.
+1. **Layout.** An encrypted notebook stores each note and daily note as
+   `vault/<ab>/<id>` (no extension, no folders; `ab` is the first two hex
+   characters of the id), where `id` is 128 random bits (hex), never derived
+   from the name. Trash entries are `trash/<id>` with a sealed `<id>.json`
+   record (original path, deletion data). Attachment blobs keep their ids
+   as before.
+2. **Header carries the truth.** Each file's sealed header holds the original
+   relative path and the real mtime (format version byte `2`,
+   `internal/crypt/format2.go`). Version `1` files stay readable (reads
+   accept either form, so conversion is resumable).
+3. **Manifest is a cache.** `vault/.nr-manifest` (encrypted, id → path) makes
+   listing fast. It is rebuilt by scanning the sealed headers (ADR 0002
+   spirit): losing it costs a rescan, never data. Rename and move edit the
+   manifest only; the file keeps its id, so note history, which follows the
+   id file, survives renames. The manifest is rewritten in full on each
+   create and rename.
+4. **Sizes and mtimes.** Content is padded to power-of-two buckets (from
+   4 KiB; whole MiB above 1 MiB) before sealing; the header holds a sealed
+   meta block (path, mtime), the plaintext is followed by zero padding and an
+   8-byte length. Disk mtimes are normalized. Plaintext size and the real
+   mtime come from `crypt.Inspect`, so they need the key. Attachment blobs
+   also get a normalized disk mtime; the attachment GC reads the sealed upload
+   time from the blob, and a locked or unreadable blob is never swept.
+5. **Metadata stores.** The audit log of an encrypted notebook records the
+   event and the notebook, no path or detail, and log lines about its notes
+   print `<redacted>` for the path (the event bus carries a `Redacted` flag
+   for plugins). `state.db` (identity map, edit locks, content locks and
+   their sessions, upload file names) stores names through `crypt.PathCodec`:
+   deterministic sealing (SIV style, the nonce is an HMAC of the padded name,
+   names padded to 32 bytes, `nrn1:` prefix), so equality lookup and primary
+   keys still work and rows decode with the key. Prefix renames and ordering
+   move into Go for sealed rows. Opening goes through
+   `state.OpenFor(path, root)`, which reads the keyring: unlocked seals,
+   locked fails path operations with `crypt.ErrLocked` (HTTP 423). Enable and
+   decrypt convert the rows as the first conversion unit (idempotent,
+   resumable, followed by `VACUUM` and a WAL truncate, because an UPDATE
+   leaves the old value in unused page space); until a row is converted,
+   lookups match both forms, so a content lock is never missed mid-run. Equal
+   names are visibly equal in the file, which is the price of lookup.
+6. **Git.** Commit messages carry action and actor only. Tree objects hold
+   only opaque ids. Note diff stays unavailable (409) for encrypted
+   notebooks.
+7. **Locked notebooks.** A locked encrypted notebook lists nothing: the tree
+   answers 423 `encryption_locked` and the browser asks for the password.
+8. **Conversion.** Enabling is crash-safe and resumable: copy each file into
+   the opaque layout, save the manifest, then remove the plain copy; orphans
+   from an interrupted run are swept. Decrypting restores names, folders and
+   mtimes.
+9. **Recovery.** `noteroot decrypt` restores original names from the sealed
+   headers even without the manifest. Notes that end up with the same path
+   keep the later one as `<name>.conflict-<id8>`.
+10. **Export and scans.** Notebook tar.gz, HTML zip and selection exports and
+    attachment reference scans go through `vault.WalkNotes` / `ReadNote`, so
+    they see both layouts.
 
 ## Alternatives
 
@@ -83,19 +91,25 @@ as part of the conversion.
 
 ## Consequences
 
-- **Still leaks:** file count, bucketed sizes, coarse commit and write
-  timing, the existence of the notebook, and the manifest's size.
+- **Residual leaks:** the number of notes, bucketed sizes, coarse write and
+  commit timing, the existence of the notebook, the manifest's size, equal
+  names being visibly equal inside `state.db`, and the offline cache of an
+  unlocked browser.
 - Storage overhead from padding (about 25% on average for small notes).
-- Listing and tree building need the manifest, so they require unlock;
-  locked notebooks already answer 423.
-- Conversion is a rewrite of every file and must be crash-safe and
-  resumable (temp file, fsync, rename; manifest written last, scan on
-  recovery).
+- Listing and tree building need the manifest (or a header scan), so they
+  require unlock; locked notebooks answer 423.
+- Conversion rewrites every file and is crash-safe and resumable.
 - #108 (resources and drafts into the vault), #46 (backups, restore drills)
   and #105 (storage switch) must use the same layout and id scheme.
+
+## Known limits
+
+- Notebooks encrypted before this release keep plain names until converted
+  (#218, not yet built).
+- The manifest is rewritten in full on each create and rename.
 
 ## Open points
 
 - Padding bucket sizes may be tuned after measuring real notebooks.
-- Number clash: #149 (offline editing) also calls its ADR "0005"; this ADR
-  is 0006 to avoid a third clash.
+- Numbering: 0005 is the login auth mode, 0006 this ADR. #149 (offline
+  editing) also called its ADR "0005"; it must pick another number.

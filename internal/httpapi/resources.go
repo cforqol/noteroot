@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -848,18 +847,15 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 	scanned := 0
 	const maxFiles = 2000
 
-	_ = filepath.WalkDir(v.Root(), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
+	_ = v.WalkNotes(func(rel string) error {
+		if ctx.Err() != nil {
 			return nil
 		}
 		if scanned >= maxFiles {
 			return filepath.SkipAll
 		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
-			return nil
-		}
 		scanned++
-		data, rerr := v.ReadFile(path)
+		data, rerr := v.ReadNote(rel)
 		if errors.Is(rerr, crypt.ErrLocked) {
 			return rerr
 		}
@@ -867,10 +863,7 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if bytes.Contains(data, needle) {
-			rel, rerr := filepath.Rel(v.Root(), path)
-			if rerr == nil {
-				refs = append(refs, filepath.ToSlash(rel))
-			}
+			refs = append(refs, rel)
 		}
 		return nil
 	})

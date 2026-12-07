@@ -12,12 +12,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io/fs"
 	"net/http"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"noteroot/internal/crypt"
@@ -58,29 +56,21 @@ func (s *Server) listKarakeepBookmarks(w http.ResponseWriter, r *http.Request) {
 	scanned := 0
 	const maxFiles = 2000
 
-	_ = filepath.WalkDir(v.Root(), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
+	_ = v.WalkNotes(func(rel string) error {
+		if ctx.Err() != nil {
 			return nil
 		}
 		if scanned >= maxFiles {
 			return filepath.SkipAll
 		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
-			return nil
-		}
 		scanned++
-		data, rerr := v.ReadFile(path)
+		data, rerr := v.ReadNote(rel)
 		if errors.Is(rerr, crypt.ErrLocked) {
 			return rerr
 		}
 		if rerr != nil || !bytes.Contains(data, []byte("([archived](")) {
 			return nil
 		}
-		rel, rerr := filepath.Rel(v.Root(), path)
-		if rerr != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
 		for _, m := range karakeepArchivedRe.FindAllStringSubmatch(string(data), -1) {
 			url, archiveURL := m[1], m[2]
 			key := url + "\x00" + archiveURL

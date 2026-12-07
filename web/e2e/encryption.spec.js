@@ -195,6 +195,13 @@ test('E3, E4, E14: enable encrypts the files on disk and the password only trave
   // E4: no note or attachment holds the plaintext any more.
   expect(filesContaining(nbDir(), MARKER)).toEqual([]);
   expect(filesContaining(nbDir(), ATTACH_MARKER)).toEqual([]);
+  // Names are gone too (ADR 0006): no note or folder name is on disk, in
+  // the vault, the trash or the resources; only random ids and the manifest.
+  const named = filesUnder(nbDir())
+    .filter((p) => !p.split('/').includes('.git'))
+    .filter((p) => /plain|docs|inner/i.test(p.slice(nbDir().length)));
+  expect(named).toEqual([]);
+  expect(existsSync(join(nbDir(), 'vault', 'docs'))).toBe(false);
   // The notes themselves still read through the app.
   await page.locator('#settings-close').click();
   await page.locator('#tree [data-path="plain.md"]').click();

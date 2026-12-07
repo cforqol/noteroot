@@ -3,9 +3,11 @@ package vault
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -214,6 +216,114 @@ func (v *Vault) renameOpaque(idx *NameIndex, src, dst string) error {
 	}
 	v.refreshHeaders(idx, []string{dst})
 	return nil
+}
+
+// GitPath is the path git tracks for a note: the opaque file in the opaque
+// layout (so a note's history follows it through renames, its id never
+// changes), the note path itself otherwise. A locked opaque vault answers
+// crypt.ErrLocked.
+func (v *Vault) GitPath(rel string) (string, error) {
+	clean, err := Rel(rel)
+	if err != nil {
+		return "", err
+	}
+	idx, err := v.index()
+	if err != nil {
+		return "", err
+	}
+	if idx != nil {
+		if id, ok := idx.Lookup(clean); ok {
+			return FileFor(id), nil
+		}
+	}
+	return clean, nil
+}
+
+// NotePaths lists every note (a visible .md file) of the vault, sorted:
+// the indexed notes of the opaque layout and any plain note not yet
+// converted. A locked opaque vault answers crypt.ErrLocked.
+func (v *Vault) NotePaths() ([]string, error) {
+	idx, err := v.index()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	err = filepath.WalkDir(v.root, func(abs string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if abs == v.root {
+				if os.IsNotExist(err) {
+					return ErrNotFound
+				}
+				return err
+			}
+			return nil
+		}
+		relOS, rerr := filepath.Rel(v.root, abs)
+		if rerr != nil || relOS == "." {
+			return nil
+		}
+		rel := filepath.ToSlash(relOS)
+		if Ignored(rel) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() || !d.Type().IsRegular() || !IsNote(rel) {
+			return nil
+		}
+		out = append(out, rel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if idx != nil {
+		for _, e := range idx.List() {
+			if IsNote(e.Path) {
+				out = append(out, e.Path)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// WalkNotes calls fn for every note path, like filepath.WalkDir does for
+// files: a non-nil error stops the walk and is returned, except
+// filepath.SkipAll, which stops it without an error.
+func (v *Vault) WalkNotes(fn func(rel string) error) error {
+	paths, err := v.NotePaths()
+	if err != nil {
+		return err
+	}
+	for _, rel := range paths {
+		if err := fn(rel); err != nil {
+			if errors.Is(err, filepath.SkipAll) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// ReadNote returns a note's plaintext without Read's size limit, for
+// callers (exports, reference scans) that must see every byte.
+func (v *Vault) ReadNote(rel string) ([]byte, error) {
+	clean, err := Rel(rel)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := v.index()
+	if err != nil {
+		return nil, err
+	}
+	abs, err := v.locate(clean, idx)
+	if err != nil {
+		return nil, err
+	}
+	return v.ReadFile(abs)
 }
 
 // AllFiles lists every file a conversion or an estimate has to look at: the
