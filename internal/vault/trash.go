@@ -51,6 +51,16 @@ func (t *Trash) Put(rel string, opts WriteOpts) ([]TrashEntry, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	idx, err := t.vault.index()
+	if err != nil {
+		return nil, err
+	}
+	if idx != nil {
+		if out, handled, err := t.putOpaque(idx, clean, opts); handled {
+			return out, err
+		}
+	}
+
 	root, err := filepath.EvalSymlinks(t.vault.root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -210,6 +220,10 @@ func writeSidecar(p string, e TrashEntry) error {
 // List returns trash entries newest first. Files without a readable sidecar
 // are listed with best-effort metadata and an empty OrigPath.
 func (t *Trash) List() ([]TrashEntry, error) {
+	// A locked opaque vault lists nothing, not even ids.
+	if _, err := t.vault.index(); err != nil {
+		return nil, err
+	}
 	files, err := os.ReadDir(t.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -219,7 +233,7 @@ func (t *Trash) List() ([]TrashEntry, error) {
 	}
 	var out []TrashEntry
 	for _, f := range files {
-		if f.IsDir() || !strings.HasSuffix(f.Name(), ".md") {
+		if f.IsDir() || (!strings.HasSuffix(f.Name(), ".md") && !validID(f.Name())) {
 			continue
 		}
 		out = append(out, t.entry(f.Name()))
@@ -237,10 +251,12 @@ func (t *Trash) List() ([]TrashEntry, error) {
 // sidecar is described from the file itself, with an empty OrigPath.
 func (t *Trash) entry(name string) TrashEntry {
 	e := TrashEntry{Name: name}
-	if b, err := os.ReadFile(filepath.Join(t.dir, name+".json")); err == nil {
-		if err := json.Unmarshal(b, &e); err != nil {
+	if _, err := os.Stat(filepath.Join(t.dir, name+".json")); err == nil {
+		rec, err := t.readSidecar(filepath.Join(t.dir, name+".json"))
+		if err != nil {
 			report(slog.LevelWarn, "trash: unreadable sidecar", "name", name, "err", err)
 		}
+		e = rec
 		e.Name = name
 	} else if fi, err := os.Stat(filepath.Join(t.dir, name)); err == nil {
 		e.Size = fi.Size()
@@ -252,7 +268,7 @@ func (t *Trash) entry(name string) TrashEntry {
 // validName reports whether name can only refer to a note this trash
 // directory owns: a bare file name, as List reports them.
 func validName(name string) bool {
-	return name != "" && name == path.Base(name) && strings.HasSuffix(name, ".md")
+	return name != "" && name == path.Base(name) && (strings.HasSuffix(name, ".md") || validID(name))
 }
 
 // Read returns a trashed note's record and contents, for previewing it
@@ -336,16 +352,15 @@ func (t *Trash) Restore(name string) (string, error) {
 		return "", errors.New("invalid trash name")
 	}
 	src := filepath.Join(t.dir, name)
-	b, err := os.ReadFile(src + ".json")
+	e, err := t.readSidecar(src + ".json")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", ErrNotFound
 		}
 		return "", err
 	}
-	var e TrashEntry
-	if err := json.Unmarshal(b, &e); err != nil {
-		return "", err
+	if validID(name) {
+		return t.restoreOpaque(name, src, e)
 	}
 	clean, err := Rel(e.OrigPath)
 	if err != nil || clean == "" {
