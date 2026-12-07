@@ -220,6 +220,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /n/{slug}/encryption/unlock", mutating(s.unlockEncryption))
 	mux.Handle("POST /n/{slug}/encryption/lock", mutating(s.lockEncryption))
 	mux.Handle("POST /n/{slug}/encryption/disable", mutating(s.disableEncryption))
+	mux.Handle("POST /n/{slug}/encryption/hide-names", mutating(s.hideNames))
 	mux.Handle("POST /n/{slug}/encryption/resume", mutating(s.resumeEncryption))
 	mux.Handle("GET /n/{slug}/contentlock", nbAuth(s.contentLockStatus))
 	mux.Handle("PUT /n/{slug}/contentlock", nbMutating(s.setContentLock))

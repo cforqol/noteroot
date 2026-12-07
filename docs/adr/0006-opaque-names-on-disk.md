@@ -1,6 +1,6 @@
 # ADR 0006 — Opaque names, sizes and metadata for encrypted notebooks
 
-**Status:** accepted, implemented (#205-#217; existing notebooks convert via #218, open)
+**Status:** accepted, implemented (#205-#218)
 **Date:** 2026-12
 **Issue:** #192 (decision #205). Builds on ADR 0004 (#93).
 
@@ -23,7 +23,8 @@ ADR 0004's list:
 **Option C — opaque ids on disk, names inside the ciphertext.** Applies to
 every encrypted notebook; no toggle. Enabling encryption produces the opaque
 layout directly. A notebook encrypted before this release keeps plain names
-until it is converted (#218, not yet built).
+until the owner converts it on request (#218, `POST
+/n/{slug}/encryption/hide-names`, Settings → Encryption → "Hide file names…").
 
 1. **Layout.** An encrypted notebook stores each note and daily note as
    `vault/<ab>/<id>` (no extension, no folders; `ab` is the first two hex
@@ -66,13 +67,22 @@ until it is converted (#218, not yet built).
    names are visibly equal in the file, which is the price of lookup.
 6. **Git.** Commit messages carry action and actor only. Tree objects hold
    only opaque ids. Note diff stays unavailable (409) for encrypted
-   notebooks.
+   notebooks. When an older encrypted notebook is converted, its current
+   history (whose trees list the old plain names) is archived encrypted into
+   a second file, `.notebook/history/pre-opaque-layout.bundle`, and the
+   repository restarts with the commit `noteroot: history before names were
+   hidden archived`. The first archive, `pre-encryption.bundle`, is never
+   overwritten; decrypting restores both as ordinary bundles.
 7. **Locked notebooks.** A locked encrypted notebook lists nothing: the tree
    answers 423 `encryption_locked` and the browser asks for the password.
 8. **Conversion.** Enabling is crash-safe and resumable: copy each file into
    the opaque layout, save the manifest, then remove the plain copy; orphans
    from an interrupted run are swept. Decrypting restores names, folders and
-   mtimes.
+   mtimes. A notebook encrypted earlier is converted by the same job on
+   request (#218): the password is always required (it unlocks the notebook
+   and is throttled like unlock), the status gains `namesHidden` once the
+   layout is opaque, and an interrupted run is finished with the ordinary
+   resume.
 9. **Recovery.** `noteroot decrypt` restores original names from the sealed
    headers even without the manifest. Notes that end up with the same path
    keep the later one as `<name>.conflict-<id8>`.
@@ -104,8 +114,8 @@ until it is converted (#218, not yet built).
 
 ## Known limits
 
-- Notebooks encrypted before this release keep plain names until converted
-  (#218, not yet built).
+- Notebooks encrypted before this release keep plain names until the owner
+  runs the conversion (#218).
 - The manifest is rewritten in full on each create and rename.
 
 ## Open points

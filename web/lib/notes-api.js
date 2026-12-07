@@ -603,6 +603,14 @@ export function disableEncryption(slug, password, f) {
   return postPassword(slug, 'disable', { password, confirm: true }, f);
 }
 
+/**
+ * Hide the file and folder names of a notebook that was encrypted before
+ * names were hidden (runs in the background; the status reports progress).
+ */
+export function hideNames(slug, password, f) {
+  return postPassword(slug, 'hide-names', { password }, f);
+}
+
 /** Resume an interrupted or failed conversion. */
 export function resumeEncryption(slug, password, f) {
   return postPassword(slug, 'resume', { password }, f);

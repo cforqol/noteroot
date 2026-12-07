@@ -5968,6 +5968,9 @@ function syncEncryptionSettings() {
   $("encryption-lock").hidden = !(enabled && !st.locked);
   $("encryption-lock").disabled = running;
   $("encryption-resume").hidden = !(enabled && st.pending && !running);
+  // Only a notebook encrypted before names were hidden offers this.
+  $("encryption-hide-names").hidden = !(enabled && !st.pending && st.namesHidden === false);
+  $("encryption-hide-names").disabled = running || !!(st && st.locked);
   $("encryption-disable").hidden = !(enabled && !st.pending);
   $("encryption-disable").disabled = running || !!(st && st.locked);
   // Stamp 🔐 on the notebook picker, like the content lock's 🔒.
@@ -6087,6 +6090,40 @@ async function actionDisableEncryption() {
   });
 }
 
+async function actionHideNames() {
+  if (!slug) return;
+  let est;
+  try {
+    est = await notesApi.encryptionEstimate(slug);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  const ok = await confirmDialog({
+    title: "Hide file names",
+    message: `This rewrites ${describeEstimate(est)} Writes are paused while it runs. File and folder names are then stored encrypted, `
+      + "and the notebook's git history, which lists the old names, moves into a second encrypted archive.",
+    okLabel: "Continue",
+  });
+  if (!ok) return;
+  const password = await promptEncryptionPassword({
+    title: "Hide file names",
+    message: "Enter the notebook's password to confirm.",
+    okLabel: "Hide names",
+  });
+  if (!password) return;
+  await guarded(async () => {
+    try {
+      encryptionState = await notesApi.hideNames(slug, password);
+    } catch (e) {
+      if (e.status === 403) { toast("Wrong password.", true); return; }
+      throw e;
+    }
+    toast("Hiding file names…");
+    await refreshEncryption();
+  });
+}
+
 async function actionResumeEncryption() {
   if (!slug) return;
   let password = "";
@@ -6125,6 +6162,7 @@ $("encryption-enable")?.addEventListener("click", actionEnableEncryption);
 $("encryption-unlock")?.addEventListener("click", promptEncryptionUnlock);
 $("encryption-lock")?.addEventListener("click", actionLockEncryption);
 $("encryption-resume")?.addEventListener("click", actionResumeEncryption);
+$("encryption-hide-names")?.addEventListener("click", actionHideNames);
 $("encryption-disable")?.addEventListener("click", actionDisableEncryption);
 
 // --- Templates settings ---

@@ -113,7 +113,9 @@ File and folder names, tree, sizes and mtimes are hidden by ADR 0006
 (#192, implemented in #205-#217): notes are random ids on disk, names live in
 the sealed headers, sizes are bucketed, `state.db` paths and upload names are
 sealed, the audit log and commit messages carry no paths. Notebooks encrypted
-before that release keep plain names until converted (#218, open).
+before that release keep plain names until converted on request (#218,
+`POST .../encryption/hide-names`; its second history archive is
+`pre-opaque-layout.bundle`).
 
 Still visible: the number of notes, bucketed sizes, coarse write and commit
 timing, equal names being visibly equal inside `state.db`; `state.db`

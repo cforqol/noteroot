@@ -212,13 +212,27 @@ notebook circuit breaker):
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, job}`; `job` is `{state: running\|done\|failed, direction, done, total, error}` |
+| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, namesHidden, job}`; `namesHidden` is `true` once the notebook uses the opaque layout (ADR 0006); every encryption action returns the same shape; `job` is `{state: running\|done\|failed, direction, done, total, error}` |
 | `GET` | `/n/{slug}/encryption/estimate` | — | `{noteFiles, notesBytes, resourceFiles, resourcesBytes, estimatedSeconds}` |
 | `POST` | `/n/{slug}/encryption/enable` | `{password}` | `202`, runs as a background job; password >= 8 chars; `409` if already encrypted or busy |
 | `POST` | `/n/{slug}/encryption/unlock` | `{password}` | `403` wrong password; `429` + `Retry-After: 60` after 5 failures in a minute |
 | `POST` | `/n/{slug}/encryption/lock` | — | drops the key from memory |
 | `POST` | `/n/{slug}/encryption/disable` | `{password, confirm: true}` | `202`, background job |
 | `POST` | `/n/{slug}/encryption/resume` | `{password}` | restarts an interrupted conversion; the password is needed unless already unlocked |
+| `POST` | `/n/{slug}/encryption/hide-names` | `{password}` | converts a notebook encrypted before the opaque layout; `202` with the encryption status, runs as a background job |
+
+`hide-names` always requires the password (it unlocks the notebook) and is
+throttled like unlock: `403` wrong password, `429` too many attempts. It runs
+the same resumable job as enable (progress and errors in the status `job`;
+writes answer `423` while it runs; an interrupted run is finished with the
+ordinary `POST .../encryption/resume`). `409` when the notebook is not
+encrypted, a run is already in progress, an unfinished run is pending, or
+`namesHidden` is already `true`; `404` for an unknown notebook. The notebook's
+current git history, whose trees list the old plain names, is archived
+encrypted to `.notebook/history/pre-opaque-layout.bundle` and the repository
+restarts with the commit `noteroot: history before names were hidden
+archived`; `pre-encryption.bundle` is never overwritten, and decrypting
+restores both as ordinary bundles.
 
 A failed job reports `stopped at <notebook-relative path>: <reason>`; absolute
 paths are never in the response. Passwords and keys are never logged. Enable

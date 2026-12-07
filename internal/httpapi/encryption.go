@@ -15,6 +15,7 @@ import (
 
 	"noteroot/internal/crypt"
 	"noteroot/internal/notebooks"
+	"noteroot/internal/vault"
 )
 
 // Encryption at rest (#93). Everything here is about the on-disk bytes of
@@ -198,6 +199,10 @@ type encStatusBody struct {
 	Locked  bool    `json:"locked"`
 	Pending string  `json:"pending"`
 	Job     *encJob `json:"job"`
+	// NamesHidden is true once the notebook uses the opaque layout (ADR
+	// 0006). An encrypted notebook that says false keeps plain file names
+	// on disk until the owner asks to hide them.
+	NamesHidden bool `json:"namesHidden"`
 }
 
 func (s *Server) encStatusOf(nb *notebooks.Notebook) encStatusBody {
@@ -206,6 +211,7 @@ func (s *Server) encStatusOf(nb *notebooks.Notebook) encStatusBody {
 	if st.Enabled {
 		st.Locked = !s.reg.Unlocked(slug)
 		st.Pending = nb.Manifest.Encryption.Pending
+		st.NamesHidden = vault.IsOpaque(nb.Layout.Vault())
 	}
 	return st
 }
@@ -375,6 +381,57 @@ func (s *Server) lockEncryption(w http.ResponseWriter, r *http.Request) {
 	s.wipeTransient(nb)
 	s.log.Info("notebook locked", "notebook", slug, "request_id", requestIDFrom(r.Context()))
 	writeJSON(w, http.StatusOK, s.encStatusOf(nb))
+}
+
+// hideNames converts a notebook that was encrypted before the opaque layout
+// existed (#218): the same resumable job enabling encryption runs, over
+// notes that are already ciphertext. The password is required even when the
+// notebook is unlocked: this rewrites every file and replaces the git
+// history, so it is a deliberate act.
+func (s *Server) hideNames(w http.ResponseWriter, r *http.Request) {
+	nb, ok := s.encNotebook(w, r)
+	if !ok {
+		return
+	}
+	slug := nb.Manifest.Slug
+	body, ok := readPassword(w, r)
+	if !ok {
+		return
+	}
+	switch {
+	case !nb.Manifest.Encrypted():
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "notebook is not encrypted"})
+		return
+	case nb.Manifest.Encryption.Pending != "":
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "finish the unfinished run first"})
+		return
+	case vault.IsOpaque(nb.Layout.Vault()):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "names are already hidden"})
+		return
+	case s.enc.busy(slug):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "a conversion is already running"})
+		return
+	}
+	if !s.verifyPassword(w, r, slug, body.Password) {
+		return
+	}
+	if !s.enc.tryStart(slug, dirEncrypt) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "a conversion is already running"})
+		return
+	}
+	enc := *nb.Manifest.Encryption
+	enc.Pending = notebooks.PendingEncrypt
+	nb, err := s.reg.SetEncryption(slug, &enc)
+	s.idxc.drop(slug)
+	if err != nil {
+		s.enc.clear(slug)
+		s.log.Error("hide names failed to start", "notebook", slug, "err", err, "request_id", requestIDFrom(r.Context()))
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not save the setting"})
+		return
+	}
+	s.log.Info("hide names started", "notebook", slug, "request_id", requestIDFrom(r.Context()))
+	s.startConversion(nb, dirEncrypt, actorFrom(r))
+	writeJSON(w, http.StatusAccepted, s.encStatusOf(nb))
 }
 
 func (s *Server) disableEncryption(w http.ResponseWriter, r *http.Request) {

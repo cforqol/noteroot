@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals';
 import {
   encryptionStatus, encryptionEstimate, enableEncryption, unlockEncryption,
-  lockEncryption, disableEncryption, resumeEncryption,
+  lockEncryption, disableEncryption, resumeEncryption, hideNames,
 } from '../../lib/notes-api.js';
 import {
   describeEncryption, describeJob, describeEstimate, formatDuration, isEncryptionLocked, MIN_PASSWORD_LEN,
@@ -91,6 +91,24 @@ describe('encryption display helpers', () => {
     expect(describeEncryption({ enabled: true, locked: true })).toMatch(/locked/i);
     expect(describeEncryption({ enabled: true, locked: false, pending: 'encrypt' })).toMatch(/unfinished.*encrypt/i);
     expect(describeEncryption({ enabled: true, locked: false, pending: 'decrypt' })).toMatch(/unfinished.*decrypt/i);
+  });
+
+  test('describeEncryption says when file names are still visible', () => {
+    const open = { enabled: true, locked: false };
+    expect(describeEncryption({ ...open, namesHidden: false })).toMatch(/file names are still visible/i);
+    expect(describeEncryption({ ...open, locked: true, namesHidden: false })).toMatch(/file names are still visible/i);
+    expect(describeEncryption({ ...open, namesHidden: true })).not.toMatch(/visible/i);
+    // An older server does not send the field: say nothing rather than guess.
+    expect(describeEncryption(open)).not.toMatch(/visible/i);
+    expect(describeEncryption({ enabled: false, namesHidden: false })).not.toMatch(/visible/i);
+  });
+
+  test('hideNames POSTs the password to hide-names', async () => {
+    const f = mockFetch([{ status: 202, body: { namesHidden: false } }]);
+    expect(await hideNames('my nb', 'pw-one-two', f)).toEqual({ namesHidden: false });
+    expect(f.calls[0].url).toBe('/n/my%20nb/encryption/hide-names');
+    expect(f.calls[0].init.method).toBe('POST');
+    expect(JSON.parse(f.calls[0].init.body)).toEqual({ password: 'pw-one-two' });
   });
 
   test('describeJob', () => {

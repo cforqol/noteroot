@@ -25,9 +25,11 @@ export function describeEncryption(st) {
   if (st.pending) {
     return `Encrypted, with an unfinished ${st.pending} run. Resume it to finish.`;
   }
-  return st.locked
+  const base = st.locked
     ? 'Encrypted and locked. Enter the password to open it.'
     : 'Encrypted and unlocked. The key is held in server memory until you lock it or the server restarts.';
+  // Only an explicit false: an older server does not report the field.
+  return st.namesHidden === false ? `${base} File names are still visible on the server.` : base;
 }
 
 /** Progress / outcome line for a conversion job, '' when there is none. */

@@ -459,6 +459,23 @@ body lists the sections in the same order (#145):
 The headings are labels only; each section keeps its name, `set-*` id and
 contents.
 
+### Encryption
+
+Settings → *Encryption* (`#set-encryption`) enables, locks, unlocks and
+decrypts a notebook's encryption at rest (#93); an info line shows the state.
+
+- **Hide file names…** (#218) converts a notebook that was encrypted before
+  the opaque layout, so its note names are still visible on disk. The button
+  appears only when encryption is enabled, no conversion is pending and the
+  status reports `namesHidden: false`. Until the conversion is done the info
+  line says "File names are still visible on the server." The dialog shows
+  the estimate, asks for confirmation and for the notebook password (always
+  required; wrong passwords are rejected and repeated attempts throttled like
+  unlock), then runs the same background job as enabling, with live progress.
+  Writes are paused while it runs; an interrupted run is finished with
+  the ordinary resume of an interrupted conversion. The notebook's git history so far is archived encrypted as
+  `.notebook/history/pre-opaque-layout.bundle` and restored on decrypt.
+
 ### Integrations
 
 Settings → *Integrations* (`#set-integrations`) reports on the external
@@ -601,8 +618,10 @@ a write can land (ADR 0001).
   → Encryption, #93) purges the notebook's offline copies; while the notebook
   is unlocked, notes you open are cached like any others. File names and the
   tree are hidden on disk (notes are stored under random ids; notebooks
-  encrypted before this release keep plain names until converted); git history from before
-  encryption is kept as an encrypted archive and restored when you decrypt.
+  encrypted before this release keep plain names until you convert them, see
+  [Encryption](#encryption)); git history from before encryption (and, after a
+  conversion, from before names were hidden) is kept as encrypted archives and
+  restored when you decrypt.
   While locked, attachments and thumbnails answer "locked" and search is
   unavailable until you unlock (the search index is rebuilt in memory then).
 - **Locked content is never kept.** A note behind a content lock — its own,

@@ -704,7 +704,13 @@ failed archive leaves the old repository intact (job error `could not move
 the git history; resume to retry`). The autocommit flusher is closed around
 the swap and git runs with `GIT_CEILING_DIRECTORIES`. Decrypt writes the
 archive back as a plain bundle at the same path. Later commits hold
-ciphertext, so note diff stays 409.
+ciphertext, so note diff stays 409. Converting an older encrypted notebook to
+the opaque layout (`POST .../encryption/hide-names`, #218) repeats the swap:
+the current history, whose trees list the old plain names, is archived
+encrypted to `.notebook/history/pre-opaque-layout.bundle` and the repository
+restarts with the commit `noteroot: history before names were hidden
+archived`. `pre-encryption.bundle` is never overwritten, and decrypt restores
+both archives as plain bundles.
 
 *Search index.* `internal/index/volatile.go`, wired from
 `notebooks/encryption.go`: an encrypted notebook's `index.db` is never written;
@@ -753,8 +759,8 @@ from the headers without the manifest (duplicates become
 *Still visible / limits.* The number of notes, bucketed sizes, coarse
 write and commit timing, equal names being visibly equal inside `state.db`;
 plugin and integration config and `platform.db` (webhook secrets). Notebooks
-encrypted before ADR 0006 keep plain names until converted (#218, not yet
-built); the manifest is rewritten in full on each create and rename. While
+encrypted before ADR 0006 keep plain names until converted on request
+(#218, `hide-names`; status `namesHidden`); the manifest is rewritten in full on each create and rename. While
 unlocked, plaintext and the key are in
 server memory (the in-memory index is freed, not zeroed, on lock). The
 browser's offline cache is purged on enable and on lock, but an unlocked

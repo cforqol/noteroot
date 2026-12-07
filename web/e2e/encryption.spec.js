@@ -202,6 +202,13 @@ test('E3, E4, E14: enable encrypts the files on disk and the password only trave
     .filter((p) => /plain|docs|inner/i.test(p.slice(nbDir().length)));
   expect(named).toEqual([]);
   expect(existsSync(join(nbDir(), 'vault', 'docs'))).toBe(false);
+  // Names are hidden from the start, so there is nothing to offer (#218):
+  // no button, no "still visible" warning, and the API refuses.
+  await expect(page.locator('#encryption-hide-names')).toBeHidden();
+  await expect(page.locator('#encryption-info')).not.toContainText('still visible');
+  expect((await status()).namesHidden).toBe(true);
+  const again = await api('encryption/hide-names', { password: PASSWORD });
+  expect(again.status).toBe(409);
   // The notes themselves still read through the app.
   await page.locator('#settings-close').click();
   await page.locator('#tree [data-path="plain.md"]').click();

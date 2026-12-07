@@ -53,10 +53,11 @@ func postJSON(t *testing.T, srv *Server, target, body string) *httptest.Response
 }
 
 type encStatus struct {
-	Enabled bool   `json:"enabled"`
-	Locked  bool   `json:"locked"`
-	Pending string `json:"pending"`
-	Job     *struct {
+	Enabled     bool   `json:"enabled"`
+	Locked      bool   `json:"locked"`
+	Pending     string `json:"pending"`
+	NamesHidden bool   `json:"namesHidden"`
+	Job         *struct {
 		State     string `json:"state"`
 		Direction string `json:"direction"`
 		Done      int    `json:"done"`

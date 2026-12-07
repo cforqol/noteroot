@@ -110,7 +110,7 @@ consequences for design decisions elsewhere.
     browser session caches notes (the offline cache is purged on enable and
     lock); an export of an unlocked notebook is plaintext by user choice.
     Notebooks encrypted before this release keep plain names until converted
-    (#218, not yet built). Freed disk blocks of deleted plaintext files are
+    on request (#218, Settings → Encryption → "Hide file names…"). Freed disk blocks of deleted plaintext files are
     not securely wiped (filesystem/SSD dependent), and the in-memory index is
     freed, not zeroed, on lock.
   - *Operational:* a forgotten password is unrecoverable; there is no key

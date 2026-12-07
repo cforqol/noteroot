@@ -664,10 +664,11 @@
               <button id="encryption-unlock" class="btn" hidden>Unlock…</button>
               <button id="encryption-lock" class="btn" hidden>Lock</button>
               <button id="encryption-resume" class="btn" hidden>Resume…</button>
+              <button id="encryption-hide-names" class="btn" hidden>Hide file names…</button>
               <button id="encryption-disable" class="btn danger" hidden>Decrypt…</button>
             </div>
           </div>
-          <p class="help-text small">Still visible on the server: file and folder names, sizes, and metadata such as upload names. Git history from before encryption is kept as an encrypted archive and restored when you decrypt. To read the files without the app, run <code>noteroot decrypt &lt;notebook-dir&gt; --out &lt;dir&gt;</code>.</p>
+          <p class="help-text small">File and folder names are stored encrypted too. Still visible on the server: how many notes there are, their approximate sizes, and when changes happen. A notebook encrypted by an older version keeps plain file names until you choose Hide file names. Git history from before encryption is kept as an encrypted archive and restored when you decrypt. To read the files without the app, run <code>noteroot decrypt &lt;notebook-dir&gt; --out &lt;dir&gt;</code>.</p>
         </section>
 
         <section class="settings-section" id="set-integrations">
