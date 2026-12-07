@@ -761,7 +761,7 @@ source of truth is `internal/version/VERSION` (e.g. `0.3.0+1`: milestone
 `X.Y.Z` plus a build counter `N`, bumped in each behaviour-changing commit and
 never reset; the final `chore(release)` commit strips `+N`). `version.V` is
 stamped by `make build`, `make docker-build` and `make docker-up` through
-`-ldflags` with `X.Y.Z+N-<hash5>` (`hash5` = last 5 characters of HEAD); when
+`-ldflags` with the same `X.Y.Z+N` string as the `VERSION` file; when
 `V` is empty the package falls back to the `VERSION` file. The Makefile exports
 `APP_VERSION` (full string) and `APP_BUILD_NUMBER` (`N`); at startup the server
 exports both to its own environment too and logs a `version` line (attrs

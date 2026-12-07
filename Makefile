@@ -9,14 +9,13 @@
 BIN  := bin/noteroot
 PKG  := ./cmd/noteroot
 DATA := $(NOTEROOT_DATA_DIR)
-# Version = the VERSION file ("X.Y.Z+N", the single source of truth) plus
-# the last 5 characters of HEAD: "X.Y.Z+N-<hash5>". Stamped into
-# internal/version.V and exported as APP_VERSION / APP_BUILD_NUMBER.
+# Version = the VERSION file ("X.Y.Z+N", the single source of truth).
+# Stamped into internal/version.V and exported as APP_VERSION /
+# APP_BUILD_NUMBER (N only).
 VERSION_SRC := $(strip $(shell cat internal/version/VERSION))
-HASH5       := $(shell git rev-parse HEAD 2>/dev/null | rev | cut -c1-5 | rev)
-VERSION     ?= $(VERSION_SRC)$(if $(HASH5),-$(HASH5))
+VERSION     ?= $(VERSION_SRC)
 export APP_VERSION      := $(VERSION)
-export APP_BUILD_NUMBER := $(word 2,$(subst +, ,$(word 1,$(subst -, ,$(VERSION_SRC)))))
+export APP_BUILD_NUMBER := $(word 2,$(subst +, ,$(VERSION_SRC)))
 # Compose CLI: v2 plugin by default; set COMPOSE=docker-compose for v1.
 COMPOSE ?= docker compose
 

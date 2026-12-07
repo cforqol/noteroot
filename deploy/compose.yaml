@@ -8,7 +8,7 @@ services:
       args:
         VERSION: ${NOTEROOT_VERSION:-}
     # Docker tags cannot hold "+": make docker-build tags the image with
-    # the build version, "+" written as "_" (0.3.0_1-abcd5).
+    # the build version, "+" written as "_" (0.3.0_1).
     image: noteroot:${NOTEROOT_IMAGE_TAG:-latest}
     restart: unless-stopped
     # Bind to localhost only. To expose through a reverse proxy,

@@ -24,7 +24,7 @@ func TestParse(t *testing.T) {
 		ok      bool
 	}{
 		{"0.3.0+12", "0.3.0", 12, true},
-		{"0.3.0+12-abcd5", "0.3.0", 12, true},
+		{"0.3.0+12-abcd5", "", 0, false},
 		{"0.3.0", "0.3.0", 0, true},
 		{"1.2.3-dev", "", 0, false},
 		{"0.3+4", "", 0, false},
@@ -46,8 +46,8 @@ func TestString_defaultsToSource(t *testing.T) {
 	if got := String(); got != Source() {
 		t.Fatalf("String() = %q, want the VERSION file %q", got, Source())
 	}
-	V = "0.3.0+7-abcd5"
-	if got := String(); got != "0.3.0+7-abcd5" {
+	V = "0.3.0+7"
+	if got := String(); got != "0.3.0+7" {
 		t.Fatalf("stamped String() = %q", got)
 	}
 }
@@ -55,7 +55,7 @@ func TestString_defaultsToSource(t *testing.T) {
 func TestBuildNumber(t *testing.T) {
 	old := V
 	t.Cleanup(func() { V = old })
-	V = "0.3.0+7-abcd5"
+	V = "0.3.0+7"
 	if got := BuildNumber(); got != "7" {
 		t.Fatalf("BuildNumber() = %q, want 7", got)
 	}
@@ -68,10 +68,10 @@ func TestBuildNumber(t *testing.T) {
 func TestSetEnv_exportsAppVariables(t *testing.T) {
 	old := V
 	t.Cleanup(func() { V = old })
-	V = "0.3.0+7-abcd5"
+	V = "0.3.0+7"
 	env := map[string]string{}
 	SetEnv(func(k, v string) error { env[k] = v; return nil })
-	if env["APP_VERSION"] != "0.3.0+7-abcd5" || env["APP_BUILD_NUMBER"] != "7" {
+	if env["APP_VERSION"] != "0.3.0+7" || env["APP_BUILD_NUMBER"] != "7" {
 		t.Fatalf("env = %v", env)
 	}
 }

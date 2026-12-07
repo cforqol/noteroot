@@ -3,9 +3,9 @@
 // The single source of truth is the embedded VERSION file, "X.Y.Z+N":
 // X.Y.Z is the milestone, N the build counter (bumped in every
 // behaviour-changing commit, stripped by the chore(release) commit).
-// Dev builds are stamped by the Makefile or Dockerfile with
-// -ldflags "-X noteroot/internal/version.V=X.Y.Z+N-<hash5>", where
-// <hash5> is the last five characters of the HEAD commit.
+// Builds may restamp it with
+// -ldflags "-X noteroot/internal/version.V=X.Y.Z+N"; the string carries
+// no commit hash.
 package version
 
 import (
@@ -21,7 +21,7 @@ var source string
 // V is the stamped build version; empty means "use the VERSION file".
 var V = ""
 
-var pattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)(?:\+(\d+))?(?:-[0-9a-f]+)?$`)
+var pattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)(?:\+(\d+))?$`)
 
 // Source returns the version recorded in the VERSION file.
 func Source() string { return strings.TrimSpace(source) }
@@ -35,7 +35,7 @@ func String() string {
 	return Source()
 }
 
-// Parse splits "X.Y.Z[+N][-hash]" into the release and the build
+// Parse splits "X.Y.Z[+N]" into the release and the build
 // counter (0 when absent). ok is false for any other shape.
 func Parse(s string) (release string, build int, ok bool) {
 	m := pattern.FindStringSubmatch(s)

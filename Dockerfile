@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/versio
 
 FROM alpine:3.22
 
-# Same string the binary reports: X.Y.Z+N-<hash5> (empty = VERSION file).
+# Same string the binary reports: X.Y.Z+N (empty = VERSION file).
 ARG VERSION=
 LABEL org.opencontainers.image.version="${VERSION}"
 
