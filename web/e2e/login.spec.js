@@ -64,7 +64,7 @@ test.beforeAll(async () => {
 
 test.afterAll(() => {
   serverProc?.kill();
-  rmSync(dataDir, { recursive: true, force: true });
+  rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test.beforeEach(async ({ page }) => {

@@ -160,7 +160,7 @@ test.afterAll(async () => {
     s3 = null;
   }
   if (dataDir) {
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     dataDir = null;
   }
 });

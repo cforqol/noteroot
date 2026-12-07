@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const PORT = 18800;
+const PORT = 18820;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SLUG = 'pomotest';
 let serverProc = null;
@@ -43,7 +43,7 @@ test.beforeAll(async () => {
 
 test.afterAll(() => {
   if (serverProc) serverProc.kill();
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test.beforeEach(async ({ page }) => {

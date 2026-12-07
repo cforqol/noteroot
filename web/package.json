@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test app.test.cjs",
+    "test": "node --test app.test.cjs e2e-ports.test.cjs",
     "test:unit": "node --experimental-vm-modules node_modules/.bin/jest --config jest.config.js --testPathPattern=unit",
     "test:integration": "node --experimental-vm-modules node_modules/.bin/jest --config jest.config.js --testPathPattern=integration",
     "test:e2e": "playwright test",

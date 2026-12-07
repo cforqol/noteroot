@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const PORT = 18640;
+const PORT = 18650;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SLUG = 'mobilenb';
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -55,7 +55,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (serverProc) serverProc.kill();
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test.use({ viewport: { width: 400, height: 800 } });
