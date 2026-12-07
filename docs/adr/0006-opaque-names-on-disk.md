@@ -105,6 +105,14 @@ until the owner converts it on request (#218, `POST
   commit timing, the existence of the notebook, the manifest's size, equal
   names being visibly equal inside `state.db`, and the offline cache of an
   unlocked browser.
+- The per-folder emoji/color preferences file (`.notebook/folder-prefs.json`)
+  names folders, so in an encrypted notebook it is sealed with the notebook
+  key. A locked notebook answers 423 for it, never an empty list; enable
+  seals an existing file and decrypt restores it (found by the #211 sweep).
+- Out of scope, but the operator should know: plugin KV values and
+  integration config hold whatever a plugin or integration stores,
+  including paths. The name-leak sweep that guards the layout is described
+  in [testing](../testing.md).
 - Storage overhead from padding (about 25% on average for small notes).
 - Listing and tree building need the manifest (or a header scan), so they
   require unlock; locked notebooks answer 423.

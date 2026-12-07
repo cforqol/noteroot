@@ -65,6 +65,17 @@ func conversionUnits(l Layout, encrypt bool) ([]convUnit, error) {
 			return n > 0, err
 		}})
 	}
+	// The folder preferences name folders: sealed with the notebook key.
+	if _, err := os.Stat(l.FolderPrefs()); err == nil {
+		units = append(units, convUnit{"folder-prefs", func(enc bool) (bool, error) {
+			k, err := crypt.Keys.Lookup(l.Vault()).Require()
+			if err != nil {
+				return false, err
+			}
+			defer k.Zero()
+			return crypt.ConvertFile(l.FolderPrefs(), k, enc)
+		}})
+	}
 	v := vault.Open(l.Vault())
 	// Notes. Encrypting moves each plain-named note to an opaque id; a
 	// decrypt moves the indexed notes back to their names. Both batch the

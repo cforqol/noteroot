@@ -110,7 +110,7 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.renameIdentityPrefix(r, nb, req.From, req.To)
-	if err := folderprefs.RenamePrefix(nb.Layout.FolderPrefs(), req.From, req.To); err != nil {
+	if err := folderprefs.RenamePrefix(nb.Layout.FolderPrefs(), nb.Layout.Vault(), req.From, req.To); err != nil {
 		s.log.Warn("folder move: folder-prefs rename failed",
 			"notebook", nb.Manifest.Slug, "from", req.From, "to", req.To, "err", err)
 	}
@@ -175,7 +175,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("folder delete: remove failed", "notebook", nb.Manifest.Slug, "path", s.logPath(nb, rel), "err", err)
 	}
 
-	if err := folderprefs.DeletePrefix(nb.Layout.FolderPrefs(), rel); err != nil {
+	if err := folderprefs.DeletePrefix(nb.Layout.FolderPrefs(), nb.Layout.Vault(), rel); err != nil {
 		s.log.Warn("folder delete: folder-prefs cleanup failed", "notebook", nb.Manifest.Slug, "path", s.logPath(nb, rel), "err", err)
 	}
 	s.reindex(r.Context(), nb, v)

@@ -374,6 +374,18 @@ make check     # fmt, vet, lint, test, vuln
 make help      # list targets
 ```
 
+### Testing
+
+```bash
+go test ./...                  # Go (add -race for the race detector)
+golangci-lint run ./...        # lint
+cd web && npm run test:unit    # jest unit; use -- --maxWorkers=2 if suites time out
+cd web && npm run test:integration
+make build && cd web && npm run test:e2e   # Playwright against the real binary
+```
+
+The end-to-end suite runs the real `bin/noteroot`, so run `make build` first; a stale binary silently tests old code. Encrypted notebooks are covered by a name-leak sweep that fails if any path, file content, git object or database exposes a note name. Commands, single-spec runs and how to extend the sweep: [docs/testing.md](docs/testing.md).
+
 ### Versioning
 
 The version is build metadata with a single source of truth, `internal/version/VERSION` (e.g. `0.3.0+2`): the milestone `X.Y.Z` plus a build counter `N` that is bumped in each behaviour-changing commit and never reset. The final `chore(release)` commit strips `+N`, so release builds carry the bare `X.Y.Z`. Dev builds report `X.Y.Z+N` (e.g. `0.3.0+2`), the same string as the `VERSION` file, stamped by `make build`, `make docker-build` and `make docker-up` via `-ldflags` into `version.V`; an empty `V` falls back to the `VERSION` file. (It no longer comes from `git describe`.)

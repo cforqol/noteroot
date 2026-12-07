@@ -285,6 +285,75 @@ test('E13: encryption is distinct from the content lock', async ({ page }) => {
   expect(st.locked).toBe(false);
 });
 
+test('E16: create, rename, daily note, attachment, tag and trash leave no name readable on disk (#211)', async ({ page }) => {
+  const TOKENS = ['zebra', '2031-07-04', 'okapi'];
+  const json = { 'Content-Type': 'application/json', 'X-CSRF-Token': '1' };
+  const call = (method, path, body, extra = {}) =>
+    fetch(`${BASE}/n/${SLUG}/${path}`, { method, headers: { ...json, ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+  // Create: titles, a tag, a nested folder, a daily note, an attachment, a folder preference.
+  expect((await put('zebra-folder/old-zebra.md', '---\ntags: [zebra-tag]\n---\n# Zebra Title Marker\nokapi\n')).ok).toBe(true);
+  expect((await put('zebra-folder/inner/new.md', '# Inner\n')).ok).toBe(true);
+  expect((await put('daily/2031-07-04.md', '# 2031-07-04\nokapi\n')).ok).toBe(true);
+  const form = new FormData();
+  form.append('file', new Blob(['okapi attachment body'], { type: 'text/plain' }), 'zebra-contract.txt');
+  expect((await fetch(`${BASE}/n/${SLUG}/resources`, { method: 'POST', headers: { 'X-CSRF-Token': '1' }, body: form })).ok).toBe(true);
+  expect((await call('PUT', 'folder-prefs', { path: 'zebra-folder', emoji: 'Z', color: '#ff0000' })).ok).toBe(true);
+
+  // Rename a note and a folder, then trash a note.
+  expect((await call('PATCH', 'note', { from: 'zebra-folder/inner/new.md', to: 'zebra-folder/inner/renamed-zebra.md' })).ok).toBe(true);
+  expect((await call('PATCH', 'folder', { from: 'zebra-folder/inner', to: 'zebra-folder/inner2' })).ok).toBe(true);
+  const read = await fetch(`${BASE}/n/${SLUG}/note?path=${encodeURIComponent('zebra-folder/old-zebra.md')}`);
+  const etag = read.headers.get('etag');
+  const del = await fetch(`${BASE}/n/${SLUG}/note?path=${encodeURIComponent('zebra-folder/old-zebra.md')}`, {
+    method: 'DELETE', headers: { 'X-CSRF-Token': '1', 'If-Match': etag },
+  });
+  expect(del.ok, `delete: ${del.status}`).toBe(true);
+
+  // Browse: the app shows the real names.
+  await openApp(page);
+  await expect(page.locator('#tree [data-path="zebra-folder/inner2/renamed-zebra.md"]')).toBeVisible();
+  await expect(page.locator('#daily-notes-section')).toContainText('2031-07-04');
+  await page.locator('#tree [data-path="zebra-folder/inner2/renamed-zebra.md"]').click();
+  await expect(page.locator('#note')).toContainText('Inner');
+  await expect(page.locator('#trash-section')).toContainText('old-zebra');
+
+  // Locked, the sidebar shows nothing; unlocking brings the names and the
+  // sealed folder decoration (the Z emoji) back.
+  expect((await api('encryption/lock')).ok).toBe(true);
+  await openApp(page);
+  await expect(dialog(page)).toContainText('Unlock encrypted notebook');
+  await expect(page.locator('#tree')).not.toContainText('zebra');
+  await submitDialog(page, { password: PASSWORD });
+  await expect(page.locator('#toast')).toContainText('Unlocked');
+  await expect(page.locator('#tree')).toContainText('zebra-folder');
+  await expect(page.locator('#tree')).toContainText(/Z\s*zebra-folder/);
+
+  // Nothing readable on disk: not in a path, not in any file, not in git.
+  const files = filesUnder(nbDir()).filter((p) => !p.split('/').includes('.git'));
+  for (const f of files) {
+    const rel = f.slice(nbDir().length).toLowerCase();
+    for (const t of TOKENS) expect(rel.includes(t), `${t} in path ${rel}`).toBe(false);
+    let body;
+    try { body = readFileSync(f).toString('latin1').toLowerCase(); } catch { continue; } // a SQLite -shm or temp file came and went
+    for (const t of TOKENS) expect(body.includes(t), `${t} in the bytes of ${rel}`).toBe(false);
+  }
+  const vaultDir = join(nbDir(), 'vault');
+  const gitText = [
+    execSync('git cat-file --batch-all-objects --batch', { cwd: vaultDir, maxBuffer: 1 << 28 }).toString('latin1'),
+    execSync('git log --all --name-only --format=%s', { cwd: vaultDir }).toString(),
+    execSync('git ls-tree -r --name-only HEAD', { cwd: vaultDir }).toString(),
+  ].join('\n').toLowerCase();
+  for (const t of TOKENS) expect(gitText.includes(t), `${t} in git`).toBe(false);
+  // What is there: ids and the sealed manifest in the vault, and only ids in the trash.
+  for (const name of readdirSync(vaultDir)) {
+    expect(name === '.git' || name === '.nr-manifest' || name === '.gitignore' || /^[0-9a-f]{2}$/.test(name), `vault entry ${name}`).toBe(true);
+  }
+  for (const name of readdirSync(join(nbDir(), '.notebook', 'trash'))) {
+    expect(/^[0-9a-f]{32}(\.json)?$/.test(name), `trash entry ${name}`).toBe(true);
+  }
+});
+
 test('E9: decrypt asks to confirm, checks the password and restores plain files', async ({ page }) => {
   await openApp(page);
   await openEncryptionSettings(page);

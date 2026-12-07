@@ -102,11 +102,17 @@ consequences for design decisions elsewhere.
   - *Opaque names (ADR 0006, #192):* notes are random ids on disk with
     names, folders and mtimes inside the sealed headers; sizes are bucketed;
     `state.db` paths and upload names are sealed; the audit log, log lines
-    and git commit messages carry no note paths.
+    and git commit messages carry no note paths. The per-folder emoji/color
+    preferences file (`.notebook/folder-prefs.json`) names folders and is
+    sealed with the notebook key; a locked notebook answers 423 for it,
+    never an empty list; enable seals an existing file, decrypt restores it
+    (found by the #211 sweep).
   - *Still visible by design:* the number of notes, bucketed sizes, coarse
     write and commit timing, equal names being visibly equal inside
     `state.db`; plugin and integration config and `platform.db` (webhook
-    secrets); S3-backend blobs (not converted; use S3 SSE); an unlocked
+    secrets); plugin KV values and integration config can hold whatever a
+    plugin or integration stores, including paths (out of scope for the
+    layout); S3-backend blobs (not converted; use S3 SSE); an unlocked
     browser session caches notes (the offline cache is purged on enable and
     lock); an export of an unlocked notebook is plaintext by user choice.
     Notebooks encrypted before this release keep plain names until converted

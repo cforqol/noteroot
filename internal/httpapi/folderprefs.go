@@ -26,7 +26,7 @@ func (s *Server) listFolderPrefs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
-	prefs, err := folderprefs.Load(nb.Layout.FolderPrefs())
+	prefs, err := folderprefs.Load(nb.Layout.FolderPrefs(), nb.Layout.Vault())
 	if err != nil {
 		s.vaultError(w, r, err)
 		return
@@ -65,7 +65,7 @@ func (s *Server) setFolderPref(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pref := cleanFolderPref(req.Emoji, req.Color)
-	if _, err := folderprefs.Set(nb.Layout.FolderPrefs(), req.Path, pref); err != nil {
+	if _, err := folderprefs.Set(nb.Layout.FolderPrefs(), nb.Layout.Vault(), req.Path, pref); err != nil {
 		s.vaultError(w, r, err)
 		return
 	}

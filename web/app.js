@@ -2677,7 +2677,12 @@ async function loadTree(s) {
   multiSelected = new Set();
   multiAnchor = null;
   collapsed = getCollapsed(s);
-  decorations = await notesApi.getFolderPrefs(s);
+  try {
+    decorations = await notesApi.getFolderPrefs(s);
+  } catch (e) {
+    if (!isEncryptionLocked(e)) throw e;
+    decorations = {}; // sealed while locked; the unlock prompt below refreshes them
+  }
   setStatus("Read", { text: null });
   showNoSelection();
   // Reset lock state so drawTree() shows the correct placeholder for the
@@ -6022,6 +6027,8 @@ async function promptEncryptionUnlockOnce() {
       encryptionState = await notesApi.unlockEncryption(slug, values.password);
       syncEncryptionSettings();
       toast("Unlocked");
+      // The folder decorations were sealed while the notebook was locked.
+      try { decorations = await notesApi.getFolderPrefs(slug); } catch (_) { /* keep what is shown */ }
       await globalRefresh();
       return true;
     } catch (e) {

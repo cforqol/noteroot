@@ -8,7 +8,7 @@ import (
 )
 
 func TestLoad_missingFile(t *testing.T) {
-	prefs, err := Load(filepath.Join(t.TempDir(), "folder-prefs.json"))
+	prefs, err := Load(filepath.Join(t.TempDir(), "folder-prefs.json"), "")
 	if err != nil {
 		t.Fatalf("Load() err = %v, want nil", err)
 	}
@@ -19,13 +19,13 @@ func TestLoad_missingFile(t *testing.T) {
 
 func TestLoad_corruptFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "folder-prefs.json")
-	if err := save(path, map[string]Pref{"work": {Emoji: "💼"}}); err != nil {
+	if err := save(path, "", map[string]Pref{"work": {Emoji: "💼"}}); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	if err := os.WriteFile(path, []byte("not json"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	prefs, err := Load(path)
+	prefs, err := Load(path, "")
 	if err != nil {
 		t.Fatalf("Load() err = %v, want nil (corrupt degrades to empty)", err)
 	}
@@ -38,7 +38,7 @@ func TestLoad_readErrorOtherThanNotExist(t *testing.T) {
 	// A directory where a file is expected: ReadFile fails with
 	// something other than "not exist".
 	dir := t.TempDir()
-	if _, err := Load(dir); err == nil {
+	if _, err := Load(dir, ""); err == nil {
 		t.Error("Load() on a directory err = nil, want an error")
 	}
 }
@@ -51,7 +51,7 @@ func TestSet_mkdirFails(t *testing.T) {
 	}
 	// blocker is a regular file, so MkdirAll(blocker/sub) must fail.
 	path := filepath.Join(blocker, "sub", "folder-prefs.json")
-	if _, err := Set(path, "f", Pref{Emoji: "x"}); err == nil {
+	if _, err := Set(path, "", "f", Pref{Emoji: "x"}); err == nil {
 		t.Error("Set() with an unmakeable directory err = nil, want an error")
 	}
 }
@@ -63,7 +63,7 @@ func TestSet_createTempFails(t *testing.T) {
 		t.Fatalf("Chmod: %v", err)
 	}
 	defer func() { _ = os.Chmod(dir, 0o755) }()
-	if _, err := Set(path, "f", Pref{Emoji: "x"}); err == nil {
+	if _, err := Set(path, "", "f", Pref{Emoji: "x"}); err == nil {
 		t.Error("Set() in a read-only directory err = nil, want an error")
 	}
 }
@@ -71,7 +71,7 @@ func TestSet_createTempFails(t *testing.T) {
 func TestSet_storeAndClear(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "folder-prefs.json")
 
-	prefs, err := Set(path, "work", Pref{Emoji: "💼", Color: "#aabbcc"})
+	prefs, err := Set(path, "", "work", Pref{Emoji: "💼", Color: "#aabbcc"})
 	if err != nil {
 		t.Fatalf("Set() err = %v", err)
 	}
@@ -79,7 +79,7 @@ func TestSet_storeAndClear(t *testing.T) {
 		t.Errorf("Set() = %v", prefs)
 	}
 
-	loaded, err := Load(path)
+	loaded, err := Load(path, "")
 	if err != nil {
 		t.Fatalf("Load() err = %v", err)
 	}
@@ -88,7 +88,7 @@ func TestSet_storeAndClear(t *testing.T) {
 	}
 
 	// Both fields empty clears the entry rather than storing a blank row.
-	prefs, err = Set(path, "work", Pref{})
+	prefs, err = Set(path, "", "work", Pref{})
 	if err != nil {
 		t.Fatalf("Set() clear err = %v", err)
 	}
@@ -105,14 +105,14 @@ func TestSet_concurrentWritesDoNotLoseUpdates(t *testing.T) {
 		wg.Add(1)
 		go func(folder string) {
 			defer wg.Done()
-			if _, err := Set(path, folder, Pref{Emoji: "x"}); err != nil {
+			if _, err := Set(path, "", folder, Pref{Emoji: "x"}); err != nil {
 				t.Errorf("Set(%s) err = %v", folder, err)
 			}
 		}(folder)
 	}
 	wg.Wait()
 
-	prefs, err := Load(path)
+	prefs, err := Load(path, "")
 	if err != nil {
 		t.Fatalf("Load() err = %v", err)
 	}
@@ -127,10 +127,10 @@ func TestRenamePrefix_movesFolderAndChildren(t *testing.T) {
 	mustSet(t, path, "old/sub", Pref{Emoji: "S"})
 	mustSet(t, path, "older", Pref{Emoji: "X"}) // sibling with a shared prefix, must not move
 
-	if err := RenamePrefix(path, "old", "new/place"); err != nil {
+	if err := RenamePrefix(path, "", "old", "new/place"); err != nil {
 		t.Fatalf("RenamePrefix() err = %v", err)
 	}
-	prefs, err := Load(path)
+	prefs, err := Load(path, "")
 	if err != nil {
 		t.Fatalf("Load() err = %v", err)
 	}
@@ -151,14 +151,14 @@ func TestRenamePrefix_movesFolderAndChildren(t *testing.T) {
 
 func TestRenamePrefix_loadErrorPropagates(t *testing.T) {
 	dir := t.TempDir() // a directory, not a file: Load fails reading it
-	if err := RenamePrefix(dir, "a", "b"); err == nil {
+	if err := RenamePrefix(dir, "", "a", "b"); err == nil {
 		t.Error("RenamePrefix() err = nil, want an error")
 	}
 }
 
 func TestRenamePrefix_missingFileIsNoop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "folder-prefs.json")
-	if err := RenamePrefix(path, "a", "b"); err != nil {
+	if err := RenamePrefix(path, "", "a", "b"); err != nil {
 		t.Fatalf("RenamePrefix() on missing file err = %v, want nil", err)
 	}
 }
@@ -169,10 +169,10 @@ func TestDeletePrefix_dropsSubtreeOnly(t *testing.T) {
 	mustSet(t, path, "gone/child", Pref{Emoji: "C"})
 	mustSet(t, path, "gone2", Pref{Emoji: "K"})
 
-	if err := DeletePrefix(path, "gone"); err != nil {
+	if err := DeletePrefix(path, "", "gone"); err != nil {
 		t.Fatalf("DeletePrefix() err = %v", err)
 	}
-	prefs, err := Load(path)
+	prefs, err := Load(path, "")
 	if err != nil {
 		t.Fatalf("Load() err = %v", err)
 	}
@@ -183,21 +183,21 @@ func TestDeletePrefix_dropsSubtreeOnly(t *testing.T) {
 
 func TestDeletePrefix_loadErrorPropagates(t *testing.T) {
 	dir := t.TempDir()
-	if err := DeletePrefix(dir, "a"); err == nil {
+	if err := DeletePrefix(dir, "", "a"); err == nil {
 		t.Error("DeletePrefix() err = nil, want an error")
 	}
 }
 
 func TestDeletePrefix_missingFileIsNoop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "folder-prefs.json")
-	if err := DeletePrefix(path, "a"); err != nil {
+	if err := DeletePrefix(path, "", "a"); err != nil {
 		t.Fatalf("DeletePrefix() on missing file err = %v, want nil", err)
 	}
 }
 
 func mustSet(t *testing.T, path, folder string, pref Pref) {
 	t.Helper()
-	if _, err := Set(path, folder, pref); err != nil {
+	if _, err := Set(path, "", folder, pref); err != nil {
 		t.Fatalf("Set(%s) err = %v", folder, err)
 	}
 }

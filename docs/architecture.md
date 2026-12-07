@@ -754,7 +754,15 @@ crash-safely (copy, save manifest, remove the plain copy; orphans swept);
 decrypt restores names, folders and mtimes, and `noteroot decrypt` does so
 from the headers without the manifest (duplicates become
 `<name>.conflict-<id8>`). Exports and reference scans use
-`vault.WalkNotes`/`ReadNote`, which see both layouts.
+`vault.WalkNotes`/`ReadNote`, which see both layouts. The per-folder
+emoji/color preferences file (`.notebook/folder-prefs.json`, `internal/folderprefs`)
+names folders, so in an encrypted notebook it is sealed with the notebook
+key: a locked notebook answers 423 for it, never an empty list; enable seals
+an existing file and decrypt restores it (found by the #211 sweep). Plugin KV
+values and integration config can hold whatever a plugin or integration
+stores, including paths; that is out of scope, as is the offline cache of an
+unlocked browser. The name-leak sweep that guards all this is described in
+[testing](testing.md).
 
 *Still visible / limits.* The number of notes, bucketed sizes, coarse
 write and commit timing, equal names being visibly equal inside `state.db`;
