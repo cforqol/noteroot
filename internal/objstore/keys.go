@@ -1,0 +1,88 @@
+package objstore
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// Key scheme (ADR 0007):
+//
+//	<store>/<notebook>/vault/<ab>/<id>
+//	<store>/<notebook>/trash/<id>
+//	<store>/<notebook>/blobs/<sha>
+//	<store>/<notebook>/git/<seq>-<head>.bundle and git/manifest
+//	<store>/.noteroot-store            (marker, #228)
+//
+// A Keyspace is the only way to build a key for a notebook, and Owns
+// checks a key before it is used, so one notebook cannot address
+// another's prefix.
+
+var segmentRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+var shaRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Keyspace builds the keys of one notebook in one store.
+type Keyspace struct{ store, notebook string }
+
+// NewKeyspace validates both ids (one path segment each) and returns the
+// keyspace.
+func NewKeyspace(store, notebook string) (Keyspace, error) {
+	for _, s := range []string{store, notebook} {
+		if !segmentRE.MatchString(s) || strings.Contains(s, "..") {
+			return Keyspace{}, fmt.Errorf("%w: invalid id", ErrBadKey)
+		}
+	}
+	return Keyspace{store: store, notebook: notebook}, nil
+}
+
+// Prefix is the notebook's prefix, with a trailing slash so that notebook
+// "a" never covers notebook "a2".
+func (k Keyspace) Prefix() string { return k.store + "/" + k.notebook + "/" }
+
+// BlobPrefix is the prefix every attachment blob of the notebook has.
+func (k Keyspace) BlobPrefix() string { return k.Prefix() + "blobs/" }
+
+// Blob returns the key of an attachment by its sha256 (hex). The sha is
+// not validated here; use BlobKey for untrusted input.
+func (k Keyspace) Blob(sha string) string { return k.BlobPrefix() + sha }
+
+// BlobKey is Blob for untrusted input: the sha must be 64 lowercase hex.
+func (k Keyspace) BlobKey(sha string) (string, error) {
+	if !shaRE.MatchString(sha) {
+		return "", fmt.Errorf("%w: invalid sha", ErrBadKey)
+	}
+	return k.Blob(sha), nil
+}
+
+// Vault returns the key of a note object (ab = first two hex of id).
+func (k Keyspace) Vault(ab, id string) string { return k.Prefix() + "vault/" + ab + "/" + id }
+
+// Trash returns the key of a trash entry.
+func (k Keyspace) Trash(id string) string { return k.Prefix() + "trash/" + id }
+
+// GitBundle returns the key of the seq-th git bundle ending at head.
+func (k Keyspace) GitBundle(seq int, head string) string {
+	return fmt.Sprintf("%sgit/%06d-%s.bundle", k.Prefix(), seq, head)
+}
+
+// GitManifest returns the key of the bundle manifest.
+func (k Keyspace) GitManifest() string { return k.Prefix() + "git/manifest" }
+
+// Owns returns nil when key is a valid key inside this notebook's prefix.
+func (k Keyspace) Owns(key string) error {
+	if err := ValidKey(key); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(key, k.Prefix()) {
+		return fmt.Errorf("%w: outside notebook prefix", ErrBadKey)
+	}
+	return nil
+}
+
+// MarkerKey returns the store marker's key.
+func MarkerKey(store string) string { return store + "/.noteroot-store" }
+
+// LegacyBlobKey is the pre-ADR 0007 key of an attachment: the bare sha in
+// a bucket shared by all notebooks. Used only as a read fallback.
+func LegacyBlobKey(sha string) string { return sha }

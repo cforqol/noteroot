@@ -794,6 +794,27 @@ history shipped as bundles, store identity marker). See
 [ADR 0007](adr/0007-s3-durable-store-local-cache.md) (#225); implementation
 in #226-#233. Today only attachment blobs can be S3-backed (§6).
 
+**Object-store interface (#226, `internal/objstore`).** `objstore.Store` is the
+portable S3 subset: `Put` (atomic, exact size), `Get`, `Head`, `Delete`
+(missing is not an error) and a paged `List(prefix, token, limit)`. Keys are
+slash separated with no empty, `.` or `..` segment (`ErrBadKey`). Backends:
+`FS` (local files), `Mem` (tests) and `S3` (the stdlib SigV4 client of
+`resources.S3Store`; path-style or virtual-host by config; only PUT, GET, HEAD,
+DELETE and ListObjectsV2). Errors are typed (`ErrNotFound`, `ErrAccessDenied`,
+`ErrUnavailable`, `ErrTimeout`) and carry no URL, signature, credential or
+response body. All backends pass one contract suite
+(`internal/objstore/objstoretest`), and `FakeS3` there injects failures.
+
+**Key scheme.** `Keyspace` builds `<store>/<notebook>/blobs/<sha>`, and reserves
+`vault/<ab>/<id>`, `trash/<id>`, `git/<seq>-<head>.bundle`, `git/manifest` and the
+store marker `<store>/.noteroot-store`. `Scoped(store, keyspace)` refuses any key
+outside the notebook's prefix (the prefix ends in a slash, so notebook `a`
+never covers `a2`). `Blobs` writes only scoped keys and reads fall back to the
+old bare-sha key, so deployments written before this change keep working;
+nothing is written to or deleted from a legacy key (migration: #228). The
+running attachment path (`resources.Store`) still uses bare keys until #227
+switches it over.
+
 ## 13–15. Security, operations, future
 
 Strict sanitizer, CSRF enforcement, path/Origin allowlists, and
