@@ -18,8 +18,10 @@ consequences for design decisions elsewhere.
 ## Adversaries
 
 1. **Network attacker** — mitigated by Traefik TLS. Assumes a valid cert chain.
-2. **Unauthenticated internet** — mitigated by forward-auth. Only `/healthz`,
-   `/readyz` and the static shell are open, and they expose nothing sensitive;
+2. **Unauthenticated internet** — mitigated by forward-auth or, without a
+   proxy, by the built-in login mode (below). Only `/healthz`,
+   `/readyz`, the static shell and, in login mode, `auth/session` and
+   `auth/login` are open, and they expose nothing sensitive;
    `POST /hooks/{slug}/{name}` is reachable but HMAC-signed. See "Route
    access" below. A client that reaches noteroot without going through the
    proxy can forge `X-Auth-User`; `NOTEROOT_TRUSTED_PROXIES` closes that.
@@ -203,14 +205,38 @@ Audited by `internal/httpapi/route_audit_test.go`, which parses `server.go`
 
 | Routes | Access |
 |---|---|
-| `GET /healthz`, `GET /readyz`, static shell `/` | open |
+| `GET /healthz`, `GET /readyz`, static shell `/`, `GET /api/v1/auth/session`, `POST /api/v1/auth/login` | open (login is throttled and answers 404 outside login mode) |
 | `POST /hooks/{slug}/{name}` | open to the network, HMAC-signed (bad/missing signature rejected, unknown hook 404) |
 | `/api/v1/n/{slug}/...` | bearer token with scopes |
-| everything else, including `GET /api/v1/notebooks` | forward-auth (+ CSRF checks on mutations) |
+| everything else, including `GET /api/v1/notebooks` and `POST /api/v1/auth/logout` | forward-auth, or a valid session cookie in login mode (+ CSRF checks on mutations) |
 
 `GET /api/v1/notebooks` requires auth because slugs, names and lock state are
 metadata about notes, and behind forward-auth the browser carries the identity
 anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
 
+- Login mode (#88, [ADR 0005](adr/0005-login-auth-mode.md)). A single user
+  signs in with a password kept only as an argon2id hash (env or hash file;
+  `noteroot hash-password` reads stdin, 12 characters minimum; no plain
+  password variable, and boot errors never print the hash). `X-Auth-User` is
+  ignored, so a forged or mis-set header signs nobody in. Sessions are opaque
+  256-bit tokens in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over
+  HTTPS); the server stores only their SHA-256, in memory, so a memory dump
+  or log yields no usable cookie and a restart revokes everything. Idle 8h
+  sliding, absolute 7d. Brute force: failures are throttled at 5/min per
+  client IP and 30/min overall, checked before the password (a throttled
+  client pays no argon2 cost and learns nothing); verification time and the
+  `401` text are the same for a wrong user and a wrong password; there is
+  no per-account lockout, so nobody can lock the owner out for more than a
+  minute. CSRF: `SameSite=Strict`, the content-type and Origin/Referer checks,
+  and a cookie-authenticated write with neither `Origin` nor `Referer` is
+  `403`. Log lines record outcome, IP and request id, never the password, hash,
+  token or typed user name. Bearer API tokens are separate and are not a UI
+  session. Residual risk and operator duties: TLS is the operator's job (over
+  plain HTTP the password and cookie are readable on the wire, and the cookie
+  lacks `Secure`); single user only, no roles; a lost password is reset by
+  setting a new hash and restarting (whoever controls the environment controls
+  the account); `X-Forwarded-For` feeds the per-IP throttle and is trusted
+  only per `NOTEROOT_TRUSTED_PROXIES` (unset trusts every peer, so a client
+  could dodge the per-IP limit, though not the overall one).
 - `/healthz` stays unauthenticated, accepting that it reveals that the service
   is running.

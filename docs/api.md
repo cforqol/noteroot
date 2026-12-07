@@ -1,8 +1,9 @@
 # HTTP API for other services
 
 How another program reads and writes a notebook's notes. This is the
-bearer-token machine API (#70, #91); the browser UI uses the forward-auth
-routes, which are not a stable interface.
+bearer-token machine API (#70, #91); the browser UI uses the session routes
+(forward-auth header or, in login mode, a session cookie), which are not a
+stable interface.
 
 ## Authentication
 
@@ -28,6 +29,45 @@ field: the build version string (#198). A release build reports the bare
 `X.Y.Z`; a dev build reports `X.Y.Z+N` (milestone, build counter), e.g.
 `0.3.0+2`. The same value appears in
 `noteroot --version`, the diagnostics bundle and Settings → About.
+
+## Login-mode session endpoints
+
+Only meaningful with `NOTEROOT_AUTH_MODE=login` (#88, [ADR 0005](adr/0005-login-auth-mode.md)).
+They are for the browser UI, not for other services: a service uses an API
+token (above), and a bearer token is not accepted as a UI session. In
+`forward` and `none` modes `login` and `logout` answer `404 {"error":"login mode is not enabled"}`.
+
+| Method | Path | Auth |
+|---|---|---|
+| `GET` | `/api/v1/auth/session` | open |
+| `POST` | `/api/v1/auth/login` | open, throttled |
+| `POST` | `/api/v1/auth/logout` | session cookie |
+
+**`GET /api/v1/auth/session`**: always `200`
+`{"mode":"login","authenticated":true,"user":"alice"}`. `mode` is `forward`,
+`none` or `login`; `authenticated` is false (and `user` null) when the
+request has no live session, which is how the UI decides to show the
+sign-in form.
+
+**`POST /api/v1/auth/login`**: body `{"username","password"}` (JSON, max 4 KiB,
+no unknown fields).
+
+| Status | Meaning |
+|---|---|
+| `204` | Signed in. `Set-Cookie: nr_session=...; HttpOnly; SameSite=Strict; Path=/` (plus `Secure` over HTTPS), `Max-Age` = `NOTEROOT_SESSION_MAX`. |
+| `400` | Malformed body. |
+| `401` | `{"error":"invalid credentials"}`: the same answer for a wrong user and a wrong password. |
+| `429` | `{"error":"too many attempts, try again later"}` with `Retry-After` (seconds). 5 failures per minute per client IP, 30 per minute overall; the check happens before the password is verified. |
+
+**`POST /api/v1/auth/logout`**: no body; `204`, the session is removed and the
+cookie cleared. Without a valid session it answers `401 {"error":"unauthenticated"}`.
+
+**Cookie writes.** In login mode every other route answers
+`401 {"error":"unauthenticated"}` without a valid `nr_session`. A mutating
+request authenticated by the cookie must carry `Origin` or `Referer` (browsers
+always do); without either it is `403 {"error":"origin required"}`, on top of
+the usual content-type and origin checks. The session slides forward on use
+(`NOTEROOT_SESSION_IDLE`, default 8h) up to `NOTEROOT_SESSION_MAX` (default 7d).
 
 ## Scopes
 
@@ -194,8 +234,8 @@ decrypted copy, including `backups/` and `history/` (see [architecture.md](archi
 Token secrets and lock passwords are verify-only, so they are stored as
 hashes (tokens: SHA-256 of a 256-bit random secret; lock passwords: salted
 argon2id), not reversibly encrypted. Integration secrets (S3, Karakeep,
-Slink, hook HMAC keys) are never returned by any API. Account credentials
-for the whole application belong to #88.
+Slink, hook HMAC keys) are never returned by any API. The login-mode password is stored
+only as an argon2id hash (see [ADR 0005](adr/0005-login-auth-mode.md)).
 
 ## Errors and limits
 

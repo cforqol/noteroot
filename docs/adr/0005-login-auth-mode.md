@@ -4,6 +4,8 @@
 **Date:** 2026-12
 **Issue:** #88 (design: #199)
 
+<!-- TODO: #149 (offline editing) also calls its ADR 0005; renumber one of the two. -->
+
 ## Context
 
 `NOTEROOT_AUTH_MODE` is `forward` (a reverse proxy authenticates and sets

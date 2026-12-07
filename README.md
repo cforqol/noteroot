@@ -266,7 +266,7 @@ With [encryption at rest](#encryption-at-rest) enabled, the `.md` files and atta
 
 - Go 1.27+
 - Docker and Docker Compose (container path only)
-- A reverse proxy that sets `X-Auth-User` (forward-auth) if you expose the container beyond localhost — noteroot ships no proxy of its own
+- A reverse proxy that sets `X-Auth-User` (forward-auth) if you expose the container beyond localhost — noteroot ships no proxy of its own — or `NOTEROOT_AUTH_MODE=login` for the built-in single-user sign-in (still put TLS in front of it)
 
 ### Local
 
@@ -316,7 +316,7 @@ Open `http://localhost:8080` in a browser. On the first visit with no data, a **
 
 The image is Alpine with `git` (vault autocommits and backup bundles shell out to it) and `ffmpeg`/`ffprobe` (image, video and audio transforms), runs as non-root uid 1000, and publishes `127.0.0.1:8080` only. `data/` is bind-mounted to `/data` — create it with `mkdir -p data` before the first start so Docker doesn't create it root-owned. Every variable in [Configuration](#configuration) is declared as an `ENV` with its documented default, so `docker inspect` shows the whole surface; the health check follows `NOTEROOT_LISTEN` rather than a hardcoded port.
 
-Auth defaults to `forward`: everything except `/healthz`, `/readyz`, the static shell and the HMAC-signed `/hooks/...` receiver returns 401 until a proxy sets `X-Auth-User` (that includes `GET /api/v1/notebooks`). Set `NOTEROOT_TRUSTED_PROXIES` to your proxy's address so a client that reaches the port directly cannot supply that header itself. For a local look without a proxy, set `NOTEROOT_AUTH_MODE=none`. A containerized reverse proxy should attach to the `noteroot_default` network instead of going through the published port; TLS stays your proxy's job.
+Auth defaults to `forward`: everything except `/healthz`, `/readyz`, the static shell and the HMAC-signed `/hooks/...` receiver returns 401 until a proxy sets `X-Auth-User` (that includes `GET /api/v1/notebooks`). Set `NOTEROOT_TRUSTED_PROXIES` to your proxy's address so a client that reaches the port directly cannot supply that header itself. For a local look without a proxy, set `NOTEROOT_AUTH_MODE=none`. With no forward-auth proxy but a network you do not fully trust, use `NOTEROOT_AUTH_MODE=login` (see **Authentication** under [Configuration](#configuration)); `Dockerfile` and `deploy/compose.yaml` list the `NOTEROOT_LOGIN_*` and `NOTEROOT_SESSION_*` variables, and a comment in the compose file shows how to make the hash with `docker run --rm -i noteroot noteroot hash-password`. A containerized reverse proxy should attach to the `noteroot_default` network instead of going through the published port; TLS stays your proxy's job.
 
 #### Docker Compose examples
 
@@ -390,7 +390,12 @@ All configuration is environment variables.
 | `NOTEROOT_DATA_DIR` | `$XDG_DATA_HOME/noteroot` | Absolute path. Holds all notebooks. |
 | `NOTEROOT_LISTEN` | `:8080` | Listen address. |
 | `NOTEROOT_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. An invalid value logs a warning and falls back to `info`. `debug` adds one trace line per index build/update/search, git command, S3 request and plugin invocation, plus the request lines for health probes and static assets. |
-| `NOTEROOT_AUTH_MODE` | `forward` | Authentication mode. `forward` — a reverse proxy (e.g. Traefik) authenticates the user and sets the `X-Auth-User` request header; noteroot trusts that header. This is the right mode for Traefik/step-ca and similar setups — **you do not need to set this explicitly**, the default is already correct. `none` — no authentication at all; use only on localhost or behind a firewall you control. |
+| `NOTEROOT_AUTH_MODE` | `forward` | Authentication mode. `forward` — a reverse proxy (e.g. Traefik) authenticates the user and sets the `X-Auth-User` request header; noteroot trusts that header. This is the right mode for Traefik/step-ca and similar setups — **you do not need to set this explicitly**, the default is already correct. `none` — no authentication at all; use only on localhost or behind a firewall you control. `login` — built-in single-user sign-in, no proxy needed (see the `NOTEROOT_LOGIN_*` rows and **Authentication** below); `X-Auth-User` is ignored in this mode. An unrecognised value fails startup. |
+| `NOTEROOT_LOGIN_USER` | `` | *(login mode only)* The one user name, 1-64 printable characters. Required when `NOTEROOT_AUTH_MODE=login`; boot fails without it. |
+| `NOTEROOT_LOGIN_PASSWORD_HASH` | `` | *(login mode only)* The argon2id hash (`argon2id$<salt>$<hash>`) from `noteroot hash-password`. Set exactly one of this and `NOTEROOT_LOGIN_PASSWORD_HASH_FILE`; boot fails if neither or both are set or the hash is malformed. Error messages never echo the hash. There is deliberately no plain-password variable. |
+| `NOTEROOT_LOGIN_PASSWORD_HASH_FILE` | `` | *(login mode only)* Path to a file holding the hash (Docker/Kubernetes secret). Alternative to `NOTEROOT_LOGIN_PASSWORD_HASH`. |
+| `NOTEROOT_SESSION_IDLE` | `8h` | *(login mode only)* Sliding idle timeout of a session (Go duration, positive). Must not exceed `NOTEROOT_SESSION_MAX`. |
+| `NOTEROOT_SESSION_MAX` | `168h` (7d) | *(login mode only)* Absolute session lifetime (Go duration, positive). There is no remember-me. |
 | `NOTEROOT_TRUSTED_PROXIES` | `` (unset: every peer trusted) | Comma-separated IPs/CIDRs (IPv4 or IPv6), or `none`, naming the peers allowed to supply `X-Forwarded-For`, `X-Real-IP` and `X-Auth-User`. **Unset keeps the legacy behaviour: every connecting peer is trusted.** When set, those headers are honoured only when the connecting peer (`remote_addr`) is listed; from any other peer they are ignored — `ip` falls back to the peer address, and an `X-Auth-User` identity is not accepted (401, the request line is Warn with `forwarded_identity_ignored=true`). `X-Forwarded-For` is then read right to left, skipping trusted hops; the first untrusted hop is the client. `none` trusts no peer. A malformed value fails startup; the `started` log line reports `trusted_proxies`. **Recommended in `forward` mode**, set to the proxy's address or network. |
 | `NOTEROOT_PUBLIC_ORIGIN` | `` (same host) | The exact `scheme://host[:port]` that the browser uses to reach noteroot, e.g. `https://notes.example.com`. Used to validate the `Origin`/`Referer` header on every mutating request (CSRF protection). **With standard Traefik settings (`passHostHeader: true`, the default) you do not need to set this** — Traefik forwards the original `Host` header unchanged, so noteroot derives the allowed origin from the request itself. Only set it if your proxy rewrites or strips the `Host` header to an internal value (e.g. `noteroot:8080`); in that case the browser's `Origin: https://notes.example.com` would no longer match, and every save/create/delete would return 403 until you set this variable. |
 | `NOTEROOT_S3_ENDPOINT` | `` (disabled) | S3-compatible endpoint URL. S3 config is all-or-nothing: all five `NOTEROOT_S3_*` required together. |
@@ -412,16 +417,27 @@ All configuration is environment variables.
 | `PUID` | `1000` | *(Docker only)* uid the server process runs as inside the container. Set to your host user's uid (`id -u`) so the container can write to a bind-mounted data directory. |
 | `PGID` | `1000` | *(Docker only)* gid the server process runs as inside the container. Set to your host user's gid (`id -g`). |
 
-**Authentication.** noteroot does not implement a login page or manage user passwords. It relies on an external reverse proxy (e.g. Traefik, Caddy, nginx) to perform authentication and set the `X-Auth-User` request header on success; noteroot trusts that header as it arrives — it does not strip a client-supplied value itself, so the proxy must — and with `NOTEROOT_TRUSTED_PROXIES` set to the proxy's address, noteroot also refuses the header from any other peer, so a client that bypasses the proxy gets 401 instead of choosing its own identity (unset, every peer is trusted, as before). Set `NOTEROOT_AUTH_MODE=none` for local development or trusted-LAN deployments where no proxy is involved. Mutations are CSRF-gated server-side (content-type gate + Origin/Referer allowlist; no CORS is ever granted, no application session cookie exists). Only `/healthz`, `/readyz` and the static shell are deliberately **unauthenticated**, so orchestrators can reach them. `GET /api/v1/notebooks` requires authentication like every other API route (slugs, names and lock state are metadata about notes; behind forward-auth the browser request carries the identity anyway), so unauthenticated callers such as monitoring get 401 — probe `/readyz` instead. The route table is enforced by `internal/httpapi/route_audit_test.go`, which parses `server.go`:
+**Authentication.** There are three modes. `forward` (default) and `none` are described further down; `login` is a built-in single-user sign-in for setups without a forward-auth proxy ([ADR 0005](docs/adr/0005-login-auth-mode.md)).
+
+*Login mode* (`NOTEROOT_AUTH_MODE=login`) is separate from `forward`, not a hybrid: `X-Auth-User` is ignored, so a mis-set proxy header can never sign anyone in. It needs `NOTEROOT_LOGIN_USER` and exactly one of `NOTEROOT_LOGIN_PASSWORD_HASH` / `NOTEROOT_LOGIN_PASSWORD_HASH_FILE`; startup fails (exit 1, a `fatal` line) when the user or hash is missing or malformed, or when both hash sources are set, and the error never contains the hash. Make the hash with `noteroot hash-password`: it reads the password from **stdin only** (never argv, so it stays out of shell history and process lists), requires at least 12 characters, and prints `argon2id$<salt>$<hash>`:
+
+```bash
+noteroot hash-password            # type the password, press Enter
+docker run --rm -i noteroot noteroot hash-password
+```
+
+The server never holds the clear password. A lost password is fixed by setting a new hash and restarting: there is no email reset and no first-run setup page. Sessions are server-side and in memory, so a restart signs everyone out; only the SHA-256 of each token is kept. The cookie `nr_session` is `HttpOnly`, `SameSite=Strict`, `Path=/`, and `Secure` when the request is HTTPS (TLS terminated by noteroot, an `https://` `NOTEROOT_PUBLIC_ORIGIN`, or `X-Forwarded-Proto: https` from a trusted proxy). Sessions expire after `NOTEROOT_SESSION_IDLE` without use (default 8h, sliding) or `NOTEROOT_SESSION_MAX` in total (default 7d). Failed sign-ins are throttled to 5 per minute per client IP and 30 per minute overall, checked before the password is verified. Scoped API tokens (`Authorization: Bearer nrk_...`) are unchanged and are not accepted as a UI session. Endpoints are in [docs/api.md](docs/api.md#login-mode-session-endpoints). Security notes: TLS is your job (a password sent over plain HTTP is readable on the network); one user only, no roles; `X-Forwarded-For` is trusted for the throttle only per `NOTEROOT_TRUSTED_PROXIES`.
+
+*Forward and none.* In these modes noteroot does not manage user passwords. It relies on an external reverse proxy (e.g. Traefik, Caddy, nginx) to perform authentication and set the `X-Auth-User` request header on success; noteroot trusts that header as it arrives — it does not strip a client-supplied value itself, so the proxy must — and with `NOTEROOT_TRUSTED_PROXIES` set to the proxy's address, noteroot also refuses the header from any other peer, so a client that bypasses the proxy gets 401 instead of choosing its own identity (unset, every peer is trusted, as before). Set `NOTEROOT_AUTH_MODE=none` for local development or trusted-LAN deployments where no proxy is involved. Mutations are CSRF-gated server-side (content-type gate + Origin/Referer allowlist; no CORS is ever granted; the only session cookie is the login-mode `nr_session`, and there a cookie-authenticated write without `Origin` or `Referer` is refused with 403). Only `/healthz`, `/readyz`, the static shell and, for the sign-in UI, `GET /api/v1/auth/session` and `POST /api/v1/auth/login` are deliberately **unauthenticated**, so orchestrators can reach them. `GET /api/v1/notebooks` requires authentication like every other API route (slugs, names and lock state are metadata about notes; behind forward-auth the browser request carries the identity anyway), so unauthenticated callers such as monitoring get 401 — probe `/readyz` instead. The route table is enforced by `internal/httpapi/route_audit_test.go`, which parses `server.go`:
 
 | Routes | Access |
 |---|---|
-| `GET /healthz`, `GET /readyz`, static shell `/` | open |
+| `GET /healthz`, `GET /readyz`, static shell `/`, `GET /api/v1/auth/session`, `POST /api/v1/auth/login` | open (login is throttled; outside login mode it answers 404) |
 | `POST /hooks/{slug}/{name}` | open to the network, HMAC-signed: a bad or missing signature is rejected, an unknown hook is 404 |
 | `/api/v1/n/{slug}/...` | bearer token with scopes (no forward-auth, no CSRF) |
-| everything else, including `GET /api/v1/notebooks` | forward-auth `X-Auth-User` (plus CSRF checks on mutations) |
+| everything else, including `GET /api/v1/notebooks` and `POST /api/v1/auth/logout` | `forward`: `X-Auth-User`; `login`: a valid `nr_session` cookie; plus CSRF checks on mutations |
 
-A browser that loads the shell without an authenticated identity shows "Could not start".
+A browser that loads the shell without an authenticated identity shows "Could not start" under `forward`; under `login` it shows the sign-in form.
 
 **With Traefik (and most standard reverse proxies), you typically need zero noteroot-specific configuration** — `AUTH_MODE=forward` is the default, and `PUBLIC_ORIGIN` can be left unset as long as Traefik forwards the original `Host` header (`passHostHeader: true`, which is Traefik's default). noteroot then derives the CSRF allowlist from the request's own `Host` header, which already matches what the browser sends as `Origin`.
 
@@ -489,7 +505,7 @@ Architecture decisions live in `docs/adr/`:
 - `0002` — `state.db` is rebuildable
 - `0003` — local storage and the consolidated app directory
 - `0004` — per-notebook encryption at rest
-- `0005` — single-user `login` auth mode (#88)
+- `0005` — single-user `login` auth mode (#88). #149 (offline editing) also calls its ADR 0005, so one of the two will be renumbered
 
 Full reference: `docs/architecture.md`. Also `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 

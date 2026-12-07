@@ -3,8 +3,10 @@
 Deployment reference for the two configuration variables that decide whether a
 reverse-proxied install works, and the proxy setups each combination assumes.
 
-noteroot ships no proxy of its own. It authenticates nothing by itself: it
-trusts a header, and it gates mutations on an origin allowlist. Both are the
+noteroot ships no proxy of its own. In `forward` and `none` mode it
+authenticates nothing by itself: it trusts a header, and it gates mutations on
+an origin allowlist. (`login` mode is the built-in alternative when there is no
+forward-auth proxy; see the note at the end of this section.) Both are the
 proxy's responsibility to get right. See [Configuration](../README.md#configuration)
 for the full variable list.
 
@@ -14,12 +16,20 @@ for the full variable list.
 
 | Variable | Default | Behaviour |
 | --- | --- | --- |
-| `NOTEROOT_AUTH_MODE` | `forward` | `forward` — every request except `/healthz`, `/readyz`, the static shell and `GET /api/v1/notebooks` returns `401 {"error":"unauthenticated"}` unless the request carries `X-Auth-User`. `none` — the header is never read. |
+| `NOTEROOT_AUTH_MODE` | `forward` | `forward` — every request except `/healthz`, `/readyz`, the static shell and `GET /api/v1/notebooks` returns `401 {"error":"unauthenticated"}` unless the request carries `X-Auth-User`. `none` — the header is never read. `login` — built-in single-user sign-in; the header is ignored and a valid `nr_session` cookie is required (the open routes are then `/healthz`, `/readyz`, the static shell, `GET /api/v1/auth/session` and `POST /api/v1/auth/login`). |
 | `NOTEROOT_PUBLIC_ORIGIN` | empty | CSRF allowlist. When set, the `Origin` (or `Referer`) header must **string-equal** this value. When empty, it is compared against the request `Host` instead. |
 
 Both are read only under the `NOTEROOT_` prefix. `AUTH_MODE=none` is silently
 ignored, and an unrecognised value for `NOTEROOT_AUTH_MODE` fails boot with
 `unknown NOTEROOT_AUTH_MODE`.
+
+`login` is not a proxy setup: it needs `NOTEROOT_LOGIN_USER` and a hash from
+`noteroot hash-password` (see the README, "Authentication"), and TLS is still
+the proxy's job. Behind Traefik, either use `forward` with forward-auth, or
+`login` with Traefik only terminating TLS (set `NOTEROOT_PUBLIC_ORIGIN` to the
+`https://` URL so the cookie is `Secure`, and `NOTEROOT_TRUSTED_PROXIES` to
+Traefik so the sign-in throttle sees the real client address). Do not combine
+the two: in `login` mode `X-Auth-User` is ignored.
 
 ## Semantics
 

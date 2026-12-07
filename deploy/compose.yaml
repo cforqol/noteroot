@@ -29,7 +29,15 @@ services:
       # "forward" (default, production) — a reverse proxy authenticates
       #   the user and sets X-Auth-User; noteroot trusts that header.
       # "none" — no authentication; use only for local/LAN access.
+      # "login" — built-in single-user sign-in (no proxy needed). Needs
+      #   NOTEROOT_LOGIN_USER and a password hash from
+      #   `docker run --rm -i noteroot noteroot hash-password` (type the
+      #   password, press Enter): put it in NOTEROOT_LOGIN_PASSWORD_HASH,
+      #   or mount a file and set NOTEROOT_LOGIN_PASSWORD_HASH_FILE.
+      #   Serve it over HTTPS (set NOTEROOT_PUBLIC_ORIGIN to the https URL).
       NOTEROOT_AUTH_MODE: ${NOTEROOT_AUTH_MODE:-forward}
+      NOTEROOT_LOGIN_USER: ${NOTEROOT_LOGIN_USER:-}
+      NOTEROOT_LOGIN_PASSWORD_HASH: ${NOTEROOT_LOGIN_PASSWORD_HASH:-}
 
       # The exact public URL (scheme://host[:port]) that the browser uses
       # to reach noteroot, e.g. https://notes.example.com.

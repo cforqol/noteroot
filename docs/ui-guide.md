@@ -733,6 +733,20 @@ Settings → *About*, read once from `GET /healthz` (`version` field;
 read `X.Y.Z+N` (e.g. `0.3.0+2`); release builds the bare `X.Y.Z` (see README,
 "Versioning").
 
+## Signing in (login mode)
+
+When the server runs with `NOTEROOT_AUTH_MODE=login` the page opens with a
+**Sign in** form over it (username, password, a *Sign in* button). A wrong
+user or password shows "Wrong username or password."; after too many
+failures it says to try again in the number of seconds the server asks for.
+If the session expires while you are working (8h idle or 7d total by
+default), the same form appears over the page; your editor contents stay
+where they are, and after you sign in the request that failed (for example a
+save) is sent again, so the edit is not lost. Settings → *About* shows
+**Signed in** as your user name with a **Sign out** button; signing out also
+clears this browser's offline copies of your notes. Under `forward` and
+`none` none of this appears. Operator setup is in the README, "Authentication".
+
 ## HTTP API (session surface)
 
 | Route | Body / query | Result |

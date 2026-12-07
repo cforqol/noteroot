@@ -26,18 +26,47 @@ sets `X-Auth-User` outside it (or attach to the compose network);
 
 ## 2. Auth
 
-Forward-auth sets `X-Auth-User`; Traefik strips client-supplied values.
+Three modes (`NOTEROOT_AUTH_MODE`): `forward` (default), `none` and `login`.
+
+**Login mode** (#88, [ADR 0005](adr/0005-login-auth-mode.md)) is a single
+user with a built-in sign-in. Code: `internal/login` (argon2id hash
+parse/verify, `noteroot hash-password` format, in-memory session store, failure
+throttle), `internal/config/login.go` (env validation: `NOTEROOT_LOGIN_USER`,
+exactly one of `NOTEROOT_LOGIN_PASSWORD_HASH` / `_HASH_FILE`,
+`NOTEROOT_SESSION_IDLE` default 8h sliding, `NOTEROOT_SESSION_MAX` default 7d,
+idle not above max; errors name the variable, never the hash),
+`internal/httpapi/login.go` (the `sessionAuth` middleware replacing `Auth`,
+and the three endpoints), `cmd/noteroot/hashpassword.go` (stdin-only, 12
+character minimum, prints `argon2id$<salt>$<hash>`) and `web/lib/auth.js`
+(client). `X-Auth-User` is never consulted in this mode. A session is a
+256-bit random token in the `nr_session` cookie (`HttpOnly`, `SameSite=Strict`,
+`Secure` when TLS, an `https://` public origin, or `X-Forwarded-Proto` from a
+trusted proxy); the server keeps only its SHA-256 in a map, so sessions live
+in memory and a restart signs everyone out. `sessionAuth` also refuses a
+cookie-authenticated write with neither `Origin` nor `Referer` (403). Login
+checks the throttle first (5 failures/min per client IP, 30/min overall, `429`
++ `Retry-After`), then verifies the password, burning a dummy hash for an
+unknown user so timing does not reveal it. Unauthenticated routes in this
+mode: `/healthz`, `/readyz`, the static shell, `GET /api/v1/auth/session` and
+`POST /api/v1/auth/login`. Bearer API tokens keep working on their own
+`/api/v1/n/{slug}/...` routes and are not a UI session. On the client,
+`createAuthFetch` wraps `fetch`: a `401 unauthenticated` opens the sign-in
+form over the page and, after a successful sign-in, resends the failed
+request once, so an edit in progress is saved instead of lost. Sign out
+(Settings → About) clears this browser's offline cache.
+
+**Forward mode.** Forward-auth sets `X-Auth-User`; Traefik strips client-supplied values.
 `NOTEROOT_TRUSTED_PROXIES` (`config.ProxyTrust`, `internal/config/proxytrust.go`;
 comma list of IPs/CIDRs or `none`; unset trusts every peer, the legacy
 behaviour) makes the `TrustProxies` middleware (`internal/httpapi/middleware.go`)
 honour `X-Forwarded-For`/`X-Real-IP`/`X-Auth-User` only from a listed peer; an
 unlisted peer's `X-Auth-User` is not accepted (401). Only `/healthz`,
-`/readyz` and the static shell are unauthenticated; `POST /hooks/{slug}/{name}`
+`/readyz`, the static shell and (login mode) `auth/session` and `auth/login` are unauthenticated; `POST /hooks/{slug}/{name}`
 is open but HMAC-signed; `/api/v1/n/{slug}/...` is bearer-only; everything
-else, `GET /api/v1/notebooks` included (#134), is forward-auth. The split is
+else, `GET /api/v1/notebooks` included (#134), is forward-auth (or a login session). The split is
 enforced by `route_audit_test.go`, which parses `server.go`. CSRF is enforced on mutating
 routes: form content types rejected, Origin/Referer allowlist checked, no
-CORS granted, no application session cookie. Scoped API tokens on
+CORS granted, no application session cookie outside login mode. Scoped API tokens on
 `/api/v1`: SHA-256-hashed at rest, plaintext shown once, `resource:action
 [:qualifier]` grants, revocable; bearer middleware is the only auth there
 (no forward-auth, no CSRF — Authorization cannot ride a cross-site
@@ -802,7 +831,7 @@ stack. `request_id` is also sent back as the `X-Request-Id` response header.
 
 Who and where: `user` is present only when an authenticating middleware
 accepted an identity — the forward-auth `X-Auth-User` once `Auth` has let the
-request through (auth mode `forward`), or `token:<name>` once the bearer
+request through (auth mode `forward`), the configured user name (auth mode `login`, after a valid session), or `token:<name>` once the bearer
 middleware on `/api/v1/n/{slug}/...` has accepted the token and its scope.
 The raw `X-Auth-User` header is never logged on its own: not on routes
 nothing authenticates (`/healthz`, `/readyz`, the static shell,
