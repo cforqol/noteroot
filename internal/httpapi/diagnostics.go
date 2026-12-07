@@ -130,7 +130,7 @@ func (s *Server) buildDiagnosticsReport(ctx context.Context, nb *notebooks.Noteb
 		},
 	}
 
-	if db, _, err := state.Open(ctx, nb.Layout.StateDB()); err != nil {
+	if db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault()); err != nil {
 		s.log.Warn("diagnostics: state open failed", "notebook", nb.Manifest.Slug, "err", err)
 	} else {
 		defer func() { _ = db.Close() }()
@@ -256,7 +256,7 @@ func (s *Server) adminHealthRows(ctx context.Context) []adminHealthRow {
 			BreakerOpen: br.Open, Strikes: br.Strikes, Trips: br.Trips, LastError: br.LastError,
 			QuotaBytes: s.cfg.QuotaBytes,
 		}
-		if db, _, err := state.Open(ctx, nb.Layout.StateDB()); err == nil {
+		if db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault()); err == nil {
 			if used, reserved, err := resources.NewJournal(db.DB).QuotaSnapshot(ctx, s.quotaCutoff()); err == nil {
 				row.UsedBytes, row.ReservedBytes = used, reserved
 			}

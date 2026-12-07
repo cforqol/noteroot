@@ -191,7 +191,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 // renameIdentityPrefix rewrites note_identity rows under a moved folder.
 // Failure is logged but never surfaced — state is rebuildable.
 func (s *Server) renameIdentityPrefix(r *http.Request, nb *notebooks.Notebook, fromDir, toDir string) {
-	db, _, err := state.Open(r.Context(), nb.Layout.StateDB())
+	db, _, err := state.OpenFor(r.Context(), nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		s.log.Warn("folder move: state open failed", "notebook", nb.Manifest.Slug, "err", err)
 		return

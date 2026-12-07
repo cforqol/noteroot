@@ -25,6 +25,8 @@ const (
 // database/sql methods promote.
 type DB struct {
 	*sql.DB
+	names  Names // seals paths of an encrypted notebook; nil = plain
+	locked bool  // encrypted but locked: path operations fail
 }
 
 // AcquireLock takes or refreshes the lock on path for holder. A live lock
@@ -41,6 +43,10 @@ func (db *DB) AcquireLock(ctx context.Context, path, holder string, ttl time.Dur
 		ttl = MaxLockTTL
 	}
 	expires := time.Now().Add(ttl).Truncate(time.Second)
+	path, err := db.enc(path)
+	if err != nil {
+		return time.Time{}, err
+	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -83,6 +89,9 @@ func (db *DB) AcquireLock(ctx context.Context, path, holder string, ttl time.Dur
 // Lock reports the live lock on path, if any.
 func (db *DB) Lock(ctx context.Context, path string) (holder string, expires time.Time, ok bool, err error) {
 	var unixExp int64
+	if path, err = db.enc(path); err != nil {
+		return "", time.Time{}, false, err
+	}
 	err = db.QueryRowContext(ctx,
 		`SELECT holder, expires_at FROM locks
 		 WHERE path = ? AND expires_at > strftime('%s','now')`, path).Scan(&holder, &unixExp)
@@ -98,6 +107,10 @@ func (db *DB) Lock(ctx context.Context, path string) (holder string, expires tim
 // ReleaseLock drops holder's lock. A missing lock or another holder's lock
 // fails with ErrNoLock.
 func (db *DB) ReleaseLock(ctx context.Context, path, holder string) error {
+	path, err := db.enc(path)
+	if err != nil {
+		return err
+	}
 	res, err := db.ExecContext(ctx, `DELETE FROM locks WHERE path = ? AND holder = ?`, path, holder)
 	if err != nil {
 		return err

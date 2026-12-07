@@ -67,11 +67,11 @@ func (s *Server) openResourcesRaw(ctx context.Context, nb *notebooks.Notebook) (
 		return nil, nil, nil, fmt.Errorf("open store: %w", err)
 	}
 	store = resources.BindRequest(store, ctx)
-	db, rebuilt, err := state.Open(ctx, nb.Layout.StateDB())
+	db, rebuilt, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open state: %w", err)
 	}
-	journal := resources.NewJournal(db.DB)
+	journal := resources.NewJournal(db.DB).WithNames(db)
 	if rebuilt {
 		s.reconcileAfterRebuild(ctx, nb, journal, store)
 	}
@@ -172,7 +172,7 @@ func (s *Server) fitsGlobalQuota(ctx context.Context, size int64) error {
 func (s *Server) globalUsedAndReserved(ctx context.Context) (used, reserved int64) {
 	cutoff := s.quotaCutoff()
 	for _, nb := range s.reg.List() {
-		db, _, err := state.Open(ctx, nb.Layout.StateDB())
+		db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault())
 		if err != nil {
 			s.log.Warn("global quota: state open failed", "notebook", nb.Manifest.Slug, "err", err)
 			continue

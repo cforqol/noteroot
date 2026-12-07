@@ -20,7 +20,7 @@ import (
 // already bound to another path (copy-pasted frontmatter) lands here
 // too — the UNIQUE index keeps the first mapping.
 func (s *Server) upsertIdentity(ctx context.Context, nb *notebooks.Notebook, rel, id string) {
-	db, _, err := state.Open(ctx, nb.Layout.StateDB())
+	db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		s.log.Warn("identity open failed", "notebook", nb.Manifest.Slug, "err", err)
 		return

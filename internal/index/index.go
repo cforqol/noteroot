@@ -38,12 +38,26 @@ type Index struct {
 // resolution reads note_identity (design §5.1) and the backfill pass
 // (design §3) writes it during Build/Update.
 func Open(ctx context.Context, dbPath, stateDBPath string) (*Index, bool, error) {
+	return OpenFor(ctx, dbPath, stateDBPath, "")
+}
+
+// OpenFor is Open for a notebook whose files live under root: when root is
+// encrypted, the state.db paths the index reads and writes are sealed with
+// the notebook's key. An empty root opens the state database plain.
+func OpenFor(ctx context.Context, dbPath, stateDBPath, root string) (*Index, bool, error) {
 	if dir := filepath.Dir(dbPath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, false, err
 		}
 	}
-	st, stRebuilt, err := state.Open(ctx, stateDBPath)
+	var st *state.DB
+	var stRebuilt bool
+	var err error
+	if root == "" {
+		st, stRebuilt, err = state.Open(ctx, stateDBPath)
+	} else {
+		st, stRebuilt, err = state.OpenFor(ctx, stateDBPath, root)
+	}
 	if err != nil {
 		return nil, false, err
 	}

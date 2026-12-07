@@ -113,9 +113,10 @@ File and folder names, tree, sizes and mtimes are addressed by ADR 0006
 carry paths for encrypted notebooks (#206).
 
 Still visible by design: file and folder names, tree structure, sizes and
-mtimes; `state.db` (metadata only: paths, upload filenames, content-lock
-hashes and salts, identity map; no note text); plugin and integration
-config and `platform.db` (audit log with paths, webhook secrets). The
+mtimes; `state.db` (metadata only: content-lock hashes and salts, identity
+map; no note text; its paths and upload names are sealed since ADR 0006,
+#212); plugin and integration
+config and `platform.db` (audit log, without paths since #207; webhook secrets). The
 unlocked server holds plaintext and the key in memory (the in-memory index
 is freed, not zeroed, on lock) and an unlocked browser session caches notes
 (the offline cache is purged on enable and on lock). Exporting an unlocked

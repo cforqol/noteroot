@@ -43,7 +43,32 @@ var ErrBadState = errors.New("invalid journal state transition")
 // The journal never talks to the Store directly — the HTTP layer wires
 // them together. This keeps the journal testable without filesystem I/O.
 type Journal struct {
-	db *sql.DB
+	db    *sql.DB
+	names FileNames
+}
+
+// FileNames seals the upload file names of an encrypted notebook.
+// *state.DB implements it; nil leaves names plain.
+type FileNames interface {
+	SealName(name string) (string, error)
+	OpenName(stored string) string
+}
+
+// WithNames returns a journal that stores file names through n.
+func (j *Journal) WithNames(n FileNames) *Journal { return &Journal{db: j.db, names: n} }
+
+func (j *Journal) sealName(name string) (string, error) {
+	if j.names == nil {
+		return name, nil
+	}
+	return j.names.SealName(name)
+}
+
+func (j *Journal) openName(stored string) string {
+	if j.names == nil {
+		return stored
+	}
+	return j.names.OpenName(stored)
 }
 
 // NewJournal wraps an already-open state DB.
@@ -62,10 +87,14 @@ func newID() string {
 func (j *Journal) Begin(filename string, size int64, mime string) (string, error) {
 	id := newID()
 	now := time.Now().UnixMilli()
-	_, err := j.db.Exec(`
+	stored, err := j.sealName(filename)
+	if err != nil {
+		return "", fmt.Errorf("journal begin: %w", err)
+	}
+	_, err = j.db.Exec(`
 		INSERT INTO upload_journal (id, filename, size, mime, sha, state, created_at, updated_at)
 		VALUES (?, ?, ?, ?, '', ?, ?, ?)`,
-		id, filename, size, mime, StatePending, now, now)
+		id, stored, size, mime, StatePending, now, now)
 	if err != nil {
 		return "", fmt.Errorf("journal begin: %w", err)
 	}
@@ -134,6 +163,7 @@ func (j *Journal) Get(id string) (JournalEntry, error) {
 	if err != nil {
 		return JournalEntry{}, fmt.Errorf("journal get: %w", err)
 	}
+	e.Filename = j.openName(e.Filename)
 	e.CreatedAt = time.UnixMilli(createdAt)
 	e.UpdatedAt = time.UnixMilli(updatedAt)
 	return e, nil
@@ -169,6 +199,7 @@ func (j *Journal) List(state string, limit int) ([]JournalEntry, error) {
 			&e.State, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
+		e.Filename = j.openName(e.Filename)
 		e.CreatedAt = time.UnixMilli(createdAt)
 		e.UpdatedAt = time.UnixMilli(updatedAt)
 		out = append(out, e)

@@ -40,7 +40,7 @@ func (s *Server) putLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	db, _, err := state.Open(r.Context(), nb.Layout.StateDB())
+	db, _, err := state.OpenFor(r.Context(), nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
 		return
@@ -79,7 +79,7 @@ func (s *Server) deleteLock(w http.ResponseWriter, r *http.Request) {
 	} else {
 		rel = clean
 	}
-	db, _, err := state.Open(r.Context(), nb.Layout.StateDB())
+	db, _, err := state.OpenFor(r.Context(), nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
 		return

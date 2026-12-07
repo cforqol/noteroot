@@ -73,7 +73,7 @@ func (h *indexHandle) Close() error {
 func (c *indexCache) open(ctx context.Context, nb *notebooks.Notebook) (*indexHandle, error) {
 	slug := nb.Manifest.Slug
 	if nb.Manifest.Encrypted() {
-		idx, _, err := index.Open(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB())
+		idx, _, err := index.OpenFor(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB(), nb.Layout.Vault())
 		if err != nil {
 			return nil, err
 		}
@@ -88,7 +88,7 @@ func (c *indexCache) open(ctx context.Context, nb *notebooks.Notebook) (*indexHa
 		}
 		c.dropLocked(slug)
 	}
-	idx, rebuilt, err := index.Open(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB())
+	idx, rebuilt, err := index.OpenFor(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		return nil, err
 	}

@@ -64,7 +64,7 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 	if err != nil {
 		return nil, false, err
 	}
-	out := &DB{db}
+	out := &DB{DB: db}
 	out.SetMaxOpenConns(1)
 
 	rebuilt := false
@@ -77,7 +77,7 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 		if err != nil {
 			return nil, false, err
 		}
-		out = &DB{raw}
+		out = &DB{DB: raw}
 		rebuilt = true
 		if l := pkgLog.Load(); l != nil {
 			l.Error("database failed its integrity check; quarantined and rebuilt empty",

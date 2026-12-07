@@ -11,6 +11,7 @@ import (
 
 	"noteroot/internal/crypt"
 	"noteroot/internal/resources"
+	"noteroot/internal/state"
 	"noteroot/internal/vault"
 )
 
@@ -47,6 +48,20 @@ type convUnit struct {
 // files and are out of scope.
 func conversionUnits(l Layout) ([]convUnit, error) {
 	var units []convUnit
+	// state.db first: its sealed paths are looked up in both forms until
+	// the pass reaches them, so no content lock is missed meanwhile.
+	if _, err := os.Stat(l.StateDB()); err == nil {
+		units = append(units, convUnit{"state.db", func(enc bool) (bool, error) {
+			ctx := context.Background()
+			db, _, err := state.OpenFor(ctx, l.StateDB(), l.Vault())
+			if err != nil {
+				return false, err
+			}
+			defer func() { _ = db.Close() }()
+			n, err := db.ConvertNames(ctx, enc)
+			return n > 0, err
+		}})
+	}
 	v := vault.Open(l.Vault())
 	files, err := v.ConvertFiles()
 	if err != nil {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 	"time"
+
+	"noteroot/internal/crypt"
 )
 
 // Content locks are advisory access control: a password gate in the UI,
@@ -48,13 +51,22 @@ const SessionTTL = 12 * time.Hour
 // SetLockConfig stores or replaces the password material for a path.
 func (db *DB) SetLockConfig(ctx context.Context, path string, kind PathKind, hash, salt string) error {
 	now := time.Now().Unix()
-	_, err := db.ExecContext(ctx, `
+	stored, err := db.enc(path)
+	if err != nil {
+		return err
+	}
+	if db.names != nil {
+		if _, err := db.ExecContext(ctx, `DELETE FROM locks_config WHERE path = ?`, path); err != nil {
+			return err
+		}
+	}
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO locks_config(path, kind, hash, salt, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET
 			kind = excluded.kind, hash = excluded.hash, salt = excluded.salt,
 			updated_at = excluded.updated_at`,
-		path, string(kind), hash, salt, now, now)
+		stored, string(kind), hash, salt, now, now)
 	return err
 }
 
@@ -63,15 +75,20 @@ func (db *DB) GetLockConfig(ctx context.Context, path string) (LockConfig, bool,
 	var c LockConfig
 	var kind string
 	var created, updated int64
-	err := db.QueryRowContext(ctx,
-		`SELECT path, kind, hash, salt, created_at, updated_at FROM locks_config WHERE path = ?`,
-		path).Scan(&c.Path, &kind, &c.Hash, &c.Salt, &created, &updated)
+	forms, err := db.forms(path)
+	if err != nil {
+		return LockConfig{}, false, err
+	}
+	err = db.QueryRowContext(ctx,
+		`SELECT path, kind, hash, salt, created_at, updated_at FROM locks_config WHERE path IN (`+placeholders(len(forms))+`)`,
+		forms...).Scan(&c.Path, &kind, &c.Hash, &c.Salt, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LockConfig{}, false, nil
 	}
 	if err != nil {
 		return LockConfig{}, false, err
 	}
+	c.Path = db.dec(c.Path)
 	c.Kind = PathKind(kind)
 	c.CreatedAt = time.Unix(created, 0)
 	c.UpdatedAt = time.Unix(updated, 0)
@@ -82,12 +99,17 @@ func (db *DB) GetLockConfig(ctx context.Context, path string) (LockConfig, bool,
 // unlocked it, so a removed lock cannot be re-entered with a stale
 // session. Descendant locks are left alone.
 func (db *DB) DeleteLockConfig(ctx context.Context, path string) error {
+	forms, err := db.forms(path)
+	if err != nil {
+		return err
+	}
+	in := `(` + placeholders(len(forms)) + `)`
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `DELETE FROM locks_config WHERE path = ?`, path)
+	res, err := tx.ExecContext(ctx, `DELETE FROM locks_config WHERE path IN `+in, forms...)
 	if err != nil {
 		return err
 	}
@@ -98,7 +120,7 @@ func (db *DB) DeleteLockConfig(ctx context.Context, path string) error {
 	if n == 0 {
 		return ErrNoLockConfig
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM lock_sessions WHERE path = ?`, path); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM lock_sessions WHERE path IN `+in, forms...); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -106,8 +128,11 @@ func (db *DB) DeleteLockConfig(ctx context.Context, path string) error {
 
 // LockConfigs returns every stored lock, shortest path first.
 func (db *DB) LockConfigs(ctx context.Context) ([]LockConfig, error) {
+	if db.locked {
+		return nil, crypt.ErrLocked
+	}
 	rows, err := db.QueryContext(ctx,
-		`SELECT path, kind, hash, salt, created_at, updated_at FROM locks_config ORDER BY path`)
+		`SELECT path, kind, hash, salt, created_at, updated_at FROM locks_config`)
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +145,14 @@ func (db *DB) LockConfigs(ctx context.Context) ([]LockConfig, error) {
 		if err := rows.Scan(&c.Path, &kind, &c.Hash, &c.Salt, &created, &updated); err != nil {
 			return nil, err
 		}
+		c.Path = db.dec(c.Path)
 		c.Kind = PathKind(kind)
 		c.CreatedAt = time.Unix(created, 0)
 		c.UpdatedAt = time.Unix(updated, 0)
 		out = append(out, c)
 	}
+	// Sorted here, not in SQL: a sealed path does not sort like its name.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, rows.Err()
 }
 
@@ -175,15 +203,17 @@ func (db *DB) LocksFor(ctx context.Context, target string) ([]LockConfig, error)
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	ph := strings.Repeat("?,", len(paths))
-	ph = ph[:len(ph)-1]
-	args := make([]any, len(paths))
-	for i, p := range paths {
-		args[i] = p
+	var args []any
+	for _, p := range paths {
+		forms, err := db.forms(p)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, forms...)
 	}
 	rows, err := db.QueryContext(ctx,
 		`SELECT path, kind, hash, salt, created_at, updated_at FROM locks_config
-		 WHERE path IN (`+ph+`) ORDER BY length(path)`, args...)
+		 WHERE path IN (`+placeholders(len(args))+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -196,12 +226,18 @@ func (db *DB) LocksFor(ctx context.Context, target string) ([]LockConfig, error)
 		if err := rows.Scan(&c.Path, &kind, &c.Hash, &c.Salt, &created, &updated); err != nil {
 			return nil, err
 		}
+		c.Path = db.dec(c.Path)
 		c.Kind = PathKind(kind)
 		c.CreatedAt = time.Unix(created, 0)
 		c.UpdatedAt = time.Unix(updated, 0)
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Outermost lock first; the sealed form hides the length from SQL.
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i].Path) < len(out[j].Path) })
+	return out, nil
 }
 
 // CreateSession records that path's password was entered, returning the
@@ -209,9 +245,13 @@ func (db *DB) LocksFor(ctx context.Context, target string) ([]LockConfig, error)
 func (db *DB) CreateSession(ctx context.Context, path, token string) (time.Time, error) {
 	now := time.Now()
 	expires := now.Add(SessionTTL).Truncate(time.Second)
-	_, err := db.ExecContext(ctx,
+	stored, err := db.enc(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	_, err = db.ExecContext(ctx,
 		`INSERT INTO lock_sessions(token, path, created_at, expires_at) VALUES (?, ?, ?, ?)`,
-		token, path, now.Unix(), expires.Unix())
+		token, stored, now.Unix(), expires.Unix())
 	return expires, err
 }
 
@@ -219,6 +259,9 @@ func (db *DB) CreateSession(ctx context.Context, path, token string) (time.Time,
 // caller can check coverage without a query per token. Expired rows are
 // ignored.
 func (db *DB) SessionPaths(ctx context.Context, tokens []string) ([]string, error) {
+	if db.locked {
+		return nil, crypt.ErrLocked
+	}
 	if len(tokens) == 0 {
 		return nil, nil
 	}
@@ -241,7 +284,7 @@ func (db *DB) SessionPaths(ctx context.Context, tokens []string) ([]string, erro
 		if err := rows.Scan(&p); err != nil {
 			return nil, err
 		}
-		out = append(out, p)
+		out = append(out, db.dec(p))
 	}
 	return out, rows.Err()
 }

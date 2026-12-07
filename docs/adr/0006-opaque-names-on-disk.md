@@ -49,13 +49,23 @@ as part of the conversion.
    **Exception:** local resource blobs keep their on-disk mtime, because the
    attachment GC ages unreferenced blobs by it; the upload time of an
    attachment therefore stays visible until #209 moves that into the header.
-5. **Metadata stores.** Shipped in #207 (first part): the audit log of an
+5. **Metadata stores.** Shipped in #207 and #212. The audit log of an
    encrypted notebook records the event and the notebook, no path or detail,
    and log lines about its notes print `<redacted>` for the path (the event
-   bus carries a `Redacted` flag for plugins). Still open: `state.db`
-   (identity, locks, upload names), tracked as a sub-task of #207 and
-   planned as a deterministic sealed-path codec (lookup by equality stays
-   possible, rows decode with the key).
+   bus carries a `Redacted` flag for plugins). `state.db` (identity map,
+   edit locks, content locks and their sessions, upload file names) stores
+   names through `crypt.PathCodec`: deterministic sealing (SIV style, the
+   nonce is an HMAC of the padded name, names padded to 32 bytes), so
+   equality lookup and primary keys still work and rows decode with the key.
+   Prefix renames and ordering move into Go for sealed rows. Opening goes
+   through `state.OpenFor(path, root)`, which reads the keyring: unlocked
+   seals, locked fails path operations with `crypt.ErrLocked` (HTTP 423).
+   Enable and decrypt convert the rows as the first conversion unit
+   (idempotent, resumable, followed by `VACUUM` and a WAL truncate, because
+   an UPDATE leaves the old value in unused page space); until a row is
+   converted, lookups match both forms, so a content lock is never missed
+   mid-run. Equal names are visibly equal in the file, which is the price of
+   lookup.
 6. **Git.** Commit messages carry action and actor only (shipped, #206).
    Tree objects hold only opaque ids.
 7. **Recovery.** `noteroot decrypt` restores original names and tree from
