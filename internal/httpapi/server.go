@@ -16,6 +16,7 @@ import (
 	"noteroot/internal/index"
 	"noteroot/internal/integrations"
 	rlog "noteroot/internal/log"
+	"noteroot/internal/login"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/platform"
 	"noteroot/internal/plugins"
@@ -36,7 +37,9 @@ type Server struct {
 	breakers   *notebooks.Breakers
 	recentLogs *rlog.Recent
 	clientErrs *windowLimiter
-	http       *http.Server
+	// sessions holds the login-mode sessions (nil in other modes).
+	sessions *login.Store
+	http     *http.Server
 
 	// transport is shared by every outbound request this server makes to
 	// another service (Karakeep, Slink, S3-compatible storage): nil
@@ -115,6 +118,9 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.encParams = crypt.NewParams
 	s.encCtx, s.encCancel = context.WithCancel(context.Background())
 	s.clientErrs = &windowLimiter{now: time.Now}
+	if cfg.AuthMode == config.AuthLogin {
+		s.sessions = login.NewStore(cfg.SessionIdle, cfg.SessionMax)
+	}
 	if tr, err := cfg.BuildTransport(); err != nil {
 		log.Error("custom TLS transport failed, falling back to default", "err", err)
 	} else {
@@ -134,20 +140,26 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.breakers = notebooks.NewBreakers(cfg.BreakerThreshold, breakerCooldown)
 
 	mux := http.NewServeMux()
+	authMW := s.authMiddleware()
 
 	// Unauthenticated
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.Handle("/", StaticHandler(web.FS))
+	// Login mode (ADR 0005): the sign-in surface is open by design; logout
+	// needs the session it ends.
+	mux.Handle("GET /api/v1/auth/session", http.HandlerFunc(s.authSession))
+	mux.Handle("POST /api/v1/auth/login", Chain(http.HandlerFunc(s.authLogin), CSRF(cfg.PublicOrigin)))
+	mux.Handle("POST /api/v1/auth/logout", Chain(http.HandlerFunc(s.authLogout), authMW, CSRF(cfg.PublicOrigin)))
 
 	// Authenticated
 	auth := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode))
+		return Chain(h, authMW)
 	}
 	// Mutations additionally require a non-form content type and a matching
 	// Origin/Referer — see CSRF.
 	mutating := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode), CSRF(cfg.PublicOrigin))
+		return Chain(h, authMW, CSRF(cfg.PublicOrigin))
 	}
 	// nbAuth and nbMutating are auth/mutating plus the per-notebook
 	// circuit breaker: used for every route that actually touches a
@@ -155,10 +167,10 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// rename, delete — stays on plain auth/mutating below, so a broken
 	// notebook whose breaker has tripped can still be fixed or removed.
 	nbAuth := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode), NotebookBreaker(s.breakers))
+		return Chain(h, authMW, NotebookBreaker(s.breakers))
 	}
 	nbMutating := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode), CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
+		return Chain(h, authMW, CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
 	}
 	// Listing notebooks needs auth like every other route (#134): slugs,
 	// names and lock state describe the user's notes. Behind forward-auth
@@ -214,7 +226,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /n/{slug}/contentlock/lock", nbMutating(s.relockContentLock))
 
 	// Resources (stage 5) — uploads allow multipart via CSRFAllowMultipart.
-	mux.Handle("POST /n/{slug}/resources", Chain(http.HandlerFunc(s.uploadResource), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/resources", Chain(http.HandlerFunc(s.uploadResource), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
 	mux.Handle("POST /n/{slug}/resources/presign", nbMutating(s.presignUpload))
 	mux.Handle("POST /n/{slug}/resources/confirm", nbMutating(s.confirmUpload))
 	mux.Handle("POST /n/{slug}/resources/gc", nbMutating(s.gcResources))
@@ -232,9 +244,9 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/note/export/archive", nbAuth(s.exportNoteArchive))
 	mux.Handle("GET /n/{slug}/export/html", nbAuth(s.exportNotebookHTML))
 	mux.Handle("GET /n/{slug}/export/selection", nbAuth(s.exportSelection))
-	mux.Handle("POST /n/{slug}/import", Chain(http.HandlerFunc(s.importNotebook), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
-	mux.Handle("POST /n/{slug}/import/archive", Chain(http.HandlerFunc(s.importForeignArchive), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
-	mux.Handle("POST /n/{slug}/note/import", Chain(http.HandlerFunc(s.importNoteArchive), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/import", Chain(http.HandlerFunc(s.importNotebook), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/import/archive", Chain(http.HandlerFunc(s.importForeignArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/note/import", Chain(http.HandlerFunc(s.importNoteArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
 
 	// Resumable import/export jobs: large notebooks (many GB of
 	// resources) transfer without holding one HTTP connection open for
@@ -330,7 +342,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/integrations/karakeep/test", auth(s.testKarakeep))
 	mux.Handle("POST /api/v1/integrations/karakeep/archive", mutating(s.archiveWithKarakeep))
 	mux.Handle("POST /api/v1/integrations/slink/upload",
-		Chain(http.HandlerFunc(s.uploadToSlink), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin)))
+		Chain(http.HandlerFunc(s.uploadToSlink), authMW, CSRFAllowMultipart(cfg.PublicOrigin)))
 
 	// Admin health page (#49): a per-notebook summary across every
 	// notebook at once — breaker state, resource usage, global quota.
