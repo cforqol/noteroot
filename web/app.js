@@ -65,6 +65,7 @@ import { renderHelp, isTypingTarget, shortcutFor } from '/lib/help.js';
 import {
   RETENTION_NEVER, normalizeRetention, describeRetention, retentionChoices, daysLeft, sortTrashEntries, trashedNoticeText,
 } from '/lib/trash.js';
+import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/lib/auth.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
@@ -88,6 +89,86 @@ import {
 const $ = (id) => document.getElementById(id);
 const q = (sel) => document.querySelector(sel);
 const qa = (sel) => [...document.querySelectorAll(sel)];
+
+// --- Login mode (#88, ADR 0005) ---
+// The session is an HttpOnly cookie. When the server answers "unauthenticated"
+// the sign-in form opens over the page; once the user signs in, the request
+// that failed is sent again, so an expired session never loses an edit.
+
+function showLoginForm() {
+  return new Promise((resolve) => {
+    const modal = $("login-modal");
+    const form = $("login-form");
+    const err = $("login-error");
+    const user = $("login-user");
+    const pass = $("login-pass");
+    const btn = $("login-submit");
+    if (!modal || !form) { resolve(false); return; }
+    err.hidden = true;
+    modal.hidden = false;
+    (user.value ? pass : user).focus();
+    const onSubmit = async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      const r = await signIn(user.value, pass.value);
+      pass.value = "";
+      btn.disabled = false;
+      if (r.ok) {
+        form.removeEventListener("submit", onSubmit);
+        err.hidden = true;
+        modal.hidden = true;
+        console.info("[auth] signed in");
+        refreshAccount();
+        resolve(true);
+        return;
+      }
+      console.warn("[auth] sign-in refused", { status: r.status });
+      err.textContent = r.message;
+      err.hidden = false;
+      pass.focus();
+    };
+    form.addEventListener("submit", onSubmit);
+  });
+}
+
+const loginGate = makeLoginGate(showLoginForm);
+// The wrapper watches every request until the server says which auth mode
+// it is in; outside login mode it steps aside and fetch is untouched.
+let authWatch = true;
+globalThis.fetch = createAuthFetch(globalThis.fetch.bind(globalThis), loginGate, () => authWatch);
+
+// Show who is signed in (Settings → About) when login mode is on.
+async function refreshAccount() {
+  const s = await fetchSession();
+  if (s.mode !== "login" && s.mode !== "unknown") authWatch = false;
+  const row = $("account-row");
+  if (row) row.hidden = !(s.mode === "login" && s.authenticated);
+  const who = $("account-user");
+  if (who) who.textContent = s.user || "";
+  return s;
+}
+
+refreshAccount().then((s) => {
+  if (s.mode === "login" && !s.authenticated) loginGate();
+});
+
+$("signout")?.addEventListener("click", async () => {
+  const btn = $("signout");
+  btn.disabled = true;
+  if (!(await signOut())) {
+    toast("Could not sign out. Try again.", true);
+    btn.disabled = false;
+    return;
+  }
+  // The offline copies are this browser's own plaintext of the notes.
+  try {
+    if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
+  } catch (e) {
+    console.warn("[auth] could not clear the offline cache on sign-out", e);
+  }
+  console.info("[auth] signed out");
+  window.location.reload();
+});
 
 // --- Mermaid diagram rendering ---
 

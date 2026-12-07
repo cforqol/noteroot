@@ -1466,3 +1466,11 @@ body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !imp
 /* The note pane takes programmatic focus (Tab switch, #10) so the keyboard
    scrolls it; it is not a tab stop and needs no focus ring. */
 #note:focus { outline: none; }
+
+/* Login mode (#88): sign-in form over the page, and the account row. */
+.setting[hidden] { display: none; }
+.login-content { max-width: 380px; margin-top: 12vh; }
+.login-field { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; font-size: 13px; font-weight: 500; }
+.login-field input { width: 100%; }
+.login-error { margin: 12px 0 0; padding: 8px 10px; border-radius: var(--radius); background: var(--danger-bg); color: var(--danger); font-size: 13px; }
+.login-error[hidden] { display: none; }
