@@ -106,6 +106,10 @@ and independent of it.
 
 ## Limitations
 
+File and folder names, tree, sizes and mtimes are addressed by ADR 0006
+(#192); until it ships they remain visible. Autocommit messages no longer
+carry paths for encrypted notebooks (#206).
+
 Still visible by design: file and folder names, tree structure, sizes and
 mtimes; `state.db` (metadata only: paths, upload filenames, content-lock
 hashes and salts, identity map; no note text); plugin and integration

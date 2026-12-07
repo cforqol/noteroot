@@ -155,7 +155,10 @@ func commitMessage(ops []Op) string {
 	if actor == "" {
 		actor = "unknown"
 	}
-	msg := fmt.Sprintf("noteroot: %s %s %s", actor, first.Action, first.Path)
+	msg := fmt.Sprintf("noteroot: %s %s", actor, first.Action)
+	if first.Path != "" {
+		msg += " " + first.Path
+	}
 	if len(ops) > 1 {
 		msg += fmt.Sprintf(" [+%d more]", len(ops)-1)
 	}

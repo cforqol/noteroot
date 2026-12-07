@@ -199,3 +199,19 @@ func TestFlush_errorRetainsPending(t *testing.T) {
 	}
 	_ = f.Close()
 }
+
+// An op without a path (encrypted notebooks, imports) yields a message with
+// no path and no trailing space.
+func TestFlush_messageWithoutPath(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "a.md", "a\n")
+	f := New(dir, testLogger())
+	f.MarkDirty(Op{Action: "write", Actor: "alice"})
+	if err := f.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, dir, "log", "--format=%s", "-1"); got != "noteroot: alice write" {
+		t.Errorf("message = %q", got)
+	}
+	_ = f.Close()
+}

@@ -464,7 +464,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 // markGitDirty records a mutation for coalesced autocommit. It never fails:
 // the write already succeeded, git is recovery.
+//
+// An encrypted notebook's commit messages carry the action and actor only:
+// `git log` is readable on disk, so a path there would leak the very names
+// the encryption is meant to hide (#206).
 func (s *Server) markGitDirty(nb *notebooks.Notebook, op git.Op) {
+	if nb.Manifest.Encrypted() {
+		op.Path = ""
+	}
 	s.gitMu.Lock()
 	defer s.gitMu.Unlock()
 	f, ok := s.git[nb.Manifest.Slug]
