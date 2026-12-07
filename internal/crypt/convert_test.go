@@ -29,8 +29,15 @@ func TestConvertFileEncryptDecrypt(t *testing.T) {
 		t.Fatal("not encrypted")
 	}
 	fi, _ := os.Stat(p)
-	if fi.Mode().Perm() != 0o640 || !fi.ModTime().Equal(old) {
-		t.Fatalf("mode/mtime not preserved: %v %v", fi.Mode().Perm(), fi.ModTime())
+	if fi.Mode().Perm() != 0o640 || !fi.ModTime().Equal(NormalizedTime) {
+		t.Fatalf("mode kept and mtime normalized expected: %v %v", fi.Mode().Perm(), fi.ModTime())
+	}
+	// #208: the real mtime is sealed in the header, and padding hides the size.
+	f, _ := os.Open(p)
+	info, err := Inspect(f, fi.Size(), k)
+	_ = f.Close()
+	if err != nil || !info.Meta.MTime.Equal(old) || info.PlainSize != int64(len(pt)) {
+		t.Fatalf("inspect: %+v %v", info, err)
 	}
 	// idempotent
 	if changed, err := ConvertFile(p, k, true); err != nil || changed {
@@ -42,6 +49,9 @@ func TestConvertFileEncryptDecrypt(t *testing.T) {
 	back, _ := os.ReadFile(p)
 	if !bytes.Equal(back, pt) {
 		t.Fatal("round trip mismatch")
+	}
+	if fi, _ := os.Stat(p); !fi.ModTime().Equal(old) {
+		t.Fatalf("decrypt did not restore the mtime: %v", fi.ModTime())
 	}
 	if changed, err := ConvertFile(p, k, false); err != nil || changed {
 		t.Fatalf("second decrypt: %v %v", changed, err)

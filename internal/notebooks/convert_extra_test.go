@@ -135,7 +135,10 @@ func TestEstimateWithoutResourcesDir(t *testing.T) {
 	}
 	// Encrypted trash notes are measured as plaintext.
 	_ = os.MkdirAll(f.nb.Layout.Trash(), 0o755)
-	var k crypt.Key
+	k, kerr := crypt.Keys.Lookup(f.nb.Layout.Vault()).Require()
+	if kerr != nil {
+		t.Fatal(kerr)
+	}
 	ct, _ := crypt.Seal(k, []byte("12345"))
 	_ = os.WriteFile(filepath.Join(f.nb.Layout.Trash(), "t.md"), ct, 0o644)
 	est, _ = EstimateConversion(f.nb.Layout)

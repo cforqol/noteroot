@@ -252,15 +252,8 @@ func (s *LocalStore) Size(sha string) (int64, error) {
 	if !crypt.Keys.Lookup(s.root).Enabled {
 		return fi.Size(), nil
 	}
-	if f, oerr := os.Open(p); oerr == nil {
-		defer func() { _ = f.Close() }()
-		var hdr [7]byte
-		hn, _ := io.ReadFull(f, hdr[:])
-		if crypt.IsEncrypted(hdr[:hn]) {
-			if n, perr := crypt.PlaintextSize(fi.Size()); perr == nil {
-				return n, nil
-			}
-		}
+	if info, ok := crypt.Keys.Lookup(s.root).InspectFile(p, fi.Size()); ok {
+		return info.PlainSize, nil
 	}
 	return fi.Size(), nil
 }

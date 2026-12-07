@@ -19,7 +19,7 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 
 func TestWriterMidStreamErrorSticks(t *testing.T) {
 	k := testKey(t)
-	w, err := NewWriter(&limitWriter{left: headerLen + 10}, k)
+	w, err := NewWriter(&limitWriter{left: v2Header + 10}, k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestWriterMidStreamErrorSticks(t *testing.T) {
 }
 
 func TestWriterCloseFlushError(t *testing.T) {
-	w, err := NewWriter(&limitWriter{left: headerLen}, testKey(t))
+	w, err := NewWriter(&limitWriter{left: v2Header}, testKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func (e *errReader) Read(p []byte) (int, error) {
 func TestReaderUnderlyingError(t *testing.T) {
 	k := testKey(t)
 	ct, _ := Seal(k, []byte("hello"))
-	r, err := NewReader(io.MultiReader(bytes.NewReader(ct[:headerLen]), &errReader{n: 0}), k)
+	r, err := NewReader(io.MultiReader(bytes.NewReader(ct[:v2Header]), &errReader{n: 0}), k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestReaderUnderlyingError(t *testing.T) {
 func TestReaderEmptyBodyIsDecryptError(t *testing.T) {
 	k := testKey(t)
 	ct, _ := Seal(k, []byte("hello"))
-	r, _ := NewReader(bytes.NewReader(ct[:headerLen]), k)
+	r, _ := NewReader(bytes.NewReader(ct[:v2Header]), k)
 	if _, err := io.ReadAll(r); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("want ErrDecrypt, got %v", err)
 	}

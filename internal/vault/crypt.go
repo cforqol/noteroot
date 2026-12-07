@@ -2,10 +2,10 @@ package vault
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"noteroot/internal/crypt"
 )
@@ -19,7 +19,7 @@ import (
 func (v *Vault) state() crypt.State { return crypt.Keys.Lookup(v.root) }
 
 // encode returns the bytes to store for content.
-func (v *Vault) encode(content []byte) ([]byte, error) {
+func (v *Vault) encode(content []byte, mtime time.Time) ([]byte, error) {
 	st := v.state()
 	if !st.Enabled {
 		return content, nil
@@ -29,7 +29,7 @@ func (v *Vault) encode(content []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer k.Zero()
-	return crypt.Seal(k, content)
+	return crypt.SealMeta(k, content, crypt.Meta{MTime: mtime})
 }
 
 // decode returns the plaintext for stored bytes. Ciphertext without a
@@ -57,24 +57,18 @@ func (v *Vault) ReadFile(abs string) ([]byte, error) {
 	return v.decode(b)
 }
 
-// plainSize maps an on-disk size to the plaintext size.
-func (v *Vault) plainSize(abs string, size int64) int64 {
-	if !v.state().Enabled {
-		return size
+// plainStat maps an on-disk file to its plaintext size and real mtime. An
+// encrypted file's size is a padding bucket and its mtime is normalized, so
+// both come from the sealed header; a locked vault falls back to the disk.
+func (v *Vault) plainStat(abs string, fi os.FileInfo) (int64, time.Time) {
+	info, ok := v.state().InspectFile(abs, fi.Size())
+	if !ok {
+		return fi.Size(), fi.ModTime()
 	}
-	f, err := os.Open(abs)
-	if err != nil {
-		return size
+	if info.Meta.MTime.IsZero() { // version 1: the disk still has the truth
+		return info.PlainSize, fi.ModTime()
 	}
-	defer func() { _ = f.Close() }()
-	hdr := make([]byte, len("NRENC\x00"))
-	if _, err := io.ReadFull(f, hdr); err != nil || !crypt.IsEncrypted(hdr) {
-		return size
-	}
-	if n, err := crypt.PlaintextSize(size); err == nil {
-		return n
-	}
-	return size
+	return info.PlainSize, info.Meta.MTime
 }
 
 // Convert rewrites one note in place as ciphertext (encrypt) or plaintext

@@ -193,8 +193,11 @@ func TestWriterPropagatesErrors(t *testing.T) {
 func TestPlaintextSize(t *testing.T) {
 	k := testKey(t)
 	for _, n := range []int{0, 1, ChunkSize, ChunkSize + 1, 4*ChunkSize + 9} {
-		ct, _ := Seal(k, randBytes(t, n))
-		got, err := PlaintextSize(int64(len(ct)))
+		var buf bytes.Buffer
+		w, _ := newWriter(&buf, k, Meta{}, 1) // size arithmetic is a v1 property
+		_, _ = w.Write(randBytes(t, n))
+		_ = w.Close()
+		got, err := PlaintextSize(int64(buf.Len()))
 		if err != nil || got != int64(n) {
 			t.Fatalf("n=%d: got %d err %v", n, got, err)
 		}

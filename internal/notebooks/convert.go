@@ -161,7 +161,7 @@ func EstimateConversion(l Layout) (Estimate, error) {
 	for _, n := range names {
 		if fi, err := os.Stat(filepath.Join(l.Trash(), n)); err == nil {
 			e.NoteFiles++
-			e.NotesBytes += plainOrRaw(filepath.Join(l.Trash(), n), fi.Size())
+			e.NotesBytes += plainOrRaw(crypt.Keys.Lookup(l.Vault()), filepath.Join(l.Trash(), n), fi.Size())
 		}
 	}
 	if _, err := os.Stat(l.Resources()); err == nil {
@@ -184,17 +184,9 @@ func EstimateConversion(l Layout) (Estimate, error) {
 	return e, nil
 }
 
-func plainOrRaw(path string, size int64) int64 {
-	f, err := os.Open(path)
-	if err != nil {
-		return size
-	}
-	defer func() { _ = f.Close() }()
-	hdr := make([]byte, 6)
-	if n, _ := f.Read(hdr); crypt.IsEncrypted(hdr[:n]) {
-		if p, err := crypt.PlaintextSize(size); err == nil {
-			return p
-		}
+func plainOrRaw(st crypt.State, path string, size int64) int64 {
+	if info, ok := st.InspectFile(path, size); ok {
+		return info.PlainSize
 	}
 	return size
 }

@@ -63,7 +63,8 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		return WriteResult{}, ErrTooLarge
 	}
 
-	stored, err := v.encode(content)
+	written := time.Now()
+	stored, err := v.encode(content, written)
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -123,14 +124,23 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 	}
 	syncDir(parent)
 
-	fi, err := os.Stat(target)
-	if err != nil {
-		return WriteResult{}, err
+	modTime := written
+	if v.state().Enabled {
+		// The real time is sealed in the file; the disk shows none (#208).
+		if err := os.Chtimes(target, crypt.NormalizedTime, crypt.NormalizedTime); err != nil {
+			return WriteResult{}, err
+		}
+	} else {
+		fi, err := os.Stat(target)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		modTime = fi.ModTime()
 	}
 	return WriteResult{
 		Sha:     shaHex(content),
 		Size:    int64(len(content)),
-		ModTime: fi.ModTime(),
+		ModTime: modTime,
 		Created: created,
 	}, nil
 }

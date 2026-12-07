@@ -41,6 +41,14 @@ as part of the conversion.
    from 4 KiB; large attachments to the next 1 MiB) before sealing; the
    padding length is in the header. File mtimes on disk are normalized to a
    fixed epoch; the real value is restored from the header after unlock.
+   Shipped in #208 as format version 2 (`internal/crypt/format2.go`): the
+   header carries a sealed meta block (mtime, path), the plaintext is
+   followed by zero padding and an 8-byte length, and version 1 files stay
+   readable. Plaintext size and the real mtime come from `crypt.Inspect`, so
+   they need the key (a locked notebook shows the disk's values).
+   **Exception:** local resource blobs keep their on-disk mtime, because the
+   attachment GC ages unreferenced blobs by it; the upload time of an
+   attachment therefore stays visible until #209 moves that into the header.
 5. **Metadata stores.** `state.db` path and upload-name columns and the
    audit log store keyed hashes or sealed values for encrypted notebooks;
    logs never print a path from an encrypted notebook (#207).

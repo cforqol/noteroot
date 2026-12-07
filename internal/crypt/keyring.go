@@ -2,6 +2,8 @@ package crypt
 
 import (
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"sync"
 )
@@ -24,6 +26,27 @@ func (s State) Require() (Key, error) {
 		return Key{}, ErrLocked
 	}
 	return *s.Key, nil
+}
+
+// InspectFile returns the plaintext size and sealed metadata of the file at
+// path (whose on-disk size is size) when it is encrypted and the key is
+// loaded. ok is false for a plain file, a locked root or an unreadable one,
+// and the caller then falls back to what the disk shows.
+func (s State) InspectFile(path string, size int64) (info Info, ok bool) {
+	if !s.Enabled || s.Key == nil {
+		return Info{}, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return Info{}, false
+	}
+	defer func() { _ = f.Close() }()
+	var hdr [len("NRENC\x00")]byte
+	if n, _ := io.ReadFull(f, hdr[:]); !IsEncrypted(hdr[:n]) {
+		return Info{}, false
+	}
+	info, err = Inspect(f, size, *s.Key)
+	return info, err == nil
 }
 
 // Keyring holds unlocked notebook keys in memory only. Keys are never

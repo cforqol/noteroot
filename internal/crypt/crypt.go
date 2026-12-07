@@ -3,7 +3,8 @@
 // It is distinct from internal/lock, which is only a UI gate. Here the
 // bytes written to disk are ciphertext.
 //
-// File format (version 1):
+// File format (version 2 is written, version 1 stays readable; see
+// format2.go for the header, padding and trailer):
 //
 //	magic "NRENC\0" | version (1) | nonce prefix (16) | chunk*
 //
@@ -30,6 +31,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -39,7 +41,7 @@ const (
 	// ChunkSize is the plaintext size of every chunk but the last.
 	ChunkSize = 64 * 1024
 
-	version    = 1
+	version    = 2
 	prefixLen  = 16
 	tagLen     = chacha20poly1305.Overhead
 	headerLen  = 6 + 1 + prefixLen // magic + version + nonce prefix
@@ -85,8 +87,9 @@ func IsEncrypted(b []byte) bool {
 	return len(b) >= len(magic) && bytes.Equal(b[:len(magic)], magic)
 }
 
-// PlaintextSize returns the plaintext length of an encrypted file of the
-// given on-disk size, without reading it.
+// PlaintextSize returns the plaintext length of a version 1 encrypted file
+// of the given on-disk size, without reading it. Version 2 files are padded;
+// use Inspect for those.
 func PlaintextSize(ctSize int64) (int64, error) {
 	body := ctSize - int64(headerLen)
 	if body < tagLen {
@@ -137,28 +140,48 @@ type Writer struct {
 	prefix  []byte
 	buf     []byte
 	counter uint64
+	total   int64
+	version byte
 	closed  bool
 	err     error
 }
 
 // NewWriter writes the file header to w and returns an encrypting Writer.
+// The sealed mtime is the current time.
 func NewWriter(w io.Writer, k Key) (*Writer, error) {
+	return NewWriterMeta(w, k, Meta{MTime: time.Now()})
+}
+
+// NewWriterMeta is NewWriter with explicit sealed metadata.
+func NewWriterMeta(w io.Writer, k Key, m Meta) (*Writer, error) {
+	return newWriter(w, k, m, version)
+}
+
+func newWriter(w io.Writer, k Key, m Meta, ver byte) (*Writer, error) {
 	aead, err := newAEAD(k)
 	if err != nil {
 		return nil, err
 	}
-	header := make([]byte, 0, headerLen)
+	header := make([]byte, 0, headerLen+2+metaUnit+tagLen)
 	header = append(header, magic...)
-	header = append(header, version)
+	header = append(header, ver)
 	prefix := make([]byte, prefixLen)
 	if _, err := rand.Read(prefix); err != nil {
 		return nil, err
 	}
 	header = append(header, prefix...)
+	if ver >= 2 {
+		mb, err := encodeMeta(m)
+		if err != nil {
+			return nil, err
+		}
+		header = binary.BigEndian.AppendUint16(header, uint16(len(mb)+tagLen))
+		header = aead.Seal(header, metaNonce(prefix), mb, header)
+	}
 	if _, err := w.Write(header); err != nil {
 		return nil, err
 	}
-	return &Writer{w: w, aead: aead, header: header, prefix: prefix, buf: make([]byte, 0, ChunkSize)}, nil
+	return &Writer{w: w, aead: aead, header: header, prefix: prefix, version: ver, buf: make([]byte, 0, ChunkSize)}, nil
 }
 
 func (e *Writer) flush(final bool) error {
@@ -172,6 +195,12 @@ func (e *Writer) flush(final bool) error {
 // Write buffers p, emitting a chunk whenever a full one is known not to
 // be the last.
 func (e *Writer) Write(p []byte) (int, error) {
+	n, err := e.put(p)
+	e.total += int64(n)
+	return n, err
+}
+
+func (e *Writer) put(p []byte) (int, error) {
 	if e.closed {
 		return 0, errors.New("crypt: write after close")
 	}
@@ -207,8 +236,36 @@ func (e *Writer) Close() error {
 	if e.err != nil {
 		return e.err
 	}
+	if e.version >= 2 {
+		if e.err = e.padAndTrail(); e.err != nil {
+			return e.err
+		}
+	}
 	e.err = e.flush(true)
 	return e.err
+}
+
+// padAndTrail appends zero padding up to the size bucket and the plaintext
+// length, so the final chunk is never empty.
+func (e *Writer) padAndTrail() error {
+	pad := bucket(e.total+trailerLen) - e.total - trailerLen
+	e.closed = false
+	defer func() { e.closed = true }()
+	zeros := make([]byte, ChunkSize)
+	for pad > 0 {
+		n := int64(len(zeros))
+		if n > pad {
+			n = pad
+		}
+		if _, err := e.put(zeros[:n]); err != nil {
+			return err
+		}
+		pad -= n
+	}
+	var tr [trailerLen]byte
+	binary.BigEndian.PutUint64(tr[:], uint64(e.total))
+	_, err := e.put(tr[:])
+	return err
 }
 
 // Reader decrypts and authenticates a stream produced by Writer.
@@ -221,7 +278,14 @@ type Reader struct {
 	out     []byte
 	done    bool
 	err     error
+	version byte
+	meta    Meta
+	emitted int64
+	pend    []byte
 }
+
+// Meta returns the sealed metadata (zero for version 1 files).
+func (d *Reader) Meta() Meta { return d.meta }
 
 // NewReader reads and validates the header from r.
 func NewReader(r io.Reader, k Key) (*Reader, error) {
@@ -229,19 +293,13 @@ func NewReader(r io.Reader, k Key) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	header := make([]byte, headerLen)
-	if _, err := io.ReadFull(r, header); err != nil {
-		return nil, ErrNotEncrypted
-	}
-	if !IsEncrypted(header) {
-		return nil, ErrNotEncrypted
-	}
-	if header[len(magic)] != version {
-		return nil, ErrVersion
+	header, prefix, ver, m, err := readHeader(r, aead)
+	if err != nil {
+		return nil, err
 	}
 	return &Reader{
 		r: bufio.NewReaderSize(r, ChunkSize+tagLen+1), aead: aead,
-		header: header, prefix: header[len(magic)+1:],
+		header: header, prefix: prefix, version: ver, meta: m,
 	}, nil
 }
 
@@ -267,8 +325,34 @@ func (d *Reader) next() error {
 		return ErrDecrypt
 	}
 	d.counter++
-	d.out = pt
-	d.done = final
+	if d.version < 2 {
+		d.out = pt
+		d.done = final
+		return nil
+	}
+	// Version 2: zero padding and the length trailer follow the data. They
+	// are at most maxHoldback bytes, so nothing is released until that much
+	// newer plaintext is buffered or the final chunk reveals the length.
+	d.pend = append(d.pend, pt...)
+	if !final {
+		if rel := len(d.pend) - maxHoldback; rel > 0 {
+			d.out = d.pend[:rel:rel]
+			d.pend = d.pend[rel:]
+			d.emitted += int64(rel)
+		}
+		return nil
+	}
+	if len(d.pend) < trailerLen {
+		return ErrDecrypt
+	}
+	total := int64(binary.BigEndian.Uint64(d.pend[len(d.pend)-trailerLen:]))
+	here := total - d.emitted
+	if here < 0 || here > int64(len(d.pend)-trailerLen) {
+		return ErrDecrypt
+	}
+	d.out = d.pend[:here:here]
+	d.pend = nil
+	d.done = true
 	return nil
 }
 
@@ -294,19 +378,7 @@ func (d *Reader) Read(p []byte) (int, error) {
 
 // Seal encrypts plaintext into a complete encrypted file.
 func Seal(k Key, plaintext []byte) ([]byte, error) {
-	var buf bytes.Buffer
-	buf.Grow(headerLen + len(plaintext) + tagLen*(len(plaintext)/ChunkSize+1))
-	w, err := NewWriter(&buf, k)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := w.Write(plaintext); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return SealMeta(k, plaintext, Meta{MTime: time.Now()})
 }
 
 // Open authenticates and decrypts a complete encrypted file.
@@ -405,7 +477,7 @@ func (p Params) Unlock(password []byte) (Key, error) {
 //
 // The new contents are written to a temp file in the same directory,
 // fsynced and renamed over the original, so a crash leaves either the old
-// or the new file, never a mix. Mode and mtime are preserved. A failed
+// or the new file, never a mix. Mode is preserved; the real mtime moves into the header and back. A failed
 // authentication leaves the original untouched.
 func ConvertFile(path string, k Key, encrypt bool) (changed bool, err error) {
 	src, err := os.Open(path)
@@ -436,8 +508,11 @@ func ConvertFile(path string, k Key, encrypt bool) (changed bool, err error) {
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
 
+	// Encrypted files carry no real mtime on disk (ADR 0006); decrypting
+	// puts back the one sealed in the header, or the disk's for version 1.
+	mtime := fi.ModTime()
 	if encrypt {
-		w, werr := NewWriter(tmp, k)
+		w, werr := NewWriterMeta(tmp, k, Meta{MTime: fi.ModTime()})
 		if werr == nil {
 			_, werr = io.Copy(w, src)
 			if werr == nil {
@@ -450,6 +525,9 @@ func ConvertFile(path string, k Key, encrypt bool) (changed bool, err error) {
 		r, err = NewReader(src, k)
 		if err == nil {
 			_, err = io.Copy(tmp, r)
+			if err == nil && !r.Meta().MTime.IsZero() {
+				mtime = r.Meta().MTime // sealed by a version 2 file
+			}
 		}
 	}
 	if err != nil {
@@ -467,7 +545,10 @@ func ConvertFile(path string, k Key, encrypt bool) (changed bool, err error) {
 	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	if err := os.Chtimes(tmpName, fi.ModTime(), fi.ModTime()); err != nil {
+	if encrypt {
+		mtime = NormalizedTime
+	}
+	if err := os.Chtimes(tmpName, mtime, mtime); err != nil {
 		return false, err
 	}
 	if err := os.Rename(tmpName, path); err != nil {

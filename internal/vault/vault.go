@@ -43,7 +43,8 @@ func (v *Vault) Stat(rel string) (int64, time.Time, error) {
 		}
 		return 0, time.Time{}, err
 	}
-	return v.plainSize(abs, fi.Size()), fi.ModTime(), nil
+	size, mtime := v.plainStat(abs, fi)
+	return size, mtime, nil
 }
 
 // Read returns the contents of a vault-relative path.
@@ -171,11 +172,12 @@ func (v *Vault) Tree() (*Node, error) {
 		if err != nil {
 			return nil
 		}
+		size, mtime := v.plainStat(abs, fi)
 		parent.Children = append(parent.Children, &Node{
 			Name:    d.Name(),
 			Path:    rel,
-			Size:    v.plainSize(abs, fi.Size()),
-			ModTime: fi.ModTime().Unix(),
+			Size:    size,
+			ModTime: mtime.Unix(),
 		})
 		return nil
 	})

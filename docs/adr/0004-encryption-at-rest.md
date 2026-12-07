@@ -24,7 +24,9 @@ unlocked the notebook.
 Opt-in, **per notebook**, from Settings → Encryption. Not the content lock,
 and independent of it.
 
-- **Format** (`internal/crypt`): `NRENC\0` magic, version byte `1`, 16-byte
+- **Format** (`internal/crypt`; version `2` since #208, see ADR 0006, adds a
+  sealed meta block and size padding, version `1` stays readable):
+  `NRENC\0` magic, version byte `1`, 16-byte
   random nonce prefix, then 64 KiB plaintext chunks each sealed with
   XChaCha20-Poly1305. The chunk nonce is the prefix plus the chunk counter;
   the AAD is the header plus a final-chunk flag, so reordering, truncation
