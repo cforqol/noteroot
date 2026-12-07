@@ -373,6 +373,14 @@ make check     # fmt, vet, lint, test, vuln
 make help      # list targets
 ```
 
+### Versioning
+
+The version is build metadata with a single source of truth, `internal/version/VERSION` (e.g. `0.3.0+1`): the milestone `X.Y.Z` plus a build counter `N` that is bumped in each behaviour-changing commit and never reset. The final `chore(release)` commit strips `+N`, so release builds carry the bare `X.Y.Z`. Dev builds report `X.Y.Z+N-<hash5>` (`hash5` = last 5 characters of HEAD), stamped by `make build`, `make docker-build` and `make docker-up` via `-ldflags` into `version.V`; an empty `V` falls back to the `VERSION` file. (It no longer comes from `git describe`.)
+
+- The Makefile exports `APP_VERSION` (full string) and `APP_BUILD_NUMBER` (`N`); the server also exports both to its own environment at startup and logs a `version` line (`version`, `build`).
+- Shown in `noteroot --version`, the `version` field of `/healthz` and `/readyz`, the diagnostics bundle and Settings → About.
+- Docker: build arg `VERSION`, image label `org.opencontainers.image.version`, and compose image tag `noteroot:<version with + written as _>` (`NOTEROOT_IMAGE_TAG`, default `latest`).
+
 ## Configuration
 
 All configuration is environment variables.

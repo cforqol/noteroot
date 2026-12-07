@@ -756,6 +756,22 @@ is a transient one-probe window entered only by an actual request, not a
 readable third state) and quota usage, plus a global quota summary line
 (§6) when enabled. Also planned: alerts, remote backup targets.
 
+**Versioning** (#198) — build metadata, not `git describe`. The single
+source of truth is `internal/version/VERSION` (e.g. `0.3.0+1`: milestone
+`X.Y.Z` plus a build counter `N`, bumped in each behaviour-changing commit and
+never reset; the final `chore(release)` commit strips `+N`). `version.V` is
+stamped by `make build`, `make docker-build` and `make docker-up` through
+`-ldflags` with `X.Y.Z+N-<hash5>` (`hash5` = last 5 characters of HEAD); when
+`V` is empty the package falls back to the `VERSION` file. The Makefile exports
+`APP_VERSION` (full string) and `APP_BUILD_NUMBER` (`N`); at startup the server
+exports both to its own environment too and logs a `version` line (attrs
+`version`, `build`). The value is shown by `noteroot --version`, the `version`
+field of `/healthz` and `/readyz`, the diagnostics bundle and Settings → About.
+Docker: build arg `VERSION`, label `org.opencontainers.image.version`, and the
+compose image tag `noteroot:<version with + written as _>`
+(`NOTEROOT_IMAGE_TAG`, default `latest`). Release builds carry the bare
+`X.Y.Z`.
+
 **Logging** (#132) — structured JSON via `log/slog`, one line per record on
 stdout; `NOTEROOT_LOG_LEVEL` (`debug`/`info`/`warn`/`error`) sets the
 threshold, and an invalid value logs a Warn and falls back to `info` rather

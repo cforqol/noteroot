@@ -21,6 +21,14 @@ routes, which are not a stable interface.
 Writes are attributed to the credential (`token:<name>`) in the audit trail
 and on the event bus.
 
+## Health and version
+
+`GET /healthz` and `GET /readyz` are unauthenticated and carry a `version`
+field: the build version string (#198). A release build reports the bare
+`X.Y.Z`; a dev build reports `X.Y.Z+N-<hash5>` (milestone, build counter,
+last 5 characters of HEAD), e.g. `0.3.0+1-1aae3`. The same value appears in
+`noteroot --version`, the diagnostics bundle and Settings → About.
+
 ## Scopes
 
 `resource:action[:qualifier]`, space or comma separated. `*` may replace the

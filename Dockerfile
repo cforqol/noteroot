@@ -6,10 +6,14 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-ARG VERSION=dev
+ARG VERSION=
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/version.V=${VERSION}" -o /out/noteroot ./cmd/noteroot
 
 FROM alpine:3.22
+
+# Same string the binary reports: X.Y.Z+N-<hash5> (empty = VERSION file).
+ARG VERSION=
+LABEL org.opencontainers.image.version="${VERSION}"
 
 # git        - vault autocommits and backup bundles shell out to it.
 # ffmpeg     - ffprobe/ffmpeg for image, video and audio transforms.

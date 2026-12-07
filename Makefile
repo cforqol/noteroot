@@ -9,8 +9,14 @@
 BIN  := bin/noteroot
 PKG  := ./cmd/noteroot
 DATA := $(NOTEROOT_DATA_DIR)
-# Stamped into internal/version.V; dev builds fall back to "dev".
-VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
+# Version = the VERSION file ("X.Y.Z+N", the single source of truth) plus
+# the last 5 characters of HEAD: "X.Y.Z+N-<hash5>". Stamped into
+# internal/version.V and exported as APP_VERSION / APP_BUILD_NUMBER.
+VERSION_SRC := $(strip $(shell cat internal/version/VERSION))
+HASH5       := $(shell git rev-parse HEAD 2>/dev/null | rev | cut -c1-5 | rev)
+VERSION     ?= $(VERSION_SRC)$(if $(HASH5),-$(HASH5))
+export APP_VERSION      := $(VERSION)
+export APP_BUILD_NUMBER := $(word 2,$(subst +, ,$(word 1,$(subst -, ,$(VERSION_SRC)))))
 # Compose CLI: v2 plugin by default; set COMPOSE=docker-compose for v1.
 COMPOSE ?= docker compose
 
@@ -101,11 +107,11 @@ data-wipe: guard
 
 ## docker-build: build the container image
 docker-build:
-	NOTEROOT_VERSION=$(VERSION) $(COMPOSE) -f deploy/compose.yaml build
+	NOTEROOT_VERSION=$(VERSION) NOTEROOT_IMAGE_TAG=$(subst +,_,$(VERSION)) $(COMPOSE) -f deploy/compose.yaml build
 
 ## docker-up: start the stack
 docker-up:
-	$(COMPOSE) -f deploy/compose.yaml up -d --build
+	NOTEROOT_VERSION=$(VERSION) NOTEROOT_IMAGE_TAG=$(subst +,_,$(VERSION)) $(COMPOSE) -f deploy/compose.yaml up -d --build
 
 ## docker-down: stop the stack
 docker-down:

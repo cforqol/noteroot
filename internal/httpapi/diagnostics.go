@@ -111,7 +111,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildDiagnosticsReport(ctx context.Context, nb *notebooks.Notebook) diagnosticsReport {
 	report := diagnosticsReport{
 		GeneratedAt: time.Now().UTC(),
-		Version:     version.V,
+		Version:     version.String(),
 		GoVersion:   runtime.Version(),
 		OS:          runtime.GOOS,
 		Arch:        runtime.GOARCH,
@@ -240,7 +240,7 @@ th { background: #f4f4f4; }
 %s</tbody>
 </table>
 </body>
-</html>`, html.EscapeString(version.V), globalLine, rowsHTML.String())
+</html>`, html.EscapeString(version.String()), globalLine, rowsHTML.String())
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

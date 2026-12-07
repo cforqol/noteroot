@@ -712,7 +712,9 @@ expired** applies the schedule right now — it does not replace it — while
 
 The build version shows beside *noteroot* in the top bar and in
 Settings → *About*, read once from `GET /healthz` (`version` field;
-`noteroot --version` prints the same value on the command line).
+`noteroot --version` prints the same value on the command line). Dev builds
+read `X.Y.Z+N-<hash5>`; release builds the bare `X.Y.Z` (see README,
+"Versioning").
 
 ## HTTP API (session surface)
 

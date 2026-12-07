@@ -6,8 +6,10 @@ services:
       context: ..
       dockerfile: Dockerfile
       args:
-        VERSION: ${NOTEROOT_VERSION:-dev}
-    image: noteroot:0.1.0
+        VERSION: ${NOTEROOT_VERSION:-}
+    # Docker tags cannot hold "+": make docker-build tags the image with
+    # the build version, "+" written as "_" (0.3.0_1-abcd5).
+    image: noteroot:${NOTEROOT_IMAGE_TAG:-latest}
     restart: unless-stopped
     # Bind to localhost only. To expose through a reverse proxy,
     # remove the port mapping and let the proxy reach the container

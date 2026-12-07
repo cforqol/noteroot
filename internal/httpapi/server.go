@@ -497,7 +497,7 @@ func (s *Server) resolveWikilink(nb *notebooks.Notebook, target string) (string,
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.V, "timezone": serverTimezone()})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.String(), "timezone": serverTimezone()})
 }
 
 // serverTimezone reports the IANA zone name the server itself runs in, so
@@ -520,7 +520,7 @@ func serverTimezone() string {
 func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "ready",
-		"version":   version.V,
+		"version":   version.String(),
 		"notebooks": len(s.reg.List()),
 	})
 }

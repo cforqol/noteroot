@@ -89,8 +89,8 @@ func TestHealthAndReady_reportVersion(t *testing.T) {
 		var resp map[string]any
 		decodeJSON(t, rec, &resp)
 		v, _ := resp["version"].(string)
-		if v != version.V {
-			t.Errorf("%s version = %q, want %q", path, v, version.V)
+		if v != version.String() {
+			t.Errorf("%s version = %q, want %q", path, v, version.String())
 		}
 	}
 }

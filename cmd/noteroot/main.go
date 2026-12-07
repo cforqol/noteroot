@@ -21,7 +21,7 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
-		fmt.Println(version.V)
+		fmt.Println(version.String())
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "decrypt" {
@@ -41,6 +41,13 @@ func fatal(w io.Writer, err error) {
 	slog.New(slog.NewJSONHandler(w, nil)).Error("fatal", "err", err)
 }
 
+// announceVersion logs the running version and exports it as
+// APP_VERSION / APP_BUILD_NUMBER. Neither holds a secret.
+func announceVersion(logger *slog.Logger) {
+	version.SetEnv(os.Setenv)
+	logger.Info("version", "version", version.String(), "build", version.BuildNumber())
+}
+
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -50,6 +57,7 @@ func run() error {
 		return err
 	}
 	logger := log.New(cfg.LogLevel)
+	announceVersion(logger)
 
 	reg, problems := notebooks.Open(cfg.DataDir)
 	for _, p := range problems {
