@@ -520,8 +520,9 @@ Architecture decisions live in `docs/adr/`:
 - `0004` — per-notebook encryption at rest
 - `0005` — single-user `login` auth mode (#88)
 - `0006` — opaque names, sizes and metadata for encrypted notebooks (#192)
+- `0007` — S3 as the durable store, local disk as a disposable cache (#225; implementation #226-#233)
 
-#149 (offline editing) also called its ADR "0005"; it must take another number.
+#149 (offline editing) and #178 (plugins) take the next free ADR number.
 
 Full reference: `docs/architecture.md`. Also `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 

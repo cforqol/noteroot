@@ -786,6 +786,14 @@ staged data, enables encryption and asserts no file or git object contains
 it); jest unit tests in
 `web/__tests__/unit/encryption.test.js`.
 
+## 12b. Planned: S3 as durable store
+
+Design only, not implemented yet: S3 becomes the durable source of truth and
+the local disk a disposable cache (write-through, read-only when S3 fails, git
+history shipped as bundles, store identity marker). See
+[ADR 0007](adr/0007-s3-durable-store-local-cache.md) (#225); implementation
+in #226-#233. Today only attachment blobs can be S3-backed (§6).
+
 ## 13–15. Security, operations, future
 
 Strict sanitizer, CSRF enforcement, path/Origin allowlists, and

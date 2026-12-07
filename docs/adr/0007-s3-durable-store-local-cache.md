@@ -1,0 +1,187 @@
+# ADR 0007 — S3 as the durable store, local disk as a disposable cache
+
+**Status:** accepted (design; implementation in #226-#233)
+**Date:** 2026-12
+**Issue:** #225. Decision records: #223, #224. Organizes #105, #108, #46.
+Builds on ADR 0002 (rebuildable state), ADR 0003 (local storage; its
+"offload to object storage later" note), ADR 0004 and ADR 0006 (sealed,
+opaque files).
+
+## Context
+
+Today only attachment blobs can live in S3 (`resources.Store`, `LocalStore`
+and `S3Store`). Notes, trash, folder prefs, git history and the three sqlite
+databases (`state.db`, `index.db`, `platform.db`) are always local. The goal
+behind S3 is to reduce what is kept on the local filesystem. A half-and-half
+design has several sources of truth and no failure story: what happens when
+S3 is disabled (#223), stops working mid-operation (#224), is switched or
+repointed (#105), or when backups go offsite (#46)?
+
+Constraints found in the code: each notebook's `vault/` is a real git working
+directory driven by the `git` binary; the sqlite databases run in WAL mode;
+writes are tmp-then-rename with in-process locks. None of these can live on
+object storage directly. Encrypted notebooks (ADR 0006) already seal every
+file independently under an opaque id, so each file is object-shaped.
+
+## Decision
+
+**S3 is the durable source of truth; the local disk is a disposable cache.**
+The target is not "no files locally" but "the local disk can be wiped and
+nothing is lost". Single instance only for now (multi-instance: #233).
+
+### Rejected alternatives
+
+- **Local primary, S3 replica.** Simple, and S3 failure becomes replication
+  lag, but S3 can then never be the only copy, which defeats the purpose.
+- **Silent fallback to local storage when S3 fails, sync back later.**
+  Creates two sources of truth and needs an ordered, idempotent outbox with
+  conflict rules (the offline-editing problem, #148). Rejected for v1.
+- **S3 object versioning instead of git.** Diffs and history are user
+  facing and work today; versioning is backend dependent and untested here.
+- **Requiring conditional writes, versioning or object lock.** Not portable
+  across S3-compatible backends.
+
+### Backend portability rules
+
+- Tested backend: **MinIO**. Others are best effort and documented (#232).
+- Allowed operations only: PUT, GET, HEAD, DELETE, LIST v2, SigV4, path-style
+  or virtual-host addressing chosen by config.
+- No reliance on bucket versioning, conditional writes (`If-Match`,
+  `If-None-Match`) or object lock. Conditional writes may be used only when a
+  startup capability probe shows the backend supports them; code must work
+  without them.
+- Server-side encryption stays optional (ADR 0004: ciphertext is shipped
+  as is for encrypted notebooks).
+
+### Key scheme
+
+```
+<store>/<notebook>/vault/<ab>/<id>      note (plain notebooks: vault path)
+<store>/<notebook>/trash/<id>           trash entry (+ sealed <id>.json)
+<store>/<notebook>/blobs/<sha>          attachment (content addressed)
+<store>/<notebook>/git/<seq>-<head>.bundle   incremental git bundle
+<store>/<notebook>/git/manifest         ordered list of bundles
+<store>/<notebook>/meta/...             folder prefs, notebook.toml
+<store>/.noteroot-store                 marker object (below)
+```
+
+`<store>` is the store id, `<notebook>` the notebook id, `<ab>` the first two
+hex characters of `<id>`. This replaces today's bare-sha, bucket-wide keys
+and adds the missing per-notebook prefix. Encrypted notebooks use the ADR 0006
+ids unchanged. Plain notebooks keep their vault-relative paths as keys.
+
+### Write and read path
+
+- **Write-through:** a write is acknowledged only after S3 accepted it, then
+  the local cache is updated. Objects are written whole, never patched.
+- **Read:** served from the local cache; a miss reads through to S3 and fills
+  the cache. The cache may be evicted at will.
+- **Ordering:** content first, manifest last, so a crash leaves orphans that
+  reconcile removes, never a manifest pointing at a missing object.
+
+### Git history
+
+Git stays (diffs and history are user facing). The repo lives locally as a
+cache and is shipped to S3 as incremental `git bundle`s:
+
+- after commits on a debounce of about 30 s and on graceful shutdown, ship a
+  bundle of the new commits as `git/<seq>-<head>.bundle`, then update the
+  manifest (written last);
+- a periodic full bundle replaces the chain; old bundles are deleted only
+  after the new manifest is in place;
+- restore on an empty disk: clone from the bundles in manifest order, then
+  commit the current state if the head is behind the notes;
+- encrypted notebooks: the bundle holds sealed blobs, so it is ciphertext;
+- a failed ship is retried with backoff; the loss window is the most recent
+  history only, notes themselves are already durable (write-through).
+
+### Store identity and configuration changes
+
+- A **store id** is generated once and kept in the marker object
+  `.noteroot-store` together with the format version and the key fingerprint
+  (a hash of the notebook key id, never key material). The local config keeps
+  the id it expects.
+- On startup and on config change the marker is read. A different endpoint,
+  bucket or prefix, or a marker with another store id or fingerprint, is
+  **never** adopted silently. The owner chooses:
+  1. **Migrate:** copy everything to the new location, verify, then switch
+     (#105).
+  2. **Start fresh:** the new location starts empty and receives the local
+     data.
+  3. **Attach:** the location already holds a vault; show a diff and require
+     an explicit merge or abort.
+- The old location is never deleted automatically; the UI says what remains.
+- Divergent histories are never auto-merged.
+
+### Rebuildable and non-rebuildable state
+
+| State | Handling |
+| --- | --- |
+| `index.db`, `state.db` | rebuilt from S3 on a fresh disk (ADR 0002) |
+| `.nr-manifest` | rebuilt by header scan (ADR 0006) |
+| `platform.db` (plugin KV, secrets, audit, tokens) | not rebuildable; snapshot to S3 (#230) |
+| login sessions, keyring | in memory only, unchanged |
+
+### Failure behaviour (answers #224, for the S3-primary mode)
+
+1. **Detection:** per-call errors plus the health re-probe of #193. A
+   failing S3 flips to disabled after N consecutive failures and back only
+   after M consecutive successes, with exponential backoff, so it does not
+   flap. N and M are configurable with sane defaults.
+2. **In-flight operations:** fail fast with a typed error and a clear
+   message; no local spooling or replay. Idempotent keys (content addressed
+   or id keyed) make a client retry safe. Presigned uploads that fail leave
+   no journal entry that blocks a retry.
+3. **Failover:** none to local storage. The notebook goes **read-only**; the
+   cache keeps serving reads. Conversion jobs (ADR 0006) are resumable and
+   pause until S3 is back.
+4. **Data safety:** content before manifest, so no object is referenced
+   before it exists; orphans are listed and removed by reconcile after
+   recovery (extends `resources_reconcile.go`); no acknowledged write is ever
+   lost.
+5. **User feedback:** a visible banner with the reason, error messages
+   without presigned URLs or credentials (redacted before logging), log lines
+   carry the request id, levels per the logging standard.
+6. **Backups (#46):** an offsite backup that fails is retried with backoff,
+   reported in the status and the log, and never silently skipped; backups
+   reuse the key scheme and marker.
+
+### Decision for #223
+
+A disabled or failing S3 **gates storage by making the notebook read-only**.
+There is no fallback to local. When S3 is not configured, nothing is probed
+and nothing is gated.
+
+## Consequences
+
+- Large change: an object-store interface, write-through vault, store
+  identity, git bundle shipping and a `platform.db` snapshot. Delivered in
+  #226-#232.
+- Writes depend on S3 latency and availability; reads do not.
+- A local disk loss with S3 intact loses nothing except unshipped git
+  history.
+- Operators must not point two instances at one store (single instance
+  assumption, #233).
+- Residual: S3 object names and sizes follow ADR 0006's padding for
+  encrypted notebooks; plain notebooks expose vault paths to the bucket
+  operator, so use an encrypted notebook or SSE where that matters.
+
+## Downstream tickets and scope changes
+
+| Ticket | Role / change |
+| --- | --- |
+| #226 | object-store interface (`Put/Get/Head/Delete/List`), per-notebook key prefix; generalizes `resources.Store` |
+| #227 | vault, trash and drafts behind it with write-through and cache (#108); drafts have no caller today, so wire or drop them |
+| #228 | store id, marker, migrate / start fresh / attach (#105) |
+| #229 | git bundles, manifest, compaction, restore; failure-injection tests |
+| #230 | `platform.db` snapshot |
+| #231 | read-only mode and banner (closes #223, and #224 with #229's tests) |
+| #232 | capability probe, MinIO fixture, compatibility doc |
+| #233 | multi-instance: writer lease, shared cache, sessions, locks (future) |
+| #46 | reuse key scheme and marker |
+
+## Open points
+
+- Defaults for N, M and the backoff, to be tuned in #231.
+- Cache size and eviction policy (#227).
+- Bundle compaction cadence (#229).
