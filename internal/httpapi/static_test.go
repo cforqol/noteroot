@@ -64,7 +64,8 @@ func TestStaticHandlerETagDiffersPerContent(t *testing.T) {
 	if get("/app.js") == get("/lib/a.js") {
 		t.Fatal("different files share an ETag")
 	}
-	if get("/app.js") != get("/app.js") {
+	first := get("/app.js")
+	if second := get("/app.js"); first != second {
 		t.Fatal("ETag is not stable across requests")
 	}
 }

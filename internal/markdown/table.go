@@ -208,12 +208,8 @@ func isDelimiterLine(line string) bool {
 }
 
 func isDelimiterCell(cell string) bool {
-	if strings.HasPrefix(cell, ":") {
-		cell = cell[1:]
-	}
-	if strings.HasSuffix(cell, ":") {
-		cell = cell[:len(cell)-1]
-	}
+	cell = strings.TrimPrefix(cell, ":")
+	cell = strings.TrimSuffix(cell, ":")
 	if cell == "" {
 		return false
 	}
