@@ -439,8 +439,9 @@ Two different things, kept apart on purpose:
   `.notebook/integrations/` and `.notebook/hooks/` TOML files, and secrets in
   platform.db. Today: outbound and inbound HMAC webhooks, Karakeep, Slink and
   S3 (routes `/api/v1/integrations/*`, `/n/{slug}/integrations`,
-  `/hooks/{slug}/{name}`). Settings → Integrations only reports status and
-  tests the connection; nothing is configured there.
+  `/hooks/{slug}/{name}`). Settings → Integrations only reports status (a
+  Checking…/Enabled/Disabled badge per service, from `probeIntegration` in
+  `web/lib/services.js`) and tests the connection; nothing is configured there.
 - **Plugins** are *internal extensions of the application*, geared toward the
   front end. A plugin may or may not use an integration with an external
   service. Today there are two kinds: **front-end plugins** (browser-side ES

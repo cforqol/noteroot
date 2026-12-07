@@ -24,6 +24,37 @@ export function resetIntegrationStatus() {
 }
 
 /**
+ * Check one integration with its server-side test endpoint (#196).
+ * Not configured means disabled without any request. Resolves to
+ * { state: 'enabled' | 'disabled', reason }; never rejects. The reason is
+ * server-redacted text, safe to show.
+ * @param {'s3'|'slink'|'karakeep'} name
+ * @param {boolean} configured
+ * @param {object} [deps]  { fetchFn, log } for testing
+ */
+export async function probeIntegration(name, configured, deps = {}) {
+  const fetchFn = deps.fetchFn || ((...a) => fetch(...a));
+  const log = deps.log || ((...a) => console.debug(...a));
+  const started = Date.now();
+  let result;
+  if (!configured) {
+    result = { state: 'disabled', reason: 'Not configured' };
+  } else {
+    try {
+      const r = await fetchFn(`/api/v1/integrations/${name}/test`);
+      const j = await r.json().catch(() => ({}));
+      result = r.ok && j.ok
+        ? { state: 'enabled', reason: '' }
+        : { state: 'disabled', reason: j.error || 'Connection test failed' };
+    } catch (err) {
+      result = { state: 'disabled', reason: err.message || 'Connection test failed' };
+    }
+  }
+  log('[integrations] check', { name, state: result.state, ms: Date.now() - started });
+  return result;
+}
+
+/**
  * Archive a URL with Karakeep.
  * Returns the bookmark URL on success, throws on error.
  * @param {string} url  the URL to archive

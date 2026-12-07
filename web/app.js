@@ -55,7 +55,7 @@ import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachm
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
-import { fetchIntegrationStatus, resetIntegrationStatus, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
+import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
   isMarkdown, exportFileName, selectionFileName, summarizeImport, describeImport, uniquePath, downloadBlob,
@@ -6859,12 +6859,20 @@ async function updateIntegrationsInfo() {
     console.warn("[integrations] status check failed; showing \"Not configured\" for everything", e);
     return {};
   });
-  const rows = [
-    infoRow("S3 / MinIO", integ.s3 ? "Configured" : "Not configured"),
-    infoRow("Slink", integ.slink ? "Configured" : "Not configured"),
-    infoRow("Karakeep", integ.karakeep ? "Configured" : "Not configured"),
-  ];
+  const defs = [["s3", "S3 / MinIO"], ["slink", "Slink"], ["karakeep", "Karakeep"]];
+  const rows = defs.map(([key, label]) => integrationRow(key, label, !!integ[key]));
   dl.replaceChildren(...rows);
+  // Probe each integration once, in parallel; badges flip from
+  // "Checking…" to Enabled/Disabled as results arrive.
+  for (const [key] of defs) {
+    probeIntegration(key, !!integ[key]).then((res) => {
+      const el = dl.querySelector(`[data-integration="${key}"]`);
+      if (!el) return;
+      const on = res.state === "enabled";
+      el.className = `plugin-badge ${on ? "badge-ok" : "badge-err"}`;
+      el.textContent = on ? "Enabled" : `Disabled: ${res.reason}`;
+    });
+  }
   // Enable S3 test button only when S3 is configured.
   const testS3Btn = $("test-s3");
   if (testS3Btn) testS3Btn.disabled = !integ.s3;
@@ -6961,6 +6969,19 @@ function humanBytes(n) {
 
 function humanSizePair(used, quota) {
   return `${humanBytes(used)} of ${humanBytes(quota)}`;
+}
+
+// Row for one integration: its configured state plus a status badge
+// (text, not colour alone) that probeIntegration later fills in.
+function integrationRow(key, label, configured) {
+  const frag = infoRow(label, configured ? "Configured" : "Not configured");
+  const badge = document.createElement("span");
+  badge.dataset.integration = key;
+  badge.className = "plugin-badge badge-off";
+  badge.textContent = "Checking…";
+  badge.setAttribute("role", "status");
+  frag.querySelector("dd").append(" ", badge);
+  return frag;
 }
 
 function infoRow(label, value) {

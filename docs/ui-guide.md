@@ -468,6 +468,18 @@ from plugins.
 
 - **Status**: S3 / MinIO, Slink and Karakeep each show *Configured* or *Not
   configured*, re-checked every time Settings opens.
+- **Status badge**: beside that text each service shows a badge: *Checking…*
+  first, then *Enabled* (green) or *Disabled: <reason>* (red; the state is
+  also spelled out in text, not conveyed by colour alone). A service that is
+  not configured shows *Disabled: Not configured* without any request.
+  A configured service is probed once each time Settings opens, using the
+  existing `GET /api/v1/integrations/{s3,slink,karakeep}/test` endpoint: ok
+  gives *Enabled*; an error, HTTP failure or network failure gives *Disabled*
+  with the server's redacted reason. The logic is `probeIntegration` in
+  `web/lib/services.js`; each check logs `[integrations] check`
+  (`{name, state, ms}`) to the console at debug level, never any secret. The
+  badge is informational for now: disabling dependent features when a check
+  fails is not done yet (#197).
 - **Test connection**: one button per service, enabled only when that service
   is configured. It shows *Testing…*, then *✓ Connected* or *✗ Failed*, with a
   toast carrying the error on failure.
