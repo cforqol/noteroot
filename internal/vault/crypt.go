@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"time"
 
@@ -99,6 +100,7 @@ func (v *Vault) Convert(rel string, encrypt bool) (bool, error) {
 // regular, non-ignored files.
 func (v *Vault) ConvertFiles() ([]string, error) {
 	var out []string
+	opaque := IsOpaque(v.root)
 	err := filepath.WalkDir(v.root, func(abs string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -115,6 +117,9 @@ func (v *Vault) ConvertFiles() ([]string, error) {
 			return nil
 		}
 		if d.Type().IsRegular() {
+			if opaque && validID(path.Base(rel)) && path.Base(path.Dir(rel)) == path.Base(rel)[:2] {
+				return nil // an opaque file: already converted
+			}
 			out = append(out, rel)
 		}
 		return nil

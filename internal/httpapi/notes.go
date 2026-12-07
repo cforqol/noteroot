@@ -81,6 +81,10 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := v.Tree()
+	if errors.Is(err, crypt.ErrLocked) {
+		writeEncryptionLocked(w)
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "walk failed"})
 		return

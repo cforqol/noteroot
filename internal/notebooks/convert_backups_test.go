@@ -18,7 +18,7 @@ func TestConversionCoversBackupsAndDecryptToIncludesThem(t *testing.T) {
 	_ = os.Mkdir(filepath.Join(l.Backups(), "subdir"), 0o755)
 
 	res, err := ConvertNotebook(context.Background(), l, true, nil)
-	if err != nil || res.Total != 5 || res.Changed != 5 {
+	if err != nil || res.Total != 6 || res.Changed != 5 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(l.Backups(), "20260101T000000Z-vault.bundle"))
@@ -64,7 +64,7 @@ func TestConversionBackupUnitNeedsAKey(t *testing.T) {
 	l := f.nb.Layout
 	_ = os.MkdirAll(l.Backups(), 0o755)
 	_ = os.WriteFile(filepath.Join(l.Backups(), "b.bundle"), []byte("x"), 0o600)
-	units, err := conversionUnits(l)
+	units, err := conversionUnits(l, true)
 	if err != nil {
 		t.Fatal(err)
 	}

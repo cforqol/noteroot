@@ -1357,7 +1357,17 @@ function drawTree() {
 
 async function refreshTree() {
   if (!slug) return;
-  treeData = await notesApi.getTree(slug);
+  try {
+    treeData = await notesApi.getTree(slug);
+  } catch (e) {
+    if (!isEncryptionLocked(e)) throw e;
+    // A locked encrypted notebook lists nothing, not even names: show an
+    // empty tree and ask for the password. Unlocking refreshes everything.
+    treeData = { name: "", path: "", isDir: true, children: [] };
+    drawTree();
+    promptEncryptionUnlock();
+    return;
+  }
   const live = new Set(notePathsInOrder());
   for (const p of multiSelected) if (!live.has(p)) multiSelected.delete(p);
   if (multiAnchor && !live.has(multiAnchor)) multiAnchor = null;
@@ -2674,7 +2684,14 @@ async function loadTree(s) {
   // new notebook immediately, before the async refreshNotebookLock() resolves.
   notebookLock = { locked: false, unlocked: true, exact: false };
   noteCacheTimestamps = new Map(); // belongs to the previous notebook
-  treeData = await notesApi.getTree(s);
+  try {
+    treeData = await notesApi.getTree(s);
+  } catch (e) {
+    if (!isEncryptionLocked(e)) throw e;
+    // Locked: nothing is listed until the password is entered; the
+    // refreshEncryption({ promptIfLocked }) below asks for it.
+    treeData = { name: "", path: "", isDir: true, children: [] };
+  }
   drawTree();
   refreshNoteCacheStatus();
   if (isPhone()) setDrawer(true);
@@ -5977,7 +5994,17 @@ async function promptEncryptionPassword({ title, message, okLabel }) {
 }
 
 /** Ask for the password until it is right or the user cancels. */
-async function promptEncryptionUnlock() {
+// One unlock dialog at a time: the tree and an opened note can both learn
+// that the notebook is locked in the same moment.
+let encryptionUnlockPrompt = null;
+function promptEncryptionUnlock() {
+  if (!encryptionUnlockPrompt) {
+    encryptionUnlockPrompt = promptEncryptionUnlockOnce().finally(() => { encryptionUnlockPrompt = null; });
+  }
+  return encryptionUnlockPrompt;
+}
+
+async function promptEncryptionUnlockOnce() {
   if (!slug) return false;
   let problem = "";
   for (;;) {

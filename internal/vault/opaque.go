@@ -216,6 +216,23 @@ func (v *Vault) renameOpaque(idx *NameIndex, src, dst string) error {
 	return nil
 }
 
+// AllFiles lists every file a conversion or an estimate has to look at: the
+// indexed notes of the opaque layout and the plain files not yet converted.
+func (v *Vault) AllFiles() ([]string, error) {
+	files, err := v.ConvertFiles()
+	if err != nil {
+		return nil, err
+	}
+	idx, err := v.index()
+	if err != nil || idx == nil {
+		return files, err
+	}
+	for _, e := range idx.List() {
+		files = append(files, e.Path)
+	}
+	return files, nil
+}
+
 // notesUnder lists the indexed notes at or below a folder.
 func notesUnder(idx *NameIndex, dir string) []string {
 	var out []string

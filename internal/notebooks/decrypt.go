@@ -2,13 +2,16 @@ package notebooks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"noteroot/internal/crypt"
+	"noteroot/internal/vault"
 )
 
 // DecryptTo writes a fully decrypted copy of a notebook's vault, trash and
@@ -62,6 +65,19 @@ func DecryptTo(ctx context.Context, l Layout, k crypt.Key, outDir string) (int, 
 			if !d.Type().IsRegular() || strings.HasPrefix(d.Name(), ".") {
 				return nil
 			}
+			// The opaque layout: the name is in the sealed header (vault) or
+			// the sealed record (trash), never on disk, and the manifest is
+			// not needed.
+			if dst, mtime, ok := opaqueTarget(part.dst, p, d.Name(), absOut, k); ok {
+				if err := decryptCopy(p, dst, k); err != nil {
+					return &ConvertError{Path: filepath.ToSlash(filepath.Join(part.dst, rel)), Err: err}
+				}
+				if !mtime.IsZero() {
+					_ = os.Chtimes(dst, mtime, mtime)
+				}
+				n++
+				return nil
+			}
 			if part.dst == "trash" && !strings.HasSuffix(d.Name(), ".md") {
 				return nil
 			}
@@ -77,6 +93,67 @@ func DecryptTo(ctx context.Context, l Layout, k crypt.Key, outDir string) (int, 
 		}
 	}
 	return n, nil
+}
+
+// opaqueTarget maps an opaque file to the plain path it is restored to
+// under outDir. ok is false for anything that is not an opaque file the key
+// can read, which is then handled like any other file. A path that is
+// already taken (two ids for one note after a crash) gets a suffix: a
+// recovery must never fail on a duplicate.
+func opaqueTarget(part, p, name, outDir string, k crypt.Key) (dst string, mtime time.Time, ok bool) {
+	if !vault.IsID(name) {
+		return "", time.Time{}, false
+	}
+	rel := ""
+	switch part {
+	case "vault":
+		if filepath.Base(filepath.Dir(p)) != name[:2] {
+			return "", time.Time{}, false
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return "", time.Time{}, false
+		}
+		defer func() { _ = f.Close() }()
+		fi, err := f.Stat()
+		if err != nil {
+			return "", time.Time{}, false
+		}
+		info, err := crypt.Inspect(f, fi.Size(), k)
+		if err != nil || info.Meta.Path == "" {
+			return "", time.Time{}, false
+		}
+		clean, err := vault.Rel(info.Meta.Path)
+		if err != nil {
+			return "", time.Time{}, false
+		}
+		rel, mtime = clean, info.Meta.MTime
+	case "trash":
+		b, err := os.ReadFile(p + ".json")
+		if err != nil {
+			return "", time.Time{}, false
+		}
+		if crypt.IsEncrypted(b) {
+			if b, err = crypt.Open(k, b); err != nil {
+				return "", time.Time{}, false
+			}
+		}
+		var e struct {
+			OrigPath string `json:"origPath"`
+		}
+		if json.Unmarshal(b, &e) != nil || e.OrigPath == "" {
+			rel = name + ".md"
+		} else {
+			rel = strings.ReplaceAll(e.OrigPath, "/", "_")
+		}
+	default:
+		return "", time.Time{}, false
+	}
+	dst = filepath.Join(outDir, part, filepath.FromSlash(rel))
+	if _, err := os.Lstat(dst); err == nil {
+		dst += ".conflict-" + name[:8]
+	}
+	return dst, mtime, true
 }
 
 func decryptCopy(src, dst string, k crypt.Key) (err error) {

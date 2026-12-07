@@ -55,6 +55,9 @@ func validID(s string) bool {
 	return true
 }
 
+// IsID reports whether s has the shape of an opaque note id.
+func IsID(s string) bool { return validID(s) }
+
 // FileFor is the vault-relative file of an id: ab/abcdef…, no extension.
 func FileFor(id string) string { return id[:2] + "/" + id }
 

@@ -17,6 +17,7 @@ import (
 	"noteroot/internal/config"
 	"noteroot/internal/crypt"
 	"noteroot/internal/notebooks"
+	"noteroot/internal/vault"
 )
 
 const encPW = "correct horse battery"
@@ -88,6 +89,16 @@ func waitJob(t *testing.T, srv *Server) encStatus {
 func rawNote(t *testing.T, srv *Server, rel string) []byte {
 	t.Helper()
 	nb, _ := srv.reg.Get("work")
+	// An encrypted notebook stores the note under its id (ADR 0006).
+	if root := nb.Layout.Vault(); vault.IsOpaque(root) {
+		if key := crypt.Keys.Lookup(root).Key; key != nil {
+			if idx, err := vault.OpenNames(root, *key); err == nil {
+				if id, ok := idx.Lookup(rel); ok {
+					rel = vault.FileFor(id)
+				}
+			}
+		}
+	}
 	b, err := os.ReadFile(filepath.Join(nb.Layout.Vault(), rel))
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +129,7 @@ func TestEncryption_enableEncryptsFilesAndKeepsNotesReadable(t *testing.T) {
 	enableEnc(t, srv)
 
 	st := encState(t, srv)
-	if !st.Enabled || st.Locked || st.Pending != "" || st.Job.Done != st.Job.Total || st.Job.Total != 2 {
+	if !st.Enabled || st.Locked || st.Pending != "" || st.Job.Done != st.Job.Total {
 		t.Fatalf("%+v job %+v", st, st.Job)
 	}
 	for _, rel := range []string{"a.md", "d/b.md"} {
@@ -307,7 +318,6 @@ func TestEncryption_writesBlockedWhileConverting(t *testing.T) {
 
 func TestEncryption_resumeAfterRestart(t *testing.T) {
 	srv := encServer(t, map[string]string{"a.md": "alpha TOP-SECRET"})
-	nb, _ := srv.reg.Get("work")
 
 	// Simulate a crash mid-encryption: manifest says pending, key is gone.
 	p, _ := fastKDF()
@@ -332,7 +342,7 @@ func TestEncryption_resumeAfterRestart(t *testing.T) {
 	if st.Pending != "" || st.Job.State != "done" {
 		t.Fatalf("%+v job %+v", st, st.Job)
 	}
-	if raw, _ := os.ReadFile(filepath.Join(nb.Layout.Vault(), "a.md")); !crypt.IsEncrypted(raw) {
+	if raw := rawNote(t, srv, "a.md"); !crypt.IsEncrypted(raw) {
 		t.Fatal("resume did not finish encrypting")
 	}
 	if rec := postJSON(t, srv, "/n/work/encryption/resume", `{"password":"`+encPW+`"}`); rec.Code != http.StatusConflict {

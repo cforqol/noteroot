@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -172,6 +173,10 @@ func (s *LocalStore) PutBuffered(r io.Reader) (string, int64, bool, error) {
 	if err := os.Rename(tmpName, target); err != nil {
 		return "", 0, false, fmt.Errorf("resources: rename: %w", err)
 	}
+	if st.Enabled {
+		// The upload time is sealed in the header; the disk shows none.
+		_ = os.Chtimes(target, crypt.NormalizedTime, crypt.NormalizedTime)
+	}
 	// fsync the fan-out directory so the rename is durable.
 	if d, err := os.Open(filepath.Dir(target)); err == nil {
 		_ = d.Sync()
@@ -283,7 +288,55 @@ func (s *LocalStore) Touch(sha string) {
 		return
 	}
 	now := time.Now()
+	if crypt.Keys.Lookup(s.root).Enabled {
+		// An encrypted blob's disk mtime must stay normalized, so the use is
+		// remembered in memory only; the sweep honours it (see blobOlderThan).
+		touched.Store(p, now)
+		return
+	}
 	_ = os.Chtimes(p, now, now)
+}
+
+// touched remembers, per encrypted blob path, when it was last used. The
+// grace period of a deduplicated re-upload would otherwise be lost, since
+// the disk mtime cannot carry it.
+var touched sync.Map
+
+// blobOlderThan reports whether the blob at p is older than cutoff. A plain
+// blob ages by its disk mtime. An encrypted one ages by the upload time
+// sealed in its header, or by its last use if later; one that cannot be
+// dated (store locked, header unreadable) is never reported old, so a sweep
+// cannot delete what it cannot read.
+func (s *LocalStore) blobOlderThan(p string, info os.FileInfo, cutoff time.Time) bool {
+	st := crypt.Keys.Lookup(s.root)
+	if !st.Enabled {
+		return info.ModTime().Before(cutoff)
+	}
+	if st.Key == nil {
+		return false
+	}
+	defer st.Key.Zero()
+	ci, ok := st.InspectFile(p, info.Size())
+	if !ok {
+		// A plain file inside an encrypted store: the disk is the truth.
+		if f, err := os.Open(p); err == nil {
+			var hdr [6]byte
+			n, _ := io.ReadFull(f, hdr[:])
+			_ = f.Close()
+			if !crypt.IsEncrypted(hdr[:n]) {
+				return info.ModTime().Before(cutoff)
+			}
+		}
+		return false
+	}
+	t := ci.Meta.MTime
+	if t.IsZero() { // version 1: the disk still has the truth
+		t = info.ModTime()
+	}
+	if u, ok := touched.Load(p); ok && u.(time.Time).After(t) {
+		t = u.(time.Time)
+	}
+	return t.Before(cutoff)
 }
 
 // GC walks the store and removes blobs that are not in keep and whose
@@ -327,8 +380,9 @@ func (s *LocalStore) GC(grace time.Duration, keep map[string]bool) (int, error) 
 			if err != nil {
 				continue
 			}
-			if info.ModTime().Before(cutoff) {
+			if s.blobOlderThan(bp, info, cutoff) {
 				if err := os.Remove(bp); err == nil {
+					touched.Delete(bp)
 					removed++
 				}
 			}

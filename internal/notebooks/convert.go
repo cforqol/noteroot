@@ -37,6 +37,9 @@ type ConvertError struct {
 func (e *ConvertError) Error() string { return fmt.Sprintf("convert %s: %v", e.Path, e.Err) }
 func (e *ConvertError) Unwrap() error { return e.Err }
 
+// flushEvery is how many converted notes share one manifest save.
+const flushEvery = 64
+
 type convUnit struct {
 	display string
 	run     func(encrypt bool) (bool, error)
@@ -46,7 +49,7 @@ type convUnit struct {
 // trashed notes and resource blobs. The notebook's key must already be
 // unlocked in the keyring. Blobs on a remote (S3) store are not local
 // files and are out of scope.
-func conversionUnits(l Layout) ([]convUnit, error) {
+func conversionUnits(l Layout, encrypt bool) ([]convUnit, error) {
 	var units []convUnit
 	// state.db first: its sealed paths are looked up in both forms until
 	// the pass reaches them, so no content lock is missed meanwhile.
@@ -63,13 +66,68 @@ func conversionUnits(l Layout) ([]convUnit, error) {
 		}})
 	}
 	v := vault.Open(l.Vault())
+	// Notes. Encrypting moves each plain-named note to an opaque id; a
+	// decrypt moves the indexed notes back to their names. Both batch the
+	// manifest save, and the last unit finishes the run. A plain-named file
+	// the opaque layout does not own (a note an older version encrypted in
+	// place) is converted in place when decrypting.
+	var oc *vault.OpaqueConverter
+	if vault.IsOpaque(l.Vault()) {
+		var err error
+		if oc, err = v.NewOpaqueConverter(); err != nil {
+			return nil, err
+		}
+	}
 	files, err := v.ConvertFiles()
 	if err != nil {
 		return nil, err
 	}
+	pending := 0
+	flush := func(force bool) error {
+		pending++
+		if oc != nil && (force || pending%flushEvery == 0) {
+			return oc.Flush()
+		}
+		return nil
+	}
 	for _, rel := range files {
 		rel := rel
-		units = append(units, convUnit{"vault/" + rel, func(enc bool) (bool, error) { return v.Convert(rel, enc) }})
+		units = append(units, convUnit{"vault/" + rel, func(enc bool) (bool, error) {
+			if oc == nil {
+				return v.Convert(rel, enc)
+			}
+			if !enc {
+				return v.Convert(rel, false)
+			}
+			changed, err := oc.Encrypt(rel)
+			if err != nil {
+				return false, err
+			}
+			return changed, flush(false)
+		}})
+	}
+	if oc != nil && !encrypt {
+		idx, err := v.AllFiles()
+		if err != nil {
+			return nil, err
+		}
+		plain := map[string]bool{}
+		for _, rel := range files {
+			plain[rel] = true
+		}
+		for _, rel := range idx {
+			rel := rel
+			if plain[rel] {
+				continue
+			}
+			units = append(units, convUnit{"vault/" + rel, func(bool) (bool, error) {
+				changed, err := oc.Decrypt(rel)
+				if err != nil {
+					return false, err
+				}
+				return changed, flush(false)
+			}})
+		}
 	}
 	tr := vault.OpenTrash(v, l.Trash())
 	names, err := tr.ConvertNames()
@@ -78,7 +136,23 @@ func conversionUnits(l Layout) ([]convUnit, error) {
 	}
 	for _, n := range names {
 		n := n
-		units = append(units, convUnit{"trash/" + n, func(enc bool) (bool, error) { return tr.Convert(n, enc) }})
+		units = append(units, convUnit{"trash/" + n, func(enc bool) (bool, error) {
+			if enc && oc != nil {
+				return tr.EncryptEntry(n)
+			}
+			if !enc && oc != nil {
+				if changed, err := tr.DecryptEntry(n); err != nil || changed {
+					return changed, err
+				}
+			}
+			return tr.Convert(n, enc)
+		}})
+	}
+	if oc != nil {
+		units = append(units, convUnit{"vault layout", func(enc bool) (bool, error) {
+			_ = flush(true)
+			return false, oc.Finish(enc)
+		}})
 	}
 	// Backups hold the vault's whole git history and a state.db copy.
 	if ents, err := os.ReadDir(l.Backups()); err == nil {
@@ -122,7 +196,14 @@ func ConvertNotebook(ctx context.Context, l Layout, encrypt bool, onProgress fun
 	if st := crypt.Keys.Lookup(l.Vault()); st.Key == nil {
 		return ConvertResult{}, crypt.ErrLocked
 	}
-	units, err := conversionUnits(l)
+	if encrypt {
+		// Encrypted notebooks use the opaque layout (ADR 0006): names and
+		// tree are not on disk. Switching it on is idempotent.
+		if err := vault.InitOpaque(l.Vault()); err != nil {
+			return ConvertResult{}, err
+		}
+	}
+	units, err := conversionUnits(l, encrypt)
 	if err != nil {
 		return ConvertResult{}, err
 	}
@@ -162,7 +243,7 @@ type Estimate struct {
 func EstimateConversion(l Layout) (Estimate, error) {
 	var e Estimate
 	v := vault.Open(l.Vault())
-	files, err := v.ConvertFiles()
+	files, err := v.AllFiles()
 	if err != nil {
 		return e, err
 	}
