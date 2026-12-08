@@ -72,15 +72,17 @@ func (s *Server) warnUnsigned(signer *backup.Signer) {
 // manifest that cannot be written is recorded like the other partial
 // failures: the backup itself is still good, only a restore drill cannot
 // check it.
-func (s *Server) finishBackup(nb *notebooks.Notebook, m *backup.Manifest, signer *backup.Signer) {
+func (s *Server) finishBackup(nb *notebooks.Notebook, m *backup.Manifest, signer *backup.Signer) (manifestPath string) {
 	s.sealBackup(nb, m)
 	signer.Sign(m)
-	if _, err := backup.SaveManifest(nb.Layout.Backups(), *m); err != nil {
+	p, err := backup.SaveManifest(nb.Layout.Backups(), *m)
+	if err != nil {
 		m.Errors = append(m.Errors, "save manifest: "+err.Error())
 		s.log.Error("backup manifest not saved", "notebook", nb.Manifest.Slug, "err", err)
-		return
+		return ""
 	}
 	s.log.Debug("backup manifest saved", "notebook", nb.Manifest.Slug, "signed", m.HMAC != "", "key_id", m.KeyID)
+	return p
 }
 
 // sealBackup encrypts a fresh backup of an encrypted notebook so it never

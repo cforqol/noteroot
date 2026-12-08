@@ -30,6 +30,28 @@ func TestKeyspaceScheme(t *testing.T) {
 	}
 }
 
+func TestKeyspaceBackupKeys(t *testing.T) {
+	ks, err := NewKeyspace("store1", "nb1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ks.BackupPrefix(); got != "store1/nb1/backups/" {
+		t.Errorf("BackupPrefix = %q", got)
+	}
+	key, err := ks.Backup("20260301T100000Z-manifest.json")
+	if err != nil || key != "store1/nb1/backups/20260301T100000Z-manifest.json" {
+		t.Errorf("Backup = %q, %v", key, err)
+	}
+	if err := ks.Owns(key); err != nil {
+		t.Errorf("a backup key is not owned by its notebook: %v", err)
+	}
+	for _, name := range []string{"", "..", "a/b", "../x", "a\\b", "x\n", strings.Repeat("x", 200)} {
+		if _, err := ks.Backup(name); !errors.Is(err, ErrBadKey) {
+			t.Errorf("Backup(%q) = %v, want ErrBadKey", name, err)
+		}
+	}
+}
+
 func TestKeyspaceRejectsTraversalAndForeignPrefix(t *testing.T) {
 	dots := ".."
 	bad := []string{"", dots, "a/b", "a\\b", ".", "a b\n", strings.Repeat("x", 200)}

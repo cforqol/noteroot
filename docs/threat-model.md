@@ -32,7 +32,9 @@ consequences for design decisions elsewhere.
    backup does not yield them without the notebook password. Everything
    not encrypted (see "Encryption at rest" below) and every notebook that has
    not opted in remains plaintext; backups of a non-encrypted notebook are
-   plaintext local files (encrypted offsite backup is deferred).
+   plaintext files. A scheduled backup shipped to S3 leaves as it sits on
+   disk: ciphertext for an encrypted notebook, plaintext for any other, so
+   use an encrypted notebook or bucket-side encryption where that matters.
 4. **Malicious or buggy plugin** — sandboxed Lua, declared permissions,
    read-only by default, no filesystem, no `os.execute`, no network
    access at all, audit log, per-plugin circuit breaker.
@@ -74,12 +76,25 @@ consequences for design decisions elsewhere.
 - `zk` is deferred. Per-notebook encryption at rest (below) plus encrypted
   storage for everything it does not cover is the answer for the stated
   adversary set. Revisit if the server moves to a shared host.
-- Backups are plaintext and local-only unless the notebook has encryption at
-  rest enabled; then new backups of an unlocked notebook are sealed
-  (ciphertext, so an S3 upload ships ciphertext, #46) and the scheduler's
-  backup of a locked notebook holds ciphertext commits only. Keep backups of
-  other notebooks on encrypted storage. Restic-style encrypted offsite backup
-  remains deferred work.
+- Backups are plaintext unless the notebook has encryption at rest enabled;
+  then new backups of an unlocked notebook are sealed (ciphertext) and the
+  scheduler's backup of a locked notebook holds ciphertext commits only. Keep
+  backups of other notebooks on encrypted storage.
+- Offsite backups (#267, #46, [architecture.md](architecture.md) §11). With S3
+  configured, the scheduled sweep ships backup files exactly as they sit on
+  disk. An encrypted notebook's backup therefore leaves as ciphertext only: no
+  plaintext note content, and no key or password, is sent. A locked encrypted
+  notebook's backup is not sealed, so it is not shipped (status `skipped`,
+  reason `not_sealed`). A plain notebook's backup leaves as plaintext, as its
+  notes are plaintext on disk; the bucket operator can read it, so protect the
+  bucket or use an encrypted notebook. The manifest (file names, sha256
+  values and, with a signing key, an HMAC) is stored in the clear, as on disk.
+  Each remote object is read back and its hash compared before the backup
+  counts as offsite. Retention removes only objects named like backup objects
+  under the notebook's own backup prefix. Logs and the status carry reason
+  classes only, never the remote error text, URL, signature, credential,
+  bucket or key. The S3 credentials stay a server secret, as for attachments.
+  Not covered: restoring from S3, and manual backups, which are not shipped.
 - Backup tamper evidence (#265, [architecture.md](architecture.md) §11). The
   sha256 hashes in a backup manifest do not stop someone who can write the
   backup directory from changing a file and rewriting its hash. With a backup

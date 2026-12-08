@@ -56,6 +56,17 @@ func (f *FakeS3) Keys() []string {
 	return out
 }
 
+// Object returns a copy of the stored bytes of key.
+func (f *FakeS3) Object(key string) ([]byte, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.objs[key]
+	if !ok {
+		return nil, false
+	}
+	return append([]byte(nil), o.data...), true
+}
+
 type listResult struct {
 	XMLName               xml.Name   `xml:"ListBucketResult"`
 	IsTruncated           bool       `xml:"IsTruncated"`

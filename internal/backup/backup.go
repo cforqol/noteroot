@@ -145,8 +145,13 @@ func sha256File(p string) (string, error) {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
+	return sha256Reader(f)
+}
+
+// sha256Reader returns the hex sha256 of everything r yields.
+func sha256Reader(r io.Reader) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, r); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

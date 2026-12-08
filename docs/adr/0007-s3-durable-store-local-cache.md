@@ -185,7 +185,7 @@ and nothing is gated.
 | #231 | read-only mode and banner (closes #223, and #224 with #229's tests) |
 | #232 | capability probe, MinIO fixture, compatibility doc |
 | #233 | multi-instance: writer lease, shared cache, sessions, locks (future) |
-| #46 | reuse key scheme and marker |
+| #46 | reuse key scheme and marker; shipped in #267 (scheduled backups only, key scheme `<store>/<notebook>/backups/`, marker and `s3-store-id` shared with #251) |
 
 ## Open points
 

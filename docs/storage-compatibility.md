@@ -49,6 +49,13 @@ noteroot uses only these operations (`objstore.Store`):
 - Optional server-side-encryption request headers, as already supported by
   the S3 client
 
+Offsite backup shipping (#267, [architecture.md](architecture.md) §11) uses
+PUT, GET, HEAD, DELETE and ListObjectsV2 of this portable subset only: PUT to
+store each backup file, GET to read it back for the sha256 check, HEAD and
+ListObjectsV2 to find a backup's objects, DELETE for retention. It adds no
+capability; the marker is created with `PutIfAbsent` only when the probe showed
+conditional writes, else with Get, HEAD, PUT and a read-back.
+
 Additionally, one optional capability: **conditional writes**
 (`PutIfAbsent`, `If-None-Match: *`). It is used only if the probe says it
 works (see below).

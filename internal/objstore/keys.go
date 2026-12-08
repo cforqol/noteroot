@@ -14,6 +14,7 @@ import (
 //	<store>/<notebook>/drafts/<id>
 //	<store>/<notebook>/blobs/<sha>
 //	<store>/<notebook>/git/<seq>-<head>.bundle and git/manifest
+//	<store>/<notebook>/backups/<stamp>-{manifest.json,vault.bundle,state.db}
 //	<store>/.noteroot-store            (marker, #228)
 //
 // A Keyspace is the only way to build a key for a notebook, and Owns
@@ -96,6 +97,18 @@ func (k Keyspace) Draft(id string) string { return k.DraftPrefix() + id }
 
 // Trash returns the key of a trash entry.
 func (k Keyspace) Trash(id string) string { return k.TrashPrefix() + id }
+
+// BackupPrefix is the prefix every offsite backup object of the notebook has.
+func (k Keyspace) BackupPrefix() string { return k.Prefix() + "backups/" }
+
+// Backup returns the key of the offsite backup object called name (one path
+// segment: <stamp>-manifest.json, <stamp>-vault.bundle or <stamp>-state.db).
+func (k Keyspace) Backup(name string) (string, error) {
+	if !segmentRE.MatchString(name) || strings.Contains(name, "..") {
+		return "", fmt.Errorf("%w: invalid backup name", ErrBadKey)
+	}
+	return k.BackupPrefix() + name, nil
+}
 
 // GitBundle returns the key of the seq-th git bundle ending at head.
 func (k Keyspace) GitBundle(seq int, head string) string {

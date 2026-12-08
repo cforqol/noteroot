@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"noteroot/internal/backup"
-	"noteroot/internal/resources"
 )
 
 // startBackupScheduler launches a background goroutine that runs a backup
@@ -39,35 +38,17 @@ func (s *Server) startBackupScheduler() (stop func()) {
 }
 
 // runBackupSweep runs backup.Create for every notebook and, when S3 is
-// configured, uploads the resulting files with backup.S3Uploader.
+// configured, ships each saved backup offsite (see shipOffsite), verified
+// and pruned to the retention. A failed shipment is logged and reported on
+// the offsite status; it never fails the local backup.
 func (s *Server) runBackupSweep() {
 	ctx := context.Background()
-
-	var uploader *backup.S3Uploader
-	if s.cfg.S3Enabled() {
-		s3Cfg := resources.S3Config{
-			Endpoint:  s.cfg.S3Endpoint,
-			Bucket:    s.cfg.S3Bucket,
-			Region:    s.cfg.S3Region,
-			AccessKey: s.cfg.S3AccessKey,
-			SecretKey: s.cfg.S3SecretKey,
-			PathStyle: s.cfg.S3PathStyle,
-			SSE:       s.cfg.S3SSE,
-			SSEKeyID:  s.cfg.S3SSEKeyID,
-			Transport: s.transport,
-		}
-		store, err := resources.NewS3Store(s3Cfg)
-		if err != nil {
-			s.log.Error("backup sweep: open S3 store failed", "err", err)
-		} else {
-			uploader = backup.NewS3Uploader(store, "backups/")
-		}
-	}
 
 	signer := s.backupSigner()
 	defer signer.Zero()
 	s.warnUnsigned(signer)
 
+	var remote *offsiteBackend // opened for the first backup that is shipped
 	for _, nb := range s.reg.List() {
 		slug := nb.Manifest.Slug
 		m, err := backup.Create(ctx, nb.Layout.Vault(), nb.Layout.StateDB(), nb.Layout.Backups())
@@ -75,19 +56,18 @@ func (s *Server) runBackupSweep() {
 			s.log.Error("backup sweep: create failed", "notebook", slug, "err", err)
 			continue
 		}
-		s.finishBackup(nb, &m, signer)
+		manifestPath := s.finishBackup(nb, &m, signer)
 		if len(m.Errors) > 0 {
 			for _, e := range m.Errors {
 				s.log.Error("backup sweep: partial error", "notebook", slug, "warn", e)
 			}
 		}
 		s.log.Info("backup sweep: created", "notebook", slug, "bundle", m.BundlePath)
-		if uploader != nil {
-			if err := uploader.Upload(ctx, m, nb.Layout.Backups()); err != nil {
-				s.log.Error("backup sweep: S3 upload failed", "notebook", slug, "err", err)
-			} else {
-				s.log.Info("backup sweep: uploaded to S3", "notebook", slug)
+		if s.cfg.S3Enabled() {
+			if remote == nil {
+				remote = s.openOffsite(ctx)
 			}
+			s.shipOffsite(ctx, remote, nb, m, manifestPath)
 		}
 	}
 }

@@ -12,7 +12,7 @@ database holds primary data.
 
 Single Go binary in Docker behind Traefik (TLS, forward-auth). Vault on a bind
 mount. Optional S3-compatible object storage with presigned URLs (stage 7).
-In-process backups (git bundle + state snapshot; remote targets planned).
+In-process backups (git bundle + state snapshot; scheduled backups ship offsite to S3 when it is configured, §11).
 Everything below HTTP is instantiated per notebook.
 
 **Container** — `Dockerfile` (two-stage: `golang:1.27-alpine` build, runtime
@@ -779,8 +779,9 @@ writes timestamped `<stamp>-vault.bundle` and `<stamp>-state.db` (with a
 `-N` suffix if two backups land in the same second) in `.notebook/backups/`.
 The run manifest (paths, SHAs, partial failures in `Errors`) is the HTTP
 response body, unchanged. Partial failures (non-git vault, state.db absent)
-still return 200 with the partial manifest. Restic / remote targets deferred
-to v2. In an encrypted notebook (§12a) a backup of an unlocked notebook is
+still return 200 with the partial manifest. Scheduled backups are also shipped
+to S3 when it is configured (*Offsite shipping* below, #267); there is no restic
+or rclone and no extra binary. In an encrypted notebook (§12a) a backup of an unlocked notebook is
 sealed (bundle and state snapshot encrypted); the scheduler's backup of a
 locked one holds ciphertext commits only.
 
@@ -793,9 +794,9 @@ reads one and `LatestManifest` finds the newest in a backups directory. The
 manifest itself is never encrypted: enabling or disabling notebook encryption
 converts the backup files in place, leaves manifest files readable, and calls
 `backup.RefreshManifestFor` to update the recorded hashes of every converted
-backup file. The manifest is not uploaded to S3 yet. Offsite shipping (#267)
-is a separate ticket; scheduled drills are described below (#266), and manifest
-signing in the next paragraph (#265).
+backup file. Shipping the manifest and backup files to S3 is described under
+*Offsite shipping* below (#267); scheduled drills are described below (#266),
+and manifest signing in the next paragraph (#265).
 
 *Authenticated manifest* (`internal/backup/sign.go`, `internal/config/signingkey.go`,
 #265). The sha256 values in a manifest only catch accidental damage: someone
@@ -926,6 +927,73 @@ gains a `restore_drill` object (`status`, `reason`, `at`) only when the
 schedule is set; it reports the worst status across notebooks and names no
 notebook. Logs carry the notebook slug, status, reason, counts and timings
 only.
+
+*Offsite shipping* (`internal/backup/offsite.go`, `internal/httpapi/offsite.go`,
+#267, parent #46). When S3 is configured (the existing `NOTEROOT_S3_*`
+settings; no new setting), the scheduled sweep (`NOTEROOT_BACKUP_SCHEDULE`)
+ships each notebook's new backup to the bucket. A manual `POST
+/n/{slug}/backup` is not shipped; only the scheduled sweep ships. The
+earlier behaviour, uploading files under one shared `backups/` key prefix for
+all notebooks without verification, is removed. Objects that older versions
+already uploaded under that prefix are never read, changed or deleted by the
+current code; an operator who wants them gone removes them by hand.
+
+- *Keys.* `<store id>/<notebook slug>/backups/<name>` from the S3 key scheme
+  (§12b): `Keyspace.BackupPrefix` and `Keyspace.Backup(name)`. The names are
+  `<stamp>-manifest.json`, `<stamp>-vault.bundle` and `<stamp>-state.db`, with
+  the stamp such as `20260301T100000Z` (and a dash plus a number for a second
+  backup in the same second).
+- *Store identity.* At the first shipment the server runs the store start
+  check of #228 (`objstore.Resolve`, §12b). With no marker and no remembered id
+  it creates the marker object at the root key `.noteroot-store` once and
+  remembers the store id in the file `s3-store-id` in the data directory (mode
+  0600). The note storage wiring (#251) must read the same file. A marker that
+  does not match the remembered id (`store_mismatch`), a remembered id whose
+  marker is gone (`marker_missing`), and a corrupt or unsupported marker
+  (`marker_corrupt`, `marker_unsupported`) are refused: nothing is written and
+  the status is `failed` with that reason code.
+- *Upload and verification.* For each backup the bundle, the state snapshot
+  and, last, the manifest are written exactly as they sit on disk, so an
+  encrypted notebook's backup leaves as ciphertext. Each remote object is read
+  back and its sha256 is compared with the hash in the manifest (the manifest
+  object is compared with the local manifest file). A backup exists offsite
+  only when its manifest object does. A locked encrypted notebook's backup is
+  not sealed and is skipped, with status `skipped` and reason `not_sealed`.
+- *Retries and failure.* Each file is tried up to 3 times, waiting 2 seconds
+  and then 4 seconds. A retry follows `unavailable`, `timeout` or a read back
+  that does not match; it does not follow `access_denied` or `bad_key`, and a
+  cancelled context stops at once. After the last try the status is `failed`
+  with a reason code (`unavailable`, `timeout`, `access_denied`,
+  `remote_mismatch`, `bad_key`, `store_mismatch`, `marker_missing`,
+  `marker_corrupt`, `marker_unsupported` or `manifest_not_saved`), an ERROR is
+  logged and nothing is pruned. The local backup is unaffected, and a failed
+  shipment is never silently skipped.
+- *Retention.* After a successful, verified upload the notebook's remote
+  backups are pruned (the owner's decision; the assumptions are flagged on
+  the ticket). Kept: the newest backup of each of the last 7 calendar days
+  (UTC) that have a backup, and the newest backup of each of the last 4
+  calendar weeks (ISO weeks, Monday first) that have a backup. A backup that
+  is both counts once. Everything else under this notebook's backup prefix
+  that is named like a backup object is removed, manifest object first. An
+  incomplete older backup (files without a manifest, such as an upload that
+  died) is removed as a leftover. Objects not named like backup objects,
+  other notebooks, other stores, note data and anything outside this
+  notebook's backup prefix are never touched.
+- *Prune failure.* A failed list or delete is logged at WARN and shown as
+  `prune_failed` on the status. It never fails the upload; the next
+  successful upload prunes what was left.
+- *Status.* `GET /n/{slug}/backup/offsite` (session) and `GET
+  /api/v1/n/{slug}/backup/offsite` (bearer scope `backup:read`) return the
+  last scheduled shipment of the notebook, held in memory only: `at`,
+  `status` (`ok`, `failed`, `skipped` or `not_run`), `reason`, `backup` (the
+  manifest file name), `files`, `retries`, `kept`, `pruned` and `prune_failed`.
+  It reads `not_run` until the first shipment after a start, and when S3 is
+  off. Fields are in [api.md](api.md).
+- *Logs.* Reason classes only: never the remote error text, URL, signature,
+  credential, bucket or key.
+
+Not done: restoring a backup from S3 (the restore drill reads local files
+only), a status in `/readyz`, and shipping of manual backups.
 
 ## 12. Import/export
 
@@ -1088,7 +1156,7 @@ thumbnail GETs answer 423 `encryption_locked`.
 *Backups and staged transfers.* Enable converts existing files under
 `.notebook/backups`; `backup.Seal` encrypts new bundles and state snapshots of
 an unlocked encrypted notebook and refreshes the manifest sha256 values to the
-ciphertext hashes (so an S3 upload ships ciphertext). Enable and disable
+ciphertext hashes (so an offsite shipment, §11, leaves as ciphertext). Enable and disable
 convert backup files in place but leave `<stamp>-manifest.json` readable,
 updating its hashes through `backup.RefreshManifestFor` (§11). Manual backup of a locked
 notebook answers 423; the scheduler still runs, producing a bundle of
@@ -1150,7 +1218,8 @@ it); jest unit tests in
 
 ## 12b. Planned: S3 as durable store
 
-Design only, not implemented yet: S3 becomes the durable source of truth and
+Design only, not implemented yet (except that scheduled backups ship offsite
+with this key scheme and marker, #267, §11): S3 becomes the durable source of truth and
 the local disk a disposable cache (write-through, read-only when S3 fails, git
 history shipped as bundles, store identity marker). See
 [ADR 0007](adr/0007-s3-durable-store-local-cache.md) (#225); implementation
@@ -1173,7 +1242,9 @@ response body. All backends pass one contract suite
 
 **Key scheme.** `Keyspace` builds `<store>/<notebook>/blobs/<sha>` and
 `<store>/<notebook>/drafts/<id>` (`Draft(id)`), exposes the `VaultPrefix`,
-`TrashPrefix` and `DraftPrefix` listing prefixes, and reserves
+`TrashPrefix` and `DraftPrefix` listing prefixes, `BackupPrefix` and
+`Backup(name)` (`<store>/<notebook>/backups/<name>`, used by offsite backup
+shipping, #46/#267), and reserves
 `vault/<ab>/<id>`, `trash/<id>`, `git/<seq>-<head>.bundle` and `git/manifest`.
 The store marker is not under `<store>`: its key is the constant
 `objstore.MarkerKey` (`.noteroot-store`) at the root of the configured prefix,
@@ -1239,8 +1310,10 @@ HTTP: these refusals answer `423` with `{"error", "code"}`, `code` being
 `store_mismatch`, `marker_missing`, `marker_corrupt` or `marker_unsupported`
 (`storeRefusal` in `internal/httpapi/notes.go`); the response names no bucket,
 endpoint or key. WARN log `storage refused` with `code` and `request_id`.
-**Not wired yet:** the server does not call `Resolve` until #251 (wiring,
-opt-in). The config-change flow (migrate / start fresh / attach) is #228 parts
+The server calls `Resolve` today only for offsite backup shipping (#267, §11),
+which remembers the id in `s3-store-id` in the data directory; the note storage
+wiring (#251, opt-in) must read the same file. **Not wired yet for note
+storage:** #251. The config-change flow (migrate / start fresh / attach) is #228 parts
 b and c, not done.
 
 **Vault write path (#246, `internal/vault/remote.go`).** `vault.Remote{Store,
@@ -1330,7 +1403,7 @@ session-authenticated, not notebook-scoped, HTML page listing every
 notebook's breaker status (open/closed plus strike/trip counts — half-open
 is a transient one-probe window entered only by an actual request, not a
 readable third state) and quota usage, plus a global quota summary line
-(§6) when enabled. Also planned: alerts, remote backup targets.
+(§6) when enabled. Also planned: alerts. Offsite backup to S3 is described in §11.
 
 **Versioning** (#198) — build metadata, not `git describe`. The single
 source of truth is `internal/version/VERSION` (e.g. `0.3.0+2`: milestone

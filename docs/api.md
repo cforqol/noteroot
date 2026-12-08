@@ -115,6 +115,7 @@ value the scope's qualifier is matched against.
 | `DELETE` | `/api/v1/n/{slug}/export/jobs/{id}` | `export:read` | — |
 | `POST` | `/api/v1/n/{slug}/backup` | `backup:write` | — |
 | `GET` | `/api/v1/n/{slug}/backup/drill` | `backup:read` | — |
+| `GET` | `/api/v1/n/{slug}/backup/offsite` | `backup:read` | — |
 | `GET` | `/api/v1/n/{slug}/collections` | `collections:read` | — |
 | `GET` | `/api/v1/n/{slug}/collections/{id}/notes` | `search:read` | — |
 | `POST` | `/api/v1/n/{slug}/collections` | `collections:write` | — |
@@ -412,6 +413,52 @@ notebooks skipped as `notebook_locked`, a notebook with no saved manifest
 When the schedule is set, `GET /readyz` also carries a `restore_drill` object
 with `status`, `reason` and `at`: the worst status across notebooks, without
 notebook names. Without the schedule the field is absent.
+
+### Offsite backup status
+
+With S3 configured (the existing `NOTEROOT_S3_*` settings) the scheduled backup
+sweep (`NOTEROOT_BACKUP_SCHEDULE`) ships each new backup to the bucket (#267).
+A manual `POST .../backup` is not shipped. `GET /n/{slug}/backup/offsite`
+(signed-in session) and `GET /api/v1/n/{slug}/backup/offsite` (bearer scope
+`backup:read`) return the last scheduled shipment of that notebook, held in
+memory only:
+
+```json
+{
+  "at": "2026-03-01T10:00:07Z",
+  "status": "ok",
+  "backup": "20260301T100000Z-manifest.json",
+  "files": 3,
+  "kept": 9,
+  "pruned": 2
+}
+```
+
+Fields that are empty or zero (`reason`, `retries`, `kept`, `pruned`,
+`prune_failed`) are left out.
+
+- `status`: `ok` (all three files are offsite and read back with the expected
+  sha256), `failed`, `skipped` or `not_run`.
+- `reason`: empty for `ok`. For `failed` one of `unavailable`, `timeout`,
+  `access_denied`, `remote_mismatch`, `bad_key`, `store_mismatch`,
+  `marker_missing`, `marker_corrupt`, `marker_unsupported` or
+  `manifest_not_saved`. For `skipped`, `not_sealed` (a locked encrypted
+  notebook's backup is not sealed, so it is not shipped).
+- `backup`: the manifest file name of the backup this result is about.
+- `files`: how many files of the backup were stored; `retries`: how many extra
+  tries were needed (each file gets up to 3 tries, with waits of 2 and 4
+  seconds).
+- `kept` and `pruned`: how many remote backups retention kept and removed
+  after the upload. `prune_failed` is `true` when listing or deleting failed;
+  that never turns an `ok` into a failure, and the next successful upload
+  prunes what was left.
+- `not_run` is shown until the first scheduled shipment after a start, and
+  whenever S3 is off.
+
+The response holds no bucket, endpoint, key, URL or remote error text. See
+[architecture.md](architecture.md) §11 for retention and the key layout. Not
+done: restoring a backup from S3 (the restore drill reads local files only), a
+status in `/readyz`, and shipping of manual backups.
 
 ## Credentials at rest
 
