@@ -93,6 +93,20 @@ describe('encryption display helpers', () => {
     expect(describeEncryption({ enabled: true, locked: false, pending: 'decrypt' })).toMatch(/unfinished.*decrypt/i);
   });
 
+  test('describeEncryption does not call a running conversion unfinished', () => {
+    const run = (direction) => ({ enabled: true, locked: false, pending: direction, job: { state: 'running', direction } });
+    expect(describeEncryption(run('encrypt'))).toMatch(/encrypting/i);
+    expect(describeEncryption(run('encrypt'))).not.toMatch(/unfinished|resume/i);
+    expect(describeEncryption(run('decrypt'))).toMatch(/decrypting/i);
+    // A stopped or absent job still means an unfinished run.
+    const failed = { enabled: true, pending: 'encrypt', job: { state: 'failed' } };
+    expect(describeEncryption(failed)).toMatch(/unfinished/i);
+  });
+
+  test('describeJob says Starting… for a request that has not returned yet', () => {
+    expect(describeJob({ state: 'starting', direction: 'encrypt' })).toBe('Starting…');
+  });
+
   test('describeEncryption says when file names are still visible', () => {
     const open = { enabled: true, locked: false };
     expect(describeEncryption({ ...open, namesHidden: false })).toMatch(/file names are still visible/i);

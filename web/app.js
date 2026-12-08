@@ -6057,7 +6057,14 @@ async function actionEnableEncryption() {
   });
   if (!values) return;
   await guarded(async () => {
-    encryptionState = await notesApi.enableEncryption(slug, values.password);
+    // Key derivation and the history archive can take a while before the 202.
+    $("encryption-job").textContent = describeJob({ state: "starting", direction: "encrypt" });
+    try {
+      encryptionState = await notesApi.enableEncryption(slug, values.password);
+    } catch (e) {
+      $("encryption-job").textContent = "";
+      throw e;
+    }
     toast("Encrypting…");
     await refreshEncryption();
   });

@@ -23,6 +23,10 @@ export function describeEncryption(st) {
   if (!st) return 'Open a notebook to manage its encryption.';
   if (!st.enabled) return 'Not encrypted. Notes and attachments are stored as plain files on the server.';
   if (st.pending) {
+    // The run is not unfinished while it is still going; the job line shows progress.
+    if (st.job && st.job.state === 'running') {
+      return `${st.pending === 'decrypt' ? 'Decrypting' : 'Encrypting'}… Writes are paused until it finishes.`;
+    }
     return `Encrypted, with an unfinished ${st.pending} run. Resume it to finish.`;
   }
   const base = st.locked
@@ -37,6 +41,8 @@ export function describeJob(job) {
   if (!job) return '';
   const verb = job.direction === 'decrypt' ? 'decrypting' : 'encrypting';
   const cap = verb[0].toUpperCase() + verb.slice(1);
+  // Client-side only: the request has been sent but the server has not answered yet.
+  if (job.state === 'starting') return 'Starting…';
   if (job.state === 'running') {
     return job.total ? `${cap}… ${job.done} of ${job.total} files` : `${cap}…`;
   }
