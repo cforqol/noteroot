@@ -10,6 +10,7 @@ import (
 //
 //	<store>/<notebook>/vault/<ab>/<id>
 //	<store>/<notebook>/trash/<id>
+//	<store>/<notebook>/drafts/<id>
 //	<store>/<notebook>/blobs/<sha>
 //	<store>/<notebook>/git/<seq>-<head>.bundle and git/manifest
 //	<store>/.noteroot-store            (marker, #228)
@@ -56,10 +57,22 @@ func (k Keyspace) BlobKey(sha string) (string, error) {
 }
 
 // Vault returns the key of a note object (ab = first two hex of id).
-func (k Keyspace) Vault(ab, id string) string { return k.Prefix() + "vault/" + ab + "/" + id }
+func (k Keyspace) Vault(ab, id string) string { return k.VaultPrefix() + ab + "/" + id }
+
+// VaultPrefix is the prefix every note object of the notebook has.
+func (k Keyspace) VaultPrefix() string { return k.Prefix() + "vault/" }
+
+// TrashPrefix is the prefix every trash entry of the notebook has.
+func (k Keyspace) TrashPrefix() string { return k.Prefix() + "trash/" }
+
+// DraftPrefix is the prefix every draft of the notebook has.
+func (k Keyspace) DraftPrefix() string { return k.Prefix() + "drafts/" }
+
+// Draft returns the key of a draft.
+func (k Keyspace) Draft(id string) string { return k.DraftPrefix() + id }
 
 // Trash returns the key of a trash entry.
-func (k Keyspace) Trash(id string) string { return k.Prefix() + "trash/" + id }
+func (k Keyspace) Trash(id string) string { return k.TrashPrefix() + id }
 
 // GitBundle returns the key of the seq-th git bundle ending at head.
 func (k Keyspace) GitBundle(seq int, head string) string {

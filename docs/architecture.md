@@ -805,7 +805,9 @@ DELETE and ListObjectsV2). Errors are typed (`ErrNotFound`, `ErrAccessDenied`,
 response body. All backends pass one contract suite
 (`internal/objstore/objstoretest`), and `FakeS3` there injects failures.
 
-**Key scheme.** `Keyspace` builds `<store>/<notebook>/blobs/<sha>`, and reserves
+**Key scheme.** `Keyspace` builds `<store>/<notebook>/blobs/<sha>` and
+`<store>/<notebook>/drafts/<id>` (`Draft(id)`), exposes the `VaultPrefix`,
+`TrashPrefix` and `DraftPrefix` listing prefixes, and reserves
 `vault/<ab>/<id>`, `trash/<id>`, `git/<seq>-<head>.bundle`, `git/manifest` and the
 store marker `<store>/.noteroot-store`. `Scoped(store, keyspace)` refuses any key
 outside the notebook's prefix (the prefix ends in a slash, so notebook `a`
@@ -840,6 +842,26 @@ style shows as failed capabilities; it is not auto-detected. Logs: INFO
 needs the S3 store built for durable storage, which arrives with #227
 (follow-up ticket to be filed). Backend status and the MinIO fixture
 (`make test-minio`, not yet run): [storage-compatibility.md](storage-compatibility.md).
+
+**Write-through layer (#245, `internal/objstore/writethrough.go`).**
+`WriteThrough` implements `objstore.Store` with the remote S3 store as source of
+truth and a local store as cache. `NewWriteThrough(remote, cache,
+WriteThroughOptions{Timeout})` bounds every remote call (default 30s,
+`DefaultWriteTimeout`). `NewDurable(remote, local, opts)` returns `local`
+unchanged when `remote` is nil: with S3 unset nothing is probed and behaviour is
+identical to today. `Put` and `Delete` go to the remote first and the cache is
+updated only after the remote accepts, so the cache is never ahead of S3. If the
+cache write fails after the remote succeeded, that is a WARN, the stale cache
+entry is dropped and the write still succeeds. `Get` and `Head` are served from
+the cache; a miss reads through the remote and fills the cache. `List` always
+reads the remote. Remote failures are typed: `ErrUnavailable`, `ErrTimeout` (the
+per-call deadline) and `ErrAccessDenied`; a caller cancel passes through as
+`context.Canceled`, and any untyped error becomes `ErrUnavailable` with the
+original text dropped, so no URL or signature surfaces. There is no spooling or
+replay of failed writes. Logs: WARN `objstore write-through <op> failed` with a
+`reason` classification, DEBUG per success; keys and secrets are never logged.
+**Not wired yet:** the vault, trash and drafts callers still use the local store
+directly (#246, #247).
 
 ## 13–15. Security, operations, future
 

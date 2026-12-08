@@ -59,6 +59,7 @@ nothing is lost". Single instance only for now (multi-instance: #233).
 <store>/<notebook>/vault/<ab>/<id>      note (plain notebooks: vault path)
 <store>/<notebook>/trash/<id>           trash entry (+ sealed <id>.json)
 <store>/<notebook>/blobs/<sha>          attachment (content addressed)
+<store>/<notebook>/drafts/<id>          draft
 <store>/<notebook>/git/<seq>-<head>.bundle   incremental git bundle
 <store>/<notebook>/git/manifest         ordered list of bundles
 <store>/<notebook>/meta/...             folder prefs, notebook.toml
