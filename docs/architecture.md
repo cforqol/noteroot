@@ -150,8 +150,9 @@ and the old rule re-read every note on every Update there (benchmark
 before, 34 ms after). Ids gained later go through the incremental
 `SyncIdentityPaths` for changed and gone paths. After upgrading, each existing
 `state.db` has no marker row yet and runs the full pass once.
-`state.NeedsRebuild` keeps its own "notes on disk but identity map empty"
-check; that is a separate check and was not changed by #255.
+`state.NeedsRebuild` flags an empty identity map while notes exist only
+when the identity-pass marker is also missing (#256), so a vault without ids
+is not reported as lost rows.
 
 **Open-index cache and throttled refresh** (#137, refs #26) —
 `internal/httpapi/indexcache.go` keeps one open `index.Index` (`index.db` +
