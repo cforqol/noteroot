@@ -74,6 +74,31 @@ func TestLatestManifest_picksTheNewestStamp(t *testing.T) {
 	}
 }
 
+func TestLatestManifest_aSuffixedStampOfTheSameSecondIsNewer(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"20260301T000000Z-manifest.json", "20260301T000000Z-2-manifest.json", "20260301T000000Z-10-manifest.json", "20260228T235959Z-5-manifest.json"} {
+		_ = os.WriteFile(filepath.Join(dir, n), []byte("{}"), 0o600)
+	}
+	p, err := LatestManifest(dir)
+	if err != nil || filepath.Base(p) != "20260301T000000Z-10-manifest.json" {
+		t.Fatalf("%s %v", p, err)
+	}
+}
+
+func TestLatestManifest_namesOutsideTheStampPatternSortAsStrings(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a-manifest.json", "b-manifest.json", "20260301T000000Z-manifest.json"} {
+		_ = os.WriteFile(filepath.Join(dir, n), []byte("{}"), 0o600)
+	}
+	p, err := LatestManifest(dir)
+	if err != nil || filepath.Base(p) != "b-manifest.json" {
+		t.Fatalf("%s %v", p, err)
+	}
+	if !manifestBefore("a-manifest.json", "b-manifest.json") || manifestBefore("b-manifest.json", "a-manifest.json") {
+		t.Fatal("string order expected")
+	}
+}
+
 func TestRefreshManifestFor_updatesTheHashOfAChangedFile(t *testing.T) {
 	m, dir := drillFixture(t)
 	p, _ := SaveManifest(dir, m)

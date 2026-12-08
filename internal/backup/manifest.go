@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -51,8 +52,8 @@ func LoadManifest(path string) (Manifest, error) {
 	return m, nil
 }
 
-// LatestManifest returns the newest saved manifest in dir. Stamps sort in
-// time order, so the last name wins.
+// LatestManifest returns the newest saved manifest in dir: the latest stamp,
+// and within one second the highest counter suffix.
 func LatestManifest(dir string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -67,8 +68,28 @@ func LatestManifest(dir string) (string, error) {
 	if len(names) == 0 {
 		return "", errors.New("latest manifest: no backup manifest found")
 	}
-	sort.Strings(names)
+	sort.Slice(names, func(i, j int) bool { return manifestBefore(names[i], names[j]) })
 	return filepath.Join(dir, names[len(names)-1]), nil
+}
+
+// manifestKey splits a manifest name into its stamp and the same-second
+// counter (0 for the plain name), so "<stamp>-2-" sorts after "<stamp>-".
+func manifestKey(name string) (string, int) {
+	m := offsiteName.FindStringSubmatch(name)
+	if m == nil {
+		return name, 0
+	}
+	n, _ := strconv.Atoi(m[2])
+	return m[1], n
+}
+
+func manifestBefore(a, b string) bool {
+	sa, na := manifestKey(a)
+	sb, nb := manifestKey(b)
+	if sa != sb {
+		return sa < sb
+	}
+	return na < nb
 }
 
 // IsManifestFile reports whether name is a manifest written by
