@@ -181,8 +181,9 @@ included and is read back by archive import.
 ## Notebook tags (browser API)
 
 `GET /n/{slug}/tags` (#222) answers `200` with the tags body once the
-notebook's index is up to date. On a plain (non-encrypted) notebook whose
-first index build is still running after 500 ms, it answers instead:
+notebook's index is up to date. When the first index build is still running
+after 500 ms, it answers instead. This holds for plain notebooks and, since
+#258, for encrypted notebooks after unlock:
 
 ```
 202 Accepted
@@ -191,14 +192,16 @@ Retry-After: 1
 ```
 
 The build usually already runs by then: opening the notebook (`GET
-/n/{slug}/tree`) starts it in the background (#257).
+/n/{slug}/tree`) starts it in the background (#257). Encrypted notebooks are
+not warmed that way: their build starts on the first tags request after unlock.
 
 `indexed` is the number of notes read so far and `total` the number found.
 It never carries a partial tag list. Repeat the request (the web UI polls
 every second); requests join the same build, and the final one answers `200`.
 If the build fails, one request gets `500` `{"error":"index update failed"}`
-and the next one retries. Encrypted notebooks refresh inline and never answer
-`202`; a locked one still returns empty tags. Search and note open are
+and the next one retries. Locking an encrypted notebook cancels a running
+build; unlocking again starts a fresh one. A locked notebook still returns
+empty tags. Search and note open are
 unchanged and still wait for the index.
 
 ## Locked notebooks

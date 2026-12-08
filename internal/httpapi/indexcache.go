@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -31,11 +32,14 @@ const (
 // of the process, so a request no longer pays for opening index.db and
 // state.db and, when throttled, for walking the vault (#137).
 //
-// Encrypted notebooks are never cached: their index is a process-wide
+// Encrypted notebooks never cache a handle: their index is a process-wide
 // in-memory database that Lock frees, and a cached handle would outlive it.
+// They do get a session entry in enc, which carries only the build state
+// (serialization and the background run, #258) and is dropped on lock.
 type indexCache struct {
 	mu  sync.Mutex
 	m   map[string]*cachedIndex
+	enc map[string]*cachedIndex
 	now func() time.Time
 	ttl time.Duration
 	log *slog.Logger
@@ -88,7 +92,7 @@ const defaultBuildWait = 500 * time.Millisecond
 
 func newIndexCache(log *slog.Logger) *indexCache {
 	return &indexCache{
-		m: map[string]*cachedIndex{}, now: time.Now, ttl: indexRefreshTTL, log: log,
+		m: map[string]*cachedIndex{}, enc: map[string]*cachedIndex{}, now: time.Now, ttl: indexRefreshTTL, log: log,
 		wait: defaultBuildWait,
 		update: func(ctx context.Context, idx *index.Index, v *vault.Vault) error {
 			_, err := idx.Update(ctx, v)
@@ -103,13 +107,15 @@ type indexHandle struct {
 	c     *indexCache
 	slug  string
 	idx   *index.Index
-	entry *cachedIndex // nil when uncached
+	entry *cachedIndex // build state; for an encrypted notebook it has no idx
+	nb    *notebooks.Notebook
+	owned bool // idx belongs to this request (encrypted notebook)
 }
 
 func (h *indexHandle) Index() *index.Index { return h.idx }
 
 func (h *indexHandle) Close() error {
-	if h.entry != nil {
+	if !h.owned {
 		return nil
 	}
 	return h.idx.Close()
@@ -124,13 +130,20 @@ func (c *indexCache) open(ctx context.Context, nb *notebooks.Notebook) (*indexHa
 			return nil, err
 		}
 		c.log.DebugContext(ctx, "index cache bypass", "notebook", slug, "reason", "encrypted")
-		return &indexHandle{c: c, slug: slug, idx: idx}, nil
+		c.mu.Lock()
+		e, ok := c.enc[slug]
+		if !ok {
+			e = &cachedIndex{dbPath: nb.Layout.IndexDB()}
+			c.enc[slug] = e
+		}
+		c.mu.Unlock()
+		return &indexHandle{c: c, slug: slug, idx: idx, entry: e, nb: nb, owned: true}, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e, ok := c.m[slug]; ok {
 		if e.dbPath == nb.Layout.IndexDB() {
-			return &indexHandle{c: c, slug: slug, idx: e.idx, entry: e}, nil
+			return &indexHandle{c: c, slug: slug, idx: e.idx, entry: e, nb: nb}, nil
 		}
 		c.dropLocked(slug)
 	}
@@ -141,17 +154,19 @@ func (c *indexCache) open(ctx context.Context, nb *notebooks.Notebook) (*indexHa
 	e := &cachedIndex{idx: idx, dbPath: nb.Layout.IndexDB()}
 	c.m[slug] = e
 	c.log.DebugContext(ctx, "index cache open", "notebook", slug, "rebuilt", rebuilt)
-	return &indexHandle{c: c, slug: slug, idx: idx, entry: e}, nil
+	return &indexHandle{c: c, slug: slug, idx: idx, entry: e, nb: nb}, nil
 }
 
 // Refresh brings the index up to date with v according to mode.
 func (h *indexHandle) Refresh(ctx context.Context, v *vault.Vault, mode refreshMode) error {
 	e := h.entry
-	if e == nil {
-		return h.c.update(ctx, h.idx, v)
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if h.owned {
+		// Always a full incremental update; the index is in memory and
+		// cheap to bring up to date.
+		return h.runUpdate(ctx, v)
+	}
 	if mode == refreshThrottled && !e.last.IsZero() && h.c.now().Sub(e.last) < h.c.ttl {
 		h.c.log.DebugContext(ctx, "index cache refresh skipped", "notebook", h.slug, "age_ms", h.c.now().Sub(e.last).Milliseconds())
 		return nil
@@ -163,18 +178,31 @@ func (h *indexHandle) Refresh(ctx context.Context, v *vault.Vault, mode refreshM
 	return nil
 }
 
+// runUpdate updates the index. An encrypted notebook's handle belongs to
+// the request that opened it and is closed with it, while a background run
+// outlives that request, so the run opens its own handle on the same
+// in-memory database.
+func (h *indexHandle) runUpdate(ctx context.Context, v *vault.Vault) error {
+	idx, _, err := index.OpenFor(ctx, h.nb.Layout.IndexDB(), h.nb.Layout.StateDB(), h.nb.Layout.Vault())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := idx.Close(); cerr != nil {
+			h.c.log.WarnContext(ctx, "index close failed", "notebook", h.slug, "err", cerr)
+		}
+	}()
+	return h.c.update(ctx, idx, v)
+}
+
 // RefreshWithin is Refresh that gives up waiting: the refresh runs in the
 // background, detached from ctx so a dropped request does not abort a long
 // build, and the call returns once it finishes or after the cache's wait,
 // whichever comes first. A call that finds a run in flight joins it.
 // A run that failed reports its error to the next caller once and is then
-// forgotten, so the call after that retries. Uncached (encrypted) handles
-// refresh inline.
+// forgotten, so the call after that retries. Encrypted notebooks work the
+// same way; locking one cancels its run (#258).
 func (h *indexHandle) RefreshWithin(ctx context.Context, v *vault.Vault, mode refreshMode) (buildStatus, error) {
-	e := h.entry
-	if e == nil {
-		return buildStatus{}, h.Refresh(ctx, v, mode)
-	}
 	run, err := h.joinOrStart(ctx, v, mode)
 	if err != nil {
 		return buildStatus{}, err
@@ -278,6 +306,8 @@ func (h *indexHandle) runBuild(ctx context.Context, v *vault.Vault, mode refresh
 	dur := h.c.now().Sub(start)
 	attrs := []any{"notebook", h.slug, "indexed", run.indexed.Load(), "total", run.total.Load(), "dur_ms", dur.Milliseconds()}
 	switch {
+	case errors.Is(run.err, context.Canceled):
+		h.c.log.DebugContext(ctx, "index build cancelled", attrs...)
 	case run.err != nil:
 		h.c.log.ErrorContext(ctx, "index build failed", append(attrs, "err", run.err)...)
 	case dur > h.c.wait:
@@ -313,6 +343,26 @@ func (c *indexCache) drop(slug string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.dropLocked(slug)
+	c.dropEncLocked(slug)
+}
+
+// dropEncLocked ends the build session of an encrypted notebook: a run in
+// flight is cancelled and awaited, so nothing is still reading the notes
+// when the caller wipes the key and the in-memory index (#258).
+func (c *indexCache) dropEncLocked(slug string) {
+	e, ok := c.enc[slug]
+	if !ok {
+		return
+	}
+	delete(c.enc, slug)
+	e.rm.Lock()
+	run := e.run
+	e.rm.Unlock()
+	if run != nil {
+		run.cancel()
+		<-run.done
+	}
+	c.log.Debug("index session drop", "notebook", slug)
 }
 
 func (c *indexCache) dropLocked(slug string) {
@@ -341,5 +391,8 @@ func (c *indexCache) closeAll() {
 	defer c.mu.Unlock()
 	for slug := range c.m {
 		c.dropLocked(slug)
+	}
+	for slug := range c.enc {
+		c.dropEncLocked(slug)
 	}
 }

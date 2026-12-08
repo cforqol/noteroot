@@ -209,8 +209,8 @@ the normal body. A failed build returns the existing `500` `index update
 failed` once (the error text stays in the log) and the next request retries.
 Mutations and search call the blocking `Refresh`, so they wait behind a running
 build and nothing is lost; search and note open stay blocking by decision.
-Encrypted notebooks refresh inline as before (no `202`); locked ones still
-return empty tags. The build commits in a single transaction, so stopping
+Encrypted notebooks get the same non-blocking build after unlock (#258, see
+below); locked ones still return empty tags. The build commits in a single transaction, so stopping
 mid-build leaves no partial rows and the next start re-indexes everything.
 `internal/index` gained `WithProgress(ctx, ProgressFunc)`, called per note by
 `Build` and `Update`. Logs carry the slug and counts only, never note names:
@@ -234,11 +234,34 @@ index and starts the same background build as the tags endpoint (the #222
 index (`cachedIndex.warmed`); if that build fails, the flag is cleared, so the
 next tree request reports and forgets the failure and then retries. A notebook
 nobody opens is never indexed. Encrypted notebooks, locked or unlocked, are not
-warmed (see #258). Search, tags and note open therefore usually find a warm
+warmed; #258 gave them the non-blocking build on the tags request only (see
+below). Search, tags and note open therefore usually find a warm
 index; a search issued during the build still waits behind it (blocking
 refresh), as decided in #222. Logs carry the slug only: DEBUG `index warm
 requested`, WARN `index warm: open failed` and `index warm: previous build had
 failed`. No API response changes.
+
+**Non-blocking first index build for encrypted notebooks** (#258, refs #222) —
+after unlock, `GET /n/{slug}/tags` of an encrypted notebook answers like a
+plain one: `202` with `Retry-After: 1` and `{building, indexed, total}` while
+the first build runs, then `200` with the complete tags. A failed build is
+reported once as the `500` `index update failed` and retried by the next
+request. An encrypted notebook still has no cached index handle, because its
+index is a process-wide in-memory database. `indexCache`
+(`internal/httpapi/indexcache.go`) instead keeps a per-slug session entry
+(`indexCache.enc`) that holds the build serialization lock and the background
+run. The run opens its own handle on the in-memory database, so it outlives
+the request. Mutation and search refreshes of an encrypted notebook wait
+behind a running build through the same lock. Locking
+(`POST /n/{slug}/encryption/lock`) calls `indexCache.drop` before the key and
+the in-memory index are wiped: it cancels the running build and waits for it
+to stop, so nothing keeps reading notes after the lock. A cancelled build logs
+DEBUG `index build cancelled` (no longer ERROR; this also applies to plain
+notebooks dropped mid-build) and leaves no partial rows, because the build
+commits in one transaction. Unlock, lock, unlock therefore starts a fresh build
+equal to a vault scan. Locked notebooks still return empty tags, and the
+tree-open warm-up (#257) still skips encrypted notebooks. Logs carry the slug
+and counts only.
 
 **Static assets and compression** (#26) — `StaticHandler`
 (`internal/httpapi/static.go`, mounted on `/` in `server.go`) serves the

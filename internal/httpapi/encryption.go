@@ -377,6 +377,8 @@ func (s *Server) lockEncryption(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "a conversion is running"})
 		return
 	}
+	// Stop a running index build before the key and the in-memory index go.
+	s.idxc.drop(slug)
 	_ = s.reg.Lock(slug)
 	s.wipeTransient(nb)
 	s.log.Info("notebook locked", "notebook", slug, "request_id", requestIDFrom(r.Context()))
