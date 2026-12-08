@@ -27,7 +27,7 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.sealBackup(nb, &m)
+	s.finishBackup(nb, &m)
 	if len(m.Errors) > 0 {
 		s.log.Warn("backup completed with errors",
 			"notebook", nb.Manifest.Slug,
@@ -36,6 +36,21 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, m)
+}
+
+// finishBackup seals a fresh backup of an encrypted notebook and then saves
+// its manifest, so the recorded hashes describe the files as they stay on
+// disk. A manifest that cannot be written is recorded like the other partial
+// failures: the backup itself is still good, only a restore drill cannot
+// check it.
+func (s *Server) finishBackup(nb *notebooks.Notebook, m *backup.Manifest) {
+	s.sealBackup(nb, m)
+	if _, err := backup.SaveManifest(nb.Layout.Backups(), *m); err != nil {
+		m.Errors = append(m.Errors, "save manifest: "+err.Error())
+		s.log.Error("backup manifest not saved", "notebook", nb.Manifest.Slug, "err", err)
+		return
+	}
+	s.log.Debug("backup manifest saved", "notebook", nb.Manifest.Slug)
 }
 
 // sealBackup encrypts a fresh backup of an encrypted notebook so it never

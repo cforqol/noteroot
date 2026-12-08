@@ -324,6 +324,10 @@ bundle; a failure reads `could not move the git history; resume to retry`.
 
 Without the server, `noteroot decrypt <notebook-dir> --out <dir>` writes a
 decrypted copy, including `backups/` and `history/` (see [architecture.md](architecture.md) §12a).
+`noteroot backup-drill <notebook-dir>` checks that a saved backup restores
+(see [architecture.md](architecture.md) §11). The backup response is
+unchanged; the same manifest is now also saved as `<stamp>-manifest.json`
+next to the backup files.
 
 ## Credentials at rest
 

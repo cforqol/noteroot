@@ -723,12 +723,58 @@ for repair.
 Per notebook: git bundle + `VACUUM INTO` (v1, local). `POST /n/{slug}/backup`
 writes timestamped `<stamp>-vault.bundle` and `<stamp>-state.db` (with a
 `-N` suffix if two backups land in the same second) in `.notebook/backups/`.
-There is no manifest file on disk — the run manifest (paths, SHAs, partial
-failures in `Errors`) is the HTTP response body. Partial failures (non-git
-vault, state.db absent) still return 200 with the partial manifest. Restic /
-remote targets deferred to v2. In an encrypted notebook (§12a) a backup of an
-unlocked notebook is sealed (bundle and state snapshot encrypted); the
-scheduler's backup of a locked one holds ciphertext commits only.
+The run manifest (paths, SHAs, partial failures in `Errors`) is the HTTP
+response body, unchanged. Partial failures (non-git vault, state.db absent)
+still return 200 with the partial manifest. Restic / remote targets deferred
+to v2. In an encrypted notebook (§12a) a backup of an unlocked notebook is
+sealed (bundle and state snapshot encrypted); the scheduler's backup of a
+locked one holds ciphertext commits only.
+
+*Saved manifest* (`internal/backup/manifest.go`, #264). After sealing, the
+manual backup endpoint and the scheduled sweep also save the manifest next to
+the files: `backup.SaveManifest` writes `<stamp>-manifest.json` (mode 0600)
+listing the names of the backup files and their sha256 values, so the hashes
+describe what is on disk (ciphertext for a sealed backup). `LoadManifest`
+reads one and `LatestManifest` finds the newest in a backups directory. The
+manifest itself is never encrypted: enabling or disabling notebook encryption
+converts the backup files in place, leaves manifest files readable, and calls
+`backup.RefreshManifestFor` to update the recorded hashes of every converted
+backup file. The manifest is not uploaded to S3 yet. Signing it with an HMAC
+(#265), scheduled drills (#266) and offsite shipping (#267) are separate
+tickets.
+
+*Restore drill* (`internal/backup/drill.go`, #264). `noteroot backup-drill
+<notebook-dir> [--manifest <file>] [--password-file <file>]` proves a saved
+backup can be restored. It restores into a new temporary directory, removed on
+every path including failure, and runs these checks in order, printing each as
+pass or fail with a reason code and its timing:
+
+- `bundle-file`: the bundle named by the manifest exists.
+- `bundle-hash`: its sha256 matches the manifest.
+- `bundle-decrypt` (sealed backups only).
+- `bundle-verify`: `git bundle verify`.
+- `clone`: the bundle clones into the temporary directory.
+- `fsck`: `git fsck --full` on the clone.
+- `names` (encrypted notebook in the opaque layout only): recovers the note
+  names from the sealed manifest with the key and counts them.
+- `state-file`, `state-hash`, `state-decrypt` (sealed only): the same three
+  steps for the state snapshot.
+- `state-integrity`: SQLite `PRAGMA integrity_check`.
+
+Failure reason codes: `file_missing`, `manifest_incomplete` (also a manifest
+path that leaves the backup directory), `hash_mismatch`, `needs_key`,
+`decrypt_failed`, `bundle_invalid`, `clone_failed`, `fsck_failed`,
+`names_unrecoverable`, `state_invalid`. A failed bundle check does not hide a
+state failure: the state checks still run. Exit status is 0 when every check
+passes, 1 on a failure or when the drill cannot run, 2 on a usage error.
+Without `--manifest` the newest manifest in the notebook's backups is used; a
+bare file name is looked up in that directory. For an encrypted notebook the
+password comes from `--password-file`, else `NOTEROOT_ENCRYPTION_PASSWORD`,
+else one line of stdin, and is never printed or logged; a wrong password
+prints `wrong password` and exits 1. The source backup is only read (a test
+hashes the directory before and after). The report and the logs hold counts,
+timings and reason codes only: no note names, paths of user content,
+passwords or keys (asserted by tests).
 
 ## 12. Import/export
 
@@ -891,7 +937,9 @@ thumbnail GETs answer 423 `encryption_locked`.
 *Backups and staged transfers.* Enable converts existing files under
 `.notebook/backups`; `backup.Seal` encrypts new bundles and state snapshots of
 an unlocked encrypted notebook and refreshes the manifest sha256 values to the
-ciphertext hashes (so an S3 upload ships ciphertext). Manual backup of a locked
+ciphertext hashes (so an S3 upload ships ciphertext). Enable and disable
+convert backup files in place but leave `<stamp>-manifest.json` readable,
+updating its hashes through `backup.RefreshManifestFor` (§11). Manual backup of a locked
 notebook answers 423; the scheduler still runs, producing a bundle of
 ciphertext commits and a plain metadata snapshot. Decrypt converts backups
 back. `.notebook/transfers` (chunked uploads, import data, built exports) is

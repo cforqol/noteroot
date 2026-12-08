@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"noteroot/internal/backup"
 	"noteroot/internal/crypt"
 	"noteroot/internal/resources"
 	"noteroot/internal/state"
@@ -168,17 +169,25 @@ func conversionUnits(l Layout, encrypt bool) ([]convUnit, error) {
 	// Backups hold the vault's whole git history and a state.db copy.
 	if ents, err := os.ReadDir(l.Backups()); err == nil {
 		for _, e := range ents {
-			if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".") {
+			// A manifest names backup files and their hashes, nothing else:
+			// it stays readable so a restore drill can check the backup.
+			if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".") || backup.IsManifestFile(e.Name()) {
 				continue
 			}
-			p := filepath.Join(l.Backups(), e.Name())
-			units = append(units, convUnit{"backups/" + e.Name(), func(enc bool) (bool, error) {
+			name := e.Name()
+			p := filepath.Join(l.Backups(), name)
+			units = append(units, convUnit{"backups/" + name, func(enc bool) (bool, error) {
 				k, err := crypt.Keys.Lookup(l.Vault()).Require()
 				if err != nil {
 					return false, err
 				}
 				defer k.Zero()
-				return crypt.ConvertFile(p, k, enc)
+				changed, err := crypt.ConvertFile(p, k, enc)
+				if err != nil || !changed {
+					return changed, err
+				}
+				// The file changed on disk: its recorded hash follows.
+				return true, backup.RefreshManifestFor(l.Backups(), name)
 			}})
 		}
 	}
