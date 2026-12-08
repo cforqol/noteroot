@@ -225,6 +225,21 @@ returned `200`; after, it answers `202` in 0.6 s and `200` follows at about
 25.7 s total (timings are noisy; the earlier ~17 s figure came from another
 machine). Build speed itself is unchanged.
 
+**Index warm-up on notebook open** (#257) — for a plain notebook, the first
+index build now starts when the notebook is opened, not on the first tags
+request. After answering `GET /n/{slug}/tree`, the handler calls
+`indexCache.warm` (`internal/httpapi/indexcache.go`), which opens the cached
+index and starts the same background build as the tags endpoint (the #222
+`RefreshWithin` machinery) without waiting for it. It runs once per cached
+index (`cachedIndex.warmed`); if that build fails, the flag is cleared, so the
+next tree request reports and forgets the failure and then retries. A notebook
+nobody opens is never indexed. Encrypted notebooks, locked or unlocked, are not
+warmed (see #258). Search, tags and note open therefore usually find a warm
+index; a search issued during the build still waits behind it (blocking
+refresh), as decided in #222. Logs carry the slug only: DEBUG `index warm
+requested`, WARN `index warm: open failed` and `index warm: previous build had
+failed`. No API response changes.
+
 **Static assets and compression** (#26) — `StaticHandler`
 (`internal/httpapi/static.go`, mounted on `/` in `server.go`) serves the
 embedded web UI. `embed.FS` has a zero modtime, so the stock file server never

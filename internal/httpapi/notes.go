@@ -93,6 +93,10 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 	if s.markLockedTree(r, slug, t) {
 		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
 	}
+	// Opening a notebook loads its tree first: start the index build now.
+	if nb, ok := s.reg.Get(slug); ok {
+		s.idxc.warm(r.Context(), nb, v)
+	}
 	writeJSON(w, http.StatusOK, t)
 }
 

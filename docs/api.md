@@ -190,6 +190,9 @@ Retry-After: 1
 {"building": true, "indexed": 1200, "total": 5100}
 ```
 
+The build usually already runs by then: opening the notebook (`GET
+/n/{slug}/tree`) starts it in the background (#257).
+
 `indexed` is the number of notes read so far and `total` the number found.
 It never carries a partial tag list. Repeat the request (the web UI polls
 every second); requests join the same build, and the final one answers `200`.

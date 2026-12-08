@@ -58,6 +58,10 @@ type cachedIndex struct {
 
 	rm  sync.Mutex // guards run
 	run *buildRun  // the background refresh in flight or just failed
+
+	// warmed is set once a notebook open has started its first build; a
+	// failed build clears it so the next open retries (#257).
+	warmed atomic.Bool
 }
 
 // buildRun is one background refresh. err is written before done closes.
@@ -193,6 +197,34 @@ func (h *indexHandle) RefreshWithin(ctx context.Context, v *vault.Vault, mode re
 	return buildStatus{Building: true, Indexed: int(run.indexed.Load()), Total: int(run.total.Load())}, nil
 }
 
+// warm starts the first index build of a plain notebook when it is opened,
+// without waiting for it, so search, tags and note open find a warm index
+// instead of paying the build on their first use (#257). It runs once per
+// cached index; a notebook nobody opens is never indexed. Encrypted
+// notebooks are left alone (#258). Failures are logged, never returned: the
+// next open or the first real use retries.
+func (c *indexCache) warm(ctx context.Context, nb *notebooks.Notebook, v *vault.Vault) {
+	if nb.Manifest.Encrypted() {
+		return
+	}
+	slug := nb.Manifest.Slug
+	h, err := c.open(ctx, nb)
+	if err != nil {
+		c.log.WarnContext(ctx, "index warm: open failed", "notebook", slug, "err", err)
+		return
+	}
+	e := h.entry
+	if !e.warmed.CompareAndSwap(false, true) {
+		return
+	}
+	if _, err := h.joinOrStart(ctx, v, refreshThrottled); err != nil {
+		e.warmed.Store(false)
+		c.log.WarnContext(ctx, "index warm: previous build had failed", "notebook", slug, "err", err)
+		return
+	}
+	c.log.DebugContext(ctx, "index warm requested", "notebook", slug)
+}
+
 // consume forgets a finished run and returns its error.
 func (h *indexHandle) consume(run *buildRun) error {
 	e := h.entry
@@ -235,6 +267,9 @@ func (h *indexHandle) runBuild(ctx context.Context, v *vault.Vault, mode refresh
 	start := h.c.now()
 	run.err = h.Refresh(ctx, v, mode)
 	e := h.entry
+	if run.err != nil {
+		e.warmed.Store(false)
+	}
 	e.rm.Lock()
 	if run.err == nil && e.run == run {
 		e.run = nil
