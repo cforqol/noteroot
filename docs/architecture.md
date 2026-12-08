@@ -812,8 +812,10 @@ response body. All backends pass one contract suite
 **Key scheme.** `Keyspace` builds `<store>/<notebook>/blobs/<sha>` and
 `<store>/<notebook>/drafts/<id>` (`Draft(id)`), exposes the `VaultPrefix`,
 `TrashPrefix` and `DraftPrefix` listing prefixes, and reserves
-`vault/<ab>/<id>`, `trash/<id>`, `git/<seq>-<head>.bundle`, `git/manifest` and the
-store marker `<store>/.noteroot-store`. Plain notebooks: percent-encoded vault
+`vault/<ab>/<id>`, `trash/<id>`, `git/<seq>-<head>.bundle` and `git/manifest`.
+The store marker is not under `<store>`: its key is the constant
+`objstore.MarkerKey` (`.noteroot-store`) at the root of the configured prefix,
+because the marker holds the store id and so its key cannot contain it. Plain notebooks: percent-encoded vault
 path per segment, `Keyspace.VaultPath(rel)` = vault prefix + each segment
 encoded (`my note.md` -> `my%20note.md`; injective). `Scoped(store, keyspace)` refuses any key
 outside the notebook's prefix (the prefix ends in a slash, so notebook `a`
@@ -848,6 +850,36 @@ style shows as failed capabilities; it is not auto-detected. Logs: INFO
 needs the S3 store built for durable storage, which arrives with #227
 (follow-up ticket to be filed). Backend status and the MinIO fixture
 (`make test-minio`, not yet run): [storage-compatibility.md](storage-compatibility.md).
+
+**Store identity and start check (#228 part a, `internal/objstore/marker.go`).**
+`objstore.Marker{store_id, format_version, created_at}` is the object at
+`MarkerKey`, written once: `store_id` is 32 hex characters (random 128 bit),
+`format_version` is 1. It holds no credentials and no key material; the key
+fingerprint of ADR 0007 is not part of it yet (per-notebook keys; open question
+on #228, decided with attach). `objstore.Resolve(ctx, store, Identity,
+ResolveOptions{Conditional, ...})` is the start check; the expected id is
+remembered by `objstore.FileIdentity(path)` (mode 0600, atomic write).
+
+- No marker and no remembered id: a new store. The marker is created once
+  (`PutIfAbsent` when the probe showed conditional writes, else Get, HEAD, PUT
+  and a read-back; a lost race uses the winner's marker), then the id is
+  remembered.
+- Marker and remembered id agree: nothing is written.
+- Anything else is refused with a typed error, and nothing is written, read
+  from other keys or repaired: `ErrStoreMismatch` (another store, or a marker
+  but no remembered id), `ErrMarkerMissing` (id remembered, marker gone; never
+  recreated), `ErrMarkerCorrupt`, `ErrMarkerUnsupported` (newer format).
+- Legacy bare-sha blobs do not count as a marker and are never touched. A
+  crash between creating the marker and saving the id leaves a marker without
+  an id, which is refused as a mismatch.
+
+HTTP: these refusals answer `423` with `{"error", "code"}`, `code` being
+`store_mismatch`, `marker_missing`, `marker_corrupt` or `marker_unsupported`
+(`storeRefusal` in `internal/httpapi/notes.go`); the response names no bucket,
+endpoint or key. WARN log `storage refused` with `code` and `request_id`.
+**Not wired yet:** the server does not call `Resolve` until #251 (wiring,
+opt-in). The config-change flow (migrate / start fresh / attach) is #228 parts
+b and c, not done.
 
 **Vault write path (#246, `internal/vault/remote.go`).** `vault.Remote{Store,
 Keys objstore.Keyspace, Timeout}` and `(*Vault).WithRemote(ctx, *Remote) *Vault`

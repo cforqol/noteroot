@@ -63,10 +63,11 @@ nothing is lost". Single instance only for now (multi-instance: #233).
 <store>/<notebook>/git/<seq>-<head>.bundle   incremental git bundle
 <store>/<notebook>/git/manifest         ordered list of bundles
 <store>/<notebook>/meta/...             folder prefs, notebook.toml
-<store>/.noteroot-store                 marker object (below)
+<prefix root>/.noteroot-store           marker object (below; fixed key)
 ```
 
-`<store>` is the store id, `<notebook>` the notebook id, `<ab>` the first two
+`<store>` is the store id (the marker's key is fixed at the root of the
+configured prefix, since it holds the id), `<notebook>` the notebook id, `<ab>` the first two
 hex characters of `<id>`. This replaces today's bare-sha, bucket-wide keys
 and adds the missing per-notebook prefix. Encrypted notebooks use the ADR 0006
 ids unchanged. Plain notebooks keep their vault-relative paths as keys:
@@ -101,16 +102,19 @@ cache and is shipped to S3 as incremental `git bundle`s:
 ### Store identity and configuration changes
 
 - A **store id** is generated once and kept in the marker object
-  `.noteroot-store` together with the format version and the key fingerprint
-  (a hash of the notebook key id, never key material). The local config keeps
-  the id it expects.
+  `.noteroot-store`, whose key is fixed at the root of the configured prefix
+  (it cannot contain the id it holds; data lives under `<store id>/...`),
+  together with the format version. The key fingerprint (a hash of the
+  notebook key id, never key material) is not in the marker of #228 part a:
+  keys are per notebook, so it is decided with attach. The server keeps the
+  id it expects in a local 0600 file.
 - On startup and on config change the marker is read. A different endpoint,
   bucket or prefix, or a marker with another store id or fingerprint, is
   **never** adopted silently. The owner chooses:
   1. **Migrate:** copy everything to the new location, verify, then switch
      (#105).
-  2. **Start fresh:** the new location starts empty and receives the local
-     data.
+  2. **Start fresh:** the new location starts empty and the old one is
+     left untouched (#228 decided this); nothing is copied.
   3. **Attach:** the location already holds a vault; show a diff and require
      an explicit merge or abort.
 - The old location is never deleted automatically; the UI says what remains.

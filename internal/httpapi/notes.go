@@ -286,12 +286,37 @@ func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
 		writeEncryptionLocked(w)
 		return
 	}
+	if code, msg, ok := storeRefusal(err); ok {
+		// Nothing but the stable code leaves the server: the wrapped error
+		// may name a bucket or an endpoint.
+		s.log.Warn("storage refused", "code", code, "method", r.Method,
+			"request_id", requestIDFrom(r.Context()))
+		writeJSON(w, http.StatusLocked, map[string]string{"error": msg, "code": code})
+		return
+	}
 	if !isSentinel(err) {
 		s.log.Warn("vault operation failed", "err", err, "method", r.Method,
 			"notebook", r.PathValue("slug"), "path", r.URL.Query().Get("path"),
 			"request_id", requestIDFrom(r.Context()))
 	}
 	writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
+}
+
+// storeRefusal recognizes the start-check refusals of the durable store
+// (objstore.Resolve): the configured store is not the one this server
+// expects, so writes are refused (423) until the owner chooses.
+func storeRefusal(err error) (code, msg string, ok bool) {
+	switch {
+	case errors.Is(err, objstore.ErrStoreMismatch):
+		return "store_mismatch", "the configured storage is not the one this server was using; a choice is needed", true
+	case errors.Is(err, objstore.ErrMarkerMissing):
+		return "marker_missing", "the storage marker is missing; a choice is needed", true
+	case errors.Is(err, objstore.ErrMarkerCorrupt):
+		return "marker_corrupt", "the storage marker is unreadable; a choice is needed", true
+	case errors.Is(err, objstore.ErrMarkerUnsupported):
+		return "marker_unsupported", "the storage was written by a newer version of NoteRoot", true
+	}
+	return "", "", false
 }
 
 func isSentinel(err error) bool {

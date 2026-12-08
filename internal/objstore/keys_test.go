@@ -21,7 +21,6 @@ func TestKeyspaceScheme(t *testing.T) {
 		ks.GitManifest():            "store1/nb1/git/manifest",
 		ks.Prefix():                 "store1/nb1/",
 		ks.BlobPrefix():             "store1/nb1/blobs/",
-		MarkerKey("store1"):         "store1/.noteroot-store",
 		LegacyBlobKey(sha64):        sha64,
 	}
 	for got, want := range cases {

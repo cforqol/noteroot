@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -48,6 +49,47 @@ func TestVaultError_objectStoreFailuresAreTypedAndQuiet(t *testing.T) {
 			if line["request_id"] != rec.Header().Get("X-Request-Id") || line["request_id"] == "" {
 				t.Errorf("request_id = %v, header = %q", line["request_id"], rec.Header().Get("X-Request-Id"))
 			}
+		})
+	}
+}
+
+func TestVaultError_storeIdentityRefusalsAre423WithStableCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"mismatch", objstore.ErrStoreMismatch, "store_mismatch"},
+		{"missing", objstore.ErrMarkerMissing, "marker_missing"},
+		{"corrupt", objstore.ErrMarkerCorrupt, "marker_corrupt"},
+		{"unsupported", objstore.ErrMarkerUnsupported, "marker_unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(t, config.AuthNone, nil)
+			buf := captureServerLog(srv)
+			wrapped := fmt.Errorf("bucket %q endpoint %q: %w", "private-bucket", "https://s3.internal", tc.err)
+			rec := httptest.NewRecorder()
+			RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				srv.vaultError(w, r, wrapped)
+			})).ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/n/work/note?path=a.md", nil))
+
+			if rec.Code != http.StatusLocked {
+				t.Fatalf("status = %d, want 423", rec.Code)
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body["code"] != tc.code || body["error"] == "" {
+				t.Errorf("body = %v", body)
+			}
+			assertNoLeak(t, "response", rec.Body.String(), "private-bucket", "s3.internal", "objstore:")
+			line := lastLine(buf)
+			if line["level"] != "WARN" || line["msg"] != "storage refused" || line["code"] != tc.code ||
+				line["request_id"] != rec.Header().Get("X-Request-Id") || line["request_id"] == "" {
+				t.Errorf("log line = %v", line)
+			}
+			assertNoLeak(t, "log", buf.String(), "private-bucket", "s3.internal")
 		})
 	}
 }

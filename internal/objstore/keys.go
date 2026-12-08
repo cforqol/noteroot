@@ -116,8 +116,10 @@ func (k Keyspace) Owns(key string) error {
 	return nil
 }
 
-// MarkerKey returns the store marker's key.
-func MarkerKey(store string) string { return store + "/.noteroot-store" }
+// MarkerKey is the store marker's key. It is fixed and sits at the root of
+// the configured prefix: the marker holds the store id, so its own key
+// cannot contain it (the data lives under <store id>/...).
+const MarkerKey = ".noteroot-store"
 
 // LegacyBlobKey is the pre-ADR 0007 key of an attachment: the bare sha in
 // a bucket shared by all notebooks. Used only as a read fallback.
