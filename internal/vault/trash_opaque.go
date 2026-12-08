@@ -41,15 +41,20 @@ func (t *Trash) readSidecar(p string) (TrashEntry, error) {
 
 // writeSidecarSealed stores a trash record sealed under k.
 func writeSidecarSealed(p string, e TrashEntry, k crypt.Key) error {
-	b, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	ct, err := crypt.SealMeta(k, b, crypt.Meta{MTime: time.Now()})
+	ct, err := sealSidecar(e, k)
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(p, ct, 0o600)
+}
+
+// sealSidecar is the sealed record writeSidecarSealed stores.
+func sealSidecar(e TrashEntry, k crypt.Key) ([]byte, error) {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	return crypt.SealMeta(k, b, crypt.Meta{MTime: time.Now()})
 }
 
 // putOpaque trashes a note or folder the name index knows. handled is false
@@ -132,17 +137,27 @@ func (t *Trash) moveOpaque(idx *NameIndex, id, rel, actor string) (TrashEntry, e
 	}
 	e := TrashEntry{Name: id, OrigPath: rel, Actor: actor, Sha: sum, Size: size, DeletedAt: time.Now()}
 	dst := filepath.Join(t.dir, id)
-	trashMoveMu.Lock()
-	defer trashMoveMu.Unlock()
-	if _, err := os.Lstat(dst); err == nil {
-		return TrashEntry{}, ErrConflict
-	} else if !os.IsNotExist(err) {
+	release, ok, err := reserveTrash(dst)
+	if err != nil {
 		return TrashEntry{}, err
+	}
+	if !ok {
+		return TrashEntry{}, ErrConflict
+	}
+	defer release()
+	ct, err := sealSidecar(e, k)
+	if err != nil {
+		return TrashEntry{}, err
+	}
+	if rm := t.vault.remote; rm != nil {
+		if err := rm.trashAwayOpaque(src, id, ct); err != nil {
+			return TrashEntry{}, err
+		}
 	}
 	if err := os.Rename(src, dst); err != nil {
 		return TrashEntry{}, err
 	}
-	if err := writeSidecarSealed(dst+".json", e, k); err != nil {
+	if err := os.WriteFile(dst+".json", ct, 0o600); err != nil {
 		rollbackRename(dst, src, "trash: sidecar write failed")
 		return TrashEntry{}, err
 	}
@@ -188,6 +203,11 @@ func (t *Trash) restoreOpaque(name, src string, e TrashEntry) (string, error) {
 	if _, err := os.Lstat(dst); err == nil {
 		return "", ErrConflict
 	}
+	if rm := t.vault.remote; rm != nil {
+		if err := rm.restoreBack(src, clean, name); err != nil {
+			return "", err
+		}
+	}
 	if err := idx.Adopt(name, clean); err != nil {
 		if errors.Is(err, ErrConflict) {
 			return "", ErrOccupied
@@ -204,6 +224,9 @@ func (t *Trash) restoreOpaque(name, src string, e TrashEntry) (string, error) {
 		return "", err
 	}
 	removeSidecar(src + ".json")
+	if rm := t.vault.remote; rm != nil {
+		rm.restoreDone(name)
+	}
 	report(slog.LevelDebug, "trash: note restored", "id", name)
 	return clean, nil
 }

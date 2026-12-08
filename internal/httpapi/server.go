@@ -434,7 +434,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 // Failures are logged; a stuck purge must never block boot or a sweep.
 func (s *Server) purgeTrash() {
 	for _, nb := range s.reg.List() {
-		s.purgeNotebookTrash(nb)
+		s.purgeNotebookTrash(context.Background(), nb)
 	}
 }
 
@@ -442,12 +442,24 @@ func (s *Server) purgeTrash() {
 // many entries went. A notebook set to "never" is left alone, and a
 // failure is logged rather than surfaced: losing a purge only costs
 // disk, while failing the caller would cost the user their action.
-func (s *Server) purgeNotebookTrash(nb *notebooks.Notebook) int {
+func (s *Server) purgeNotebookTrash(ctx context.Context, nb *notebooks.Notebook) int {
 	cutoff, ok := nb.Manifest.TrashCutoff(time.Now())
 	if !ok {
 		return 0
 	}
-	tr := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash())
+	// With the object store the purge also removes the entries there. Look
+	// at the local entries first: a sweep with nothing due must not wait on
+	// (or even touch) the store.
+	if !s.anyTrashDue(nb, cutoff) {
+		return 0
+	}
+	v, err := s.vaultForWrite(ctx, nb)
+	if err != nil {
+		s.log.Warn("trash purge skipped: storage not available", "notebook", nb.Manifest.Slug,
+			"reason", offsiteReason(err))
+		return 0
+	}
+	tr := vault.OpenTrash(v, nb.Layout.Trash())
 	n, err := tr.Purge(cutoff)
 	if err != nil {
 		s.log.Warn("trash purge failed", "notebook", nb.Manifest.Slug, "err", err)
@@ -455,6 +467,20 @@ func (s *Server) purgeNotebookTrash(nb *notebooks.Notebook) int {
 		s.log.Info("trash purged", "notebook", nb.Manifest.Slug, "entries", n)
 	}
 	return n
+}
+
+// anyTrashDue reports whether a local trash entry is older than cutoff.
+func (s *Server) anyTrashDue(nb *notebooks.Notebook, cutoff time.Time) bool {
+	entries, err := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List()
+	if err != nil {
+		return true // let the purge itself report it
+	}
+	for _, e := range entries {
+		if e.DeletedAt.Before(cutoff) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) ListenAndServe() error { return s.http.ListenAndServe() }

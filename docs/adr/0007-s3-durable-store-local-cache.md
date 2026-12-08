@@ -198,9 +198,32 @@ first note write and refusals answer 423 (`store_mismatch`, `marker_missing`,
 `marker_corrupt`, `marker_unsupported`). Start check errors that are not a
 refusal (for example an unreadable remembered store id) answer 503, 504 or 502
 like any storage failure; the check is bounded by the default write timeout.
-Not covered yet: rename, move, delete, trash (#247, #249), restore from trash
-and any other non-write operation (not written through; #247, #249),
-converting a notebook to or from encryption (does not touch the object store:
+Trash (#247) is covered as well: trashing a note (DELETE note, DELETE folder)
+stores the entry at `<store id>/<notebook>/trash/<name>` (plain: flattened note
+path, percent-encoded; opaque: the note id) and its record at the same key plus
+`.json`, removes the vault object, and only then moves the local file. Only
+opaque notebooks upload sealed ciphertext with opaque names; in an encrypted
+notebook with visible names the entry file is sealed but its JSON record and
+the key carry the note path; plain notebooks upload the file and record as
+plain text (the path is in the key, as for vault objects). A failure before the
+vault object is removed leaves the note and all local files as before (503, 504
+or 502), but the store may keep the new trash entry next to the still present
+vault object (a retry overwrites it); a folder move that fails partway leaves
+the notes already moved in the trash (answered with an error; a retry
+continues). Entries trashed twice in one second are named `name-1.md` (counter
+before the extension); entries named by older versions (`name.md-1`) stay
+listed and removable. Permanent delete, empty trash, trash folder delete and
+the retention purge remove the record then the object first; a store failure
+keeps the local entry and the next try finishes it; a trash folder delete that
+fails partway answers the storage error, not 200. Restore order: vault object
+put first, local restore next, then the trash entry is removed from the store;
+if that last removal fails the note is restored and a stale trash entry stays
+in the store (logged at WARN) until the next purge or the consistency work of
+#249. Known limit: write and restore hold a per path lock across the store
+call, so a hung store can delay writes to the same path hash in other
+notebooks for up to the per call timeout (tracked as a follow-up). The retention sweep does not touch the store when nothing is due. Drafts
+have no caller; wire-or-drop stays an open owner decision on #227 and #247,
+nothing built. Not covered yet: rename, move (#249), converting a notebook to or from encryption (does not touch the object store:
 objects written before a conversion stay as they were, and the move to opaque
 id keys leaves the old name-keyed objects behind; tracked with the consistency
 work in #249), cold-cache reads (#248), startup probe (#236), read-only banner

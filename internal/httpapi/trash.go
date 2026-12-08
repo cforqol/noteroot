@@ -33,7 +33,11 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusPreconditionRequired, map[string]string{"error": "If-Match required"})
 		return
 	}
-	v := vault.Open(nb.Layout.Vault())
+	v, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
 	base, currentSha, ok := s.preconditions(w, v, r, rel)
 	if !ok {
 		return
@@ -137,7 +141,7 @@ func (s *Server) putTrashSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	days := nb.Manifest.RetentionDays()
-	purged := s.purgeNotebookTrash(nb)
+	purged := s.purgeNotebookTrash(r.Context(), nb)
 	s.emit(r, nb, "trash.settings", "", map[string]any{"retentionDays": days, "purged": purged})
 	writeJSON(w, http.StatusOK, map[string]any{"retentionDays": days, "purged": purged})
 }
@@ -156,14 +160,23 @@ func (s *Server) purgeTrashNow(w http.ResponseWriter, r *http.Request) {
 		err error
 	)
 	if all {
-		n, err = vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).Empty()
+		v, verr := s.vaultForWrite(r.Context(), nb)
+		if verr != nil {
+			s.vaultError(w, r, verr)
+			return
+		}
+		n, err = vault.OpenTrash(v, nb.Layout.Trash()).Empty()
 		if err != nil {
+			if isStorageError(err) {
+				s.vaultError(w, r, err)
+				return
+			}
 			s.log.Error("trash empty failed", "notebook", nb.Manifest.Slug, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not empty the trash"})
 			return
 		}
 	} else {
-		n = s.purgeNotebookTrash(nb)
+		n = s.purgeNotebookTrash(r.Context(), nb)
 	}
 	s.emit(r, nb, "trash.purge", "", map[string]any{"purged": n, "all": all})
 	writeJSON(w, http.StatusOK, map[string]any{"purged": n})
@@ -184,10 +197,19 @@ func (s *Server) deleteTrashEntry(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, r.PathValue("slug"), "") {
 		return
 	}
-	tr := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash())
+	dv, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
+	tr := vault.OpenTrash(dv, nb.Layout.Trash())
 	if err := tr.Delete(name); err != nil {
 		if errors.Is(err, vault.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such trash entry"})
+			return
+		}
+		if isStorageError(err) {
+			s.vaultError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -212,10 +234,16 @@ func (s *Server) restoreTrash(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, slug, "") {
 		return
 	}
-	v := vault.Open(nb.Layout.Vault())
+	v, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
 	rel, err := vault.OpenTrash(v, nb.Layout.Trash()).Restore(name)
 	if err != nil {
 		switch {
+		case isStorageError(err):
+			s.vaultError(w, r, err)
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such trash entry"})
 		case errors.Is(err, vault.ErrOccupied):
@@ -293,7 +321,11 @@ func (s *Server) restoreTrashFolder(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, r.PathValue("slug"), "") {
 		return
 	}
-	v := vault.Open(nb.Layout.Vault())
+	v, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
 	restored, skipped, err := vault.OpenTrash(v, nb.Layout.Trash()).RestoreUnder(folder)
 	if err != nil {
 		s.vaultError(w, r, err)
@@ -339,8 +371,14 @@ func (s *Server) deleteTrashFolder(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, r.PathValue("slug"), "") {
 		return
 	}
-	n, err := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).DeleteUnder(folder)
-	if err != nil && n == 0 {
+	dv, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
+	n, err := vault.OpenTrash(dv, nb.Layout.Trash()).DeleteUnder(folder)
+	if err != nil && (n == 0 || isStorageError(err)) {
+		// Entries remain in the store: the client must not read a 200.
 		s.vaultError(w, r, err)
 		return
 	}

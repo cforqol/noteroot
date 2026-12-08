@@ -89,3 +89,32 @@ func TestBlobKeyValidatesSHA(t *testing.T) {
 		t.Fatalf("%q %v", k, err)
 	}
 }
+
+func TestKeyspace_trashKeysAreValidAndEscaped(t *testing.T) {
+	ks := mustKeyspace(t)
+	for _, bad := range []string{"", "a/b", "..", "x\ny"} {
+		if _, err := ks.TrashObject(bad); !errors.Is(err, ErrBadKey) {
+			t.Errorf("%q: %v", bad, err)
+		}
+		if _, err := ks.TrashRecord(bad); !errors.Is(err, ErrBadKey) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	k, err := ks.TrashObject("é b_c.md")
+	if err != nil || k != "s/nb/trash/%C3%A9%20b_c.md" {
+		t.Fatalf("%q %v", k, err)
+	}
+	r, _ := ks.TrashRecord("é b_c.md")
+	if r != k+".json" {
+		t.Fatalf("%q", r)
+	}
+}
+
+func mustKeyspace(t *testing.T) Keyspace {
+	t.Helper()
+	ks, err := NewKeyspace("s", "nb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ks
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"time"
 
 	"noteroot/internal/objstore"
@@ -81,6 +82,116 @@ func (r *boundRemote) drop(key string) {
 		return
 	}
 	report(slog.LevelDebug, "vault: durable cleanup")
+}
+
+// del removes an object, treating an absent one as done: a retry after a
+// partial failure must be able to finish. Failures come back typed.
+func (r *boundRemote) del(key string) error {
+	ctx, cancel := context.WithTimeout(r.ctx, r.timeout)
+	defer cancel()
+	if err := r.Store.Delete(ctx, key); err != nil && !errors.Is(err, objstore.ErrNotFound) {
+		err = objstore.Typed(err)
+		report(slog.LevelWarn, "vault: durable delete failed", "reason", reasonOf(err))
+		return err
+	}
+	report(slog.LevelDebug, "vault: durable delete")
+	return nil
+}
+
+// putTrash stores a trash entry and its record. The entry goes first, so a
+// record never points at a missing object.
+func (r *boundRemote) putTrash(name string, obj, rec []byte) error {
+	ok, err := r.Keys.TrashObject(name)
+	if err != nil {
+		return err
+	}
+	rk, err := r.Keys.TrashRecord(name)
+	if err != nil {
+		return err
+	}
+	if err := r.put(ok, obj); err != nil {
+		return err
+	}
+	return r.put(rk, rec)
+}
+
+// delTrash removes a trash entry's record first and its object second, so
+// an interrupted removal never leaves a record without its object.
+func (r *boundRemote) delTrash(name string) error {
+	rk, err := r.Keys.TrashRecord(name)
+	if err != nil {
+		return err
+	}
+	ok, err := r.Keys.TrashObject(name)
+	if err != nil {
+		return err
+	}
+	if err := r.del(rk); err != nil {
+		return err
+	}
+	return r.del(ok)
+}
+
+// trashAway makes a trashed note durable and then drops its vault object:
+// the entry and its record first, the vault object only once both are in
+// the store, so there is never a moment with neither. abs is the note's
+// file as it sits on disk (sealed when the notebook is encrypted), rel its
+// vault path or, with an id, the opaque key.
+func (r *boundRemote) trashAway(abs, rel, id string, e TrashEntry) error {
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return err
+	}
+	rec, err := sidecarBytes(e)
+	if err != nil {
+		return err
+	}
+	key, err := r.noteKey(rel, id)
+	if err != nil {
+		return err
+	}
+	if err := r.putTrash(e.Name, raw, rec); err != nil {
+		return err
+	}
+	return r.del(key)
+}
+
+// trashAwayOpaque is trashAway for the opaque layout: the record is already
+// sealed, and the vault object is the note's id key.
+func (r *boundRemote) trashAwayOpaque(src, id string, sealedRec []byte) error {
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := r.putTrash(id, raw, sealedRec); err != nil {
+		return err
+	}
+	return r.del(r.Keys.Vault(id[:2], id))
+}
+
+// restoreBack puts a restored note back under its vault key, before any
+// local step. src is the trashed file on disk, id the note id in the opaque
+// layout ("" in a plain one).
+func (r *boundRemote) restoreBack(src, rel, id string) error {
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	key, err := r.noteKey(rel, id)
+	if err != nil {
+		return err
+	}
+	return r.put(key, raw)
+}
+
+// restoreDone removes a restored note's trash entry from the store, after
+// the local restore succeeded. A failure leaves a harmless stale entry that
+// the next purge or the reconcile of #249 removes, so it is reported, not
+// returned: the note is restored.
+func (r *boundRemote) restoreDone(name string) {
+	if err := r.delTrash(name); err != nil {
+		report(slog.LevelWarn, "vault: restored note left a stale trash entry in the store", "reason", reasonOf(err))
+	}
 }
 
 func reasonOf(err error) string {

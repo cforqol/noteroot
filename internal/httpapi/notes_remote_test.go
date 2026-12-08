@@ -1,21 +1,27 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"noteroot/internal/objstore"
+	"noteroot/internal/objstore/objstoretest"
 	"noteroot/internal/plugins"
+	"noteroot/internal/vault"
 )
 
 func putNoteReq(t *testing.T, srv *Server, path, body string) *httptest.ResponseRecorder {
@@ -347,5 +353,264 @@ func TestPutNote_theRefusalLogLineCarriesTheRequestId(t *testing.T) {
 	putNoteReq(t, srv, "a.md", "# a")
 	if !regexp.MustCompile(`note storage: the object store was refused.*request_id=\S+`).MatchString(logs.String()) {
 		t.Fatalf("no request id on the refusal line:\n%s", logs)
+	}
+}
+
+// --- trash through the object store (#247) ---
+
+func httpDo(t *testing.T, srv *Server, method, url string, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, url, strings.NewReader(body))
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rr, req)
+	return rr
+}
+
+// optInServer is a server with S3 notes on and one note already stored.
+func optInServer(t *testing.T) (*Server, *objstoretest.FakeS3, *bytes.Buffer, string) {
+	t.Helper()
+	srv, logs := drillServer(t)
+	f := withFakeS3(t, srv)
+	srv.cfg.S3Notes = true
+	rr := putNoteReq(t, srv, "gone.md", "# gone")
+	if rr.Code >= 300 {
+		t.Fatalf("setup: %d %s", rr.Code, rr.Body)
+	}
+	var resp struct{ Sha string }
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	return srv, f, logs, resp.Sha
+}
+
+func trashKeys(f *objstoretest.FakeS3) []string {
+	var out []string
+	for _, k := range f.Keys() {
+		if strings.Contains(k, "/work/trash/") {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func TestDeleteNote_theTrashEntryIsInTheStoreBeforeTheVaultObjectGoes(t *testing.T) {
+	srv, f, _, sha := optInServer(t)
+	rr := httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rr.Code, rr.Body)
+	}
+	if got := trashKeys(f); len(got) != 2 {
+		t.Fatalf("trash keys = %v", got)
+	}
+	if hasKeySuffix(f.Keys(), "/work/vault/gone.md") {
+		t.Fatalf("the vault object remains: %v", f.Keys())
+	}
+}
+
+func TestDeleteNote_aStoreFailureKeepsTheNoteAndAnswers503(t *testing.T) {
+	srv, f, logs, sha := optInServer(t)
+	f.Close()
+	rr := httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	if rr.Code != http.StatusServiceUnavailable || strings.Contains(rr.Body.String(), f.URL) {
+		t.Fatalf("status %d %s", rr.Code, rr.Body)
+	}
+	nb, _ := srv.reg.Get("work")
+	if _, err := os.Stat(filepath.Join(nb.Layout.Vault(), "gone.md")); err != nil {
+		t.Fatal("the note was removed locally")
+	}
+	if !regexp.MustCompile(`request_id=\S+`).MatchString(logs.String()) {
+		t.Errorf("no request id in the log:\n%s", logs)
+	}
+}
+
+func TestTrashLifecycle_restoreAndPurgeFollowInTheStore(t *testing.T) {
+	srv, f, _, sha := optInServer(t)
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	name := firstTrashName(t, srv)
+	rr := httpDo(t, srv, http.MethodPost, "/n/work/trash/restore?name="+url.QueryEscape(name), "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("restore %d %s", rr.Code, rr.Body)
+	}
+	if len(trashKeys(f)) != 0 || !hasKeySuffix(f.Keys(), "/work/vault/gone.md") {
+		t.Fatalf("after restore: %v", f.Keys())
+	}
+	// trash again, then empty
+	sha2 := sha // the restored note has the same bytes
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha2 + `"`})
+	if len(trashKeys(f)) != 2 {
+		t.Fatalf("keys %v", f.Keys())
+	}
+	rr = httpDo(t, srv, http.MethodPost, "/n/work/trash/purge?all=1", "", nil)
+	if rr.Code != http.StatusOK || len(trashKeys(f)) != 0 {
+		t.Fatalf("purge %d %s keys %v", rr.Code, rr.Body, f.Keys())
+	}
+}
+
+func TestDeleteFolder_everyNoteReachesTheTrashPrefix(t *testing.T) {
+	srv, f, _, _ := optInServer(t)
+	putNoteReq(t, srv, "dir/a.md", "# a")
+	putNoteReq(t, srv, "dir/b.md", "# b")
+	rr := httpDo(t, srv, http.MethodDelete, "/n/work/folder?path=dir", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rr.Code, rr.Body)
+	}
+	if got := trashKeys(f); len(got) != 4 {
+		t.Fatalf("trash keys = %v", got)
+	}
+}
+
+func TestTrashFolderRestoreAndDelete_followInTheStore(t *testing.T) {
+	srv, f, _, _ := optInServer(t)
+	putNoteReq(t, srv, "dir/a.md", "# a")
+	httpDo(t, srv, http.MethodDelete, "/n/work/folder?path=dir", "", nil)
+	rr := httpDo(t, srv, http.MethodPost, "/n/work/trash/restore-folder?path=dir", "", nil)
+	if rr.Code != http.StatusOK || !hasKeySuffix(f.Keys(), "/work/vault/dir/a.md") {
+		t.Fatalf("restore-folder %d %s keys %v", rr.Code, rr.Body, f.Keys())
+	}
+	httpDo(t, srv, http.MethodDelete, "/n/work/folder?path=dir", "", nil)
+	rr = httpDo(t, srv, http.MethodDelete, "/n/work/trash/folder?path=dir", "", nil)
+	if rr.Code != http.StatusOK || len(trashKeys(f)) != 0 {
+		t.Fatalf("trash/folder %d %s keys %v", rr.Code, rr.Body, trashKeys(f))
+	}
+}
+
+func TestDeleteTrashEntry_removesItFromTheStore(t *testing.T) {
+	srv, f, _, sha := optInServer(t)
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	rr := httpDo(t, srv, http.MethodDelete, "/n/work/trash?name="+url.QueryEscape(firstTrashName(t, srv)), "", nil)
+	if rr.Code != http.StatusOK || len(trashKeys(f)) != 0 {
+		t.Fatalf("status %d %s keys %v", rr.Code, rr.Body, trashKeys(f))
+	}
+}
+
+func TestTrashPurge_aStoreFailureKeepsTheEntryAndSaysSo(t *testing.T) {
+	srv, f, _, sha := optInServer(t)
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	f.Close()
+	rr := httpDo(t, srv, http.MethodPost, "/n/work/trash/purge?all=1", "", nil)
+	if rr.Code < 400 {
+		t.Fatalf("status %d %s", rr.Code, rr.Body)
+	}
+	nb, _ := srv.reg.Get("work")
+	if entries, _ := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List(); len(entries) != 1 {
+		t.Fatalf("the local entry is gone: %v", entries)
+	}
+}
+
+func TestPurgeTrash_withoutDueEntriesNeverTouchesTheStore(t *testing.T) {
+	srv, f, _, _ := optInServer(t)
+	f.Close() // a store that is down must not slow a purge that has nothing to do
+	start := time.Now()
+	srv.purgeTrash()
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("the purge waited on the store")
+	}
+}
+
+func TestPurgeTrash_dueEntriesLeaveTheStoreToo(t *testing.T) {
+	srv, f, _, sha := optInServer(t)
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	nb, _ := srv.reg.Get("work")
+	days := 1
+	nb.Manifest.TrashRetentionDays = &days
+	tr := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash())
+	entries, _ := tr.List()
+	for _, e := range entries { // age the entry past retention
+		p := filepath.Join(nb.Layout.Trash(), e.Name+".json")
+		var rec map[string]any
+		b, _ := os.ReadFile(p)
+		_ = json.Unmarshal(b, &rec)
+		rec["deletedAt"] = time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
+		b, _ = json.Marshal(rec)
+		_ = os.WriteFile(p, b, 0o600)
+	}
+	n := srv.purgeNotebookTrash(context.Background(), nb)
+	if n != 1 || len(trashKeys(f)) != 0 {
+		t.Fatalf("purged %d, keys %v", n, trashKeys(f))
+	}
+}
+
+func firstTrashName(t *testing.T, srv *Server) string {
+	t.Helper()
+	var list struct {
+		Entries []struct{ Name string } `json:"entries"`
+	}
+	rr := httpDo(t, srv, http.MethodGet, "/n/work/trash", "", nil)
+	if err := json.Unmarshal(rr.Body.Bytes(), &list); err != nil || len(list.Entries) != 1 {
+		t.Fatalf("trash list: %s", rr.Body)
+	}
+	return list.Entries[0].Name
+}
+
+func TestTrashHandlers_aRefusedStoreAnswers423OnEveryMutatingRoute(t *testing.T) {
+	for _, c := range []struct{ method, url string }{
+		{http.MethodDelete, "/n/work/note?path=gone.md"},
+		{http.MethodDelete, "/n/work/folder?path=dir"},
+		{http.MethodPost, "/n/work/trash/restore?name=x.md"},
+		{http.MethodPost, "/n/work/trash/restore-folder?path=dir"},
+		{http.MethodDelete, "/n/work/trash?name=x.md"},
+		{http.MethodDelete, "/n/work/trash/folder?path=dir"},
+		{http.MethodPost, "/n/work/trash/purge?all=1"},
+	} {
+		srv, _ := drillServer(t)
+		withFakeS3(t, srv)
+		srv.cfg.S3Notes = true
+		_ = os.MkdirAll(srv.cfg.DataDir, 0o700)
+		_ = os.WriteFile(filepath.Join(srv.cfg.DataDir, "s3-store-id"), []byte(strings.Repeat("a", 32)+"\n"), 0o600)
+		rr := httpDo(t, srv, c.method, c.url, "", map[string]string{"If-Match": `"x"`})
+		if rr.Code != http.StatusLocked {
+			t.Errorf("%s %s: status %d %s", c.method, c.url, rr.Code, rr.Body)
+		}
+	}
+}
+
+func TestTrashHandlers_aStoreThatWentDownAnswers503AndKeepsTheEntries(t *testing.T) {
+	srv, f, _, sha := optInServer(t)
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	name := firstTrashName(t, srv)
+	f.Close()
+	for _, c := range []struct{ method, url string }{
+		{http.MethodDelete, "/n/work/trash?name=" + url.QueryEscape(name)},
+		{http.MethodPost, "/n/work/trash/restore?name=" + url.QueryEscape(name)},
+		{http.MethodDelete, "/n/work/trash/folder?path=gone.md"},
+		{http.MethodPost, "/n/work/trash/purge?all=1"},
+	} {
+		rr := httpDo(t, srv, c.method, c.url, "", nil)
+		if rr.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s: status %d %s", c.method, c.url, rr.Code, rr.Body)
+		}
+		if strings.Contains(rr.Body.String(), f.URL) {
+			t.Errorf("%s %s: the response names the endpoint", c.method, c.url)
+		}
+	}
+	nb, _ := srv.reg.Get("work")
+	if es, _ := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List(); len(es) != 1 {
+		t.Fatalf("local entries = %v", es)
+	}
+	if _, err := os.Stat(filepath.Join(nb.Layout.Vault(), "gone.md")); err == nil {
+		t.Fatal("a failed restore brought the note back locally")
+	}
+}
+
+func TestTrashHandlers_aCancelledRequestIsAStorageClassNotAServerFault(t *testing.T) {
+	if !isStorageError(context.Canceled) || isStorageError(errors.New("disk full")) {
+		t.Fatal("classification")
+	}
+	srv, f, _, sha := optInServer(t)
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + sha + `"`})
+	name := firstTrashName(t, srv)
+	_ = f
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodDelete, "/n/work/trash?name="+url.QueryEscape(name), nil).WithContext(ctx)
+	rr := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rr, req)
+	if rr.Code >= 500 {
+		t.Fatalf("status %d %s", rr.Code, rr.Body)
+	}
+	nb, _ := srv.reg.Get("work")
+	if es, _ := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List(); len(es) != 1 {
+		t.Fatalf("the entry was removed by a cancelled request: %v", es)
 	}
 }

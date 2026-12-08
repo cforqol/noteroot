@@ -98,6 +98,33 @@ func (k Keyspace) Draft(id string) string { return k.DraftPrefix() + id }
 // Trash returns the key of a trash entry.
 func (k Keyspace) Trash(id string) string { return k.TrashPrefix() + id }
 
+// TrashObject returns the key of the trashed note called name, the name the
+// trash listing reports (a flattened note path in a plain notebook, an id in
+// an opaque one). The name is one segment, percent-encoded so that spaces and
+// unicode survive every backend.
+func (k Keyspace) TrashObject(name string) (string, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00\n\r") {
+		return "", fmt.Errorf("%w: invalid trash name", ErrBadKey)
+	}
+	key := k.TrashPrefix() + url.PathEscape(name)
+	if err := ValidKey(key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+// TrashRecord returns the key of the record (sidecar) of the trashed note
+// called name. Trash names end in .md (or .md-N for entries of older
+// versions) or are ids, so a record, which ends in .json, never collides
+// with another entry.
+func (k Keyspace) TrashRecord(name string) (string, error) {
+	key, err := k.TrashObject(name)
+	if err != nil {
+		return "", err
+	}
+	return key + ".json", nil
+}
+
 // BackupPrefix is the prefix every offsite backup object of the notebook has.
 func (k Keyspace) BackupPrefix() string { return k.Prefix() + "backups/" }
 

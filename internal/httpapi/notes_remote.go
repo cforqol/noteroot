@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 
@@ -58,6 +59,20 @@ func (s *Server) remoteStore(ctx context.Context) (objstore.Store, string, error
 	}
 	s.notesRemote.store, s.notesRemote.id = st, m.StoreID
 	return st, m.StoreID, nil
+}
+
+// isStorageError reports whether err is an object store failure (a class
+// from objstore or a start check refusal), as opposed to a local one.
+func isStorageError(err error) bool {
+	if _, _, ok := storeRefusal(err); ok {
+		return true
+	}
+	for _, c := range []error{objstore.ErrUnavailable, objstore.ErrTimeout, objstore.ErrAccessDenied, objstore.ErrBadKey, context.Canceled} {
+		if errors.Is(err, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // vaultForWrite opens the notebook's vault for writing notes: with the
