@@ -348,3 +348,139 @@ func TestTrace_updateReportsLinksExamined(t *testing.T) {
 		t.Fatalf("note titles must not be logged: %s", buf)
 	}
 }
+
+// writeNoIDNotes fills a vault with notes that carry no frontmatter id.
+func writeNoIDNotes(t *testing.T, root string, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		writeNote(t, root, fmt.Sprintf("p%d.md", i), fmt.Sprintf("---\ntitle: Plain %d\n---\nbody %d\n", i, i))
+	}
+}
+
+func updateStats(t *testing.T, idx *Index, v *vault.Vault) Stats {
+	t.Helper()
+	st, err := idx.Update(context.Background(), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestUpdate_noIDVaultRunsFullIdentityPassOnce(t *testing.T) {
+	root := t.TempDir()
+	writeNoIDNotes(t, root, 20)
+	v := vault.Open(root)
+	idx := openTestIndex(t)
+
+	if st := updateStats(t, idx, v); !st.identityFullPass {
+		t.Fatal("first Update must run the full identity pass")
+	}
+	if st := updateStats(t, idx, v); st.identityFullPass {
+		t.Fatal("unchanged vault without ids re-ran the full identity pass")
+	}
+	touch(t, root, "p3.md", "---\ntitle: Plain 3\n---\nedited\n")
+	if st := updateStats(t, idx, v); st.identityFullPass {
+		t.Fatalf("edit in a vault without ids re-ran the full identity pass: %+v", st)
+	}
+}
+
+func TestUpdate_idsAddedLaterAreSyncedWithoutFullPass(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writeNoIDNotes(t, root, 5)
+	v := vault.Open(root)
+	idx := openTestIndex(t)
+	updateStats(t, idx, v)
+
+	id := frontmatter.NewID()
+	touch(t, root, "p2.md", "---\nid: "+id+"\ntitle: Plain 2\n---\nnow with an id\n")
+	if st := updateStats(t, idx, v); st.identityFullPass {
+		t.Fatal("a gained id must go through the incremental path")
+	}
+	if uid, ok, err := idx.st.UIDByPath(ctx, "p2.md"); err != nil || !ok || uid != id {
+		t.Fatalf("UIDByPath = %q,%v,%v want %q,true,nil", uid, ok, err, id)
+	}
+}
+
+func TestUpdate_recreatedStateDBRunsFullPassAgain(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	id := frontmatter.NewID()
+	writeNote(t, root, "a.md", "---\nid: "+id+"\n---\nhas an id\n")
+	writeNoIDNotes(t, root, 3)
+	v := vault.Open(root)
+	dir := t.TempDir()
+	ipath, spath := filepath.Join(dir, "index.db"), filepath.Join(dir, "state.db")
+
+	idx, _, err := Open(ctx, ipath, spath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateStats(t, idx, v)
+	if err := idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(spath + s)
+	}
+	idx, _, err = Open(ctx, ipath, spath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	if st := updateStats(t, idx, v); !st.identityFullPass {
+		t.Fatal("recreated state.db must trigger the full identity pass")
+	}
+	if uid, ok, err := idx.st.UIDByPath(ctx, "a.md"); err != nil || !ok || uid != id {
+		t.Fatalf("identity not backfilled: %q,%v,%v", uid, ok, err)
+	}
+	if st := updateStats(t, idx, v); st.identityFullPass {
+		t.Fatal("full pass repeated after recovery")
+	}
+}
+
+func TestUpdate_clearedIndexMarkerRunsFullPass(t *testing.T) {
+	root := t.TempDir()
+	writeNoIDNotes(t, root, 3)
+	v := vault.Open(root)
+	idx := openTestIndex(t)
+	updateStats(t, idx, v)
+	if _, err := idx.db.Exec(`DELETE FROM meta WHERE key = ?`, metaIdentitySynced); err != nil {
+		t.Fatal(err)
+	}
+	if st := updateStats(t, idx, v); !st.identityFullPass {
+		t.Fatal("missing index marker must trigger the full identity pass")
+	}
+}
+
+func TestTrace_updateReportsIdentityPass(t *testing.T) {
+	root := t.TempDir()
+	writeNoIDNotes(t, root, 2)
+	v := vault.Open(root)
+	idx := openTestIndex(t)
+	buf := traceLog(t, slog.LevelDebug)
+	updateStats(t, idx, v)
+	if line := traceLine(t, buf, "index: update"); line["identity_full_pass"] != true {
+		t.Fatalf("log line = %v", line)
+	}
+	updateStats(t, idx, v)
+	if line := traceLine(t, buf, "index: update"); line["identity_full_pass"] != false {
+		t.Fatalf("log line = %v", line)
+	}
+}
+
+func TestUpdate_identityMarkerFailuresSurface(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writeNoIDNotes(t, root, 2)
+	v := vault.Open(root)
+	idx := openTestIndex(t)
+	updateStats(t, idx, v)
+	// With the index marker set, a state.db that cannot answer the second
+	// marker must fail the Update instead of silently skipping the pass.
+	_ = idx.st.Close()
+	touch(t, root, "p0.md", "---\ntitle: Plain 0\n---\nedited\n")
+	if _, err := idx.Update(ctx, v); err == nil {
+		t.Fatal("Update must report an unreadable identity marker")
+	}
+}

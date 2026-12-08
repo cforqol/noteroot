@@ -55,7 +55,11 @@ The write path (`PUT /n/{slug}/note`) mints when:
 Existing valid ids are never rewritten. On success the handler upserts
 `note_identity(path, uid)` in `state.db` — the durable map per ADR 0002.
 A backfill pass (on index Update) inserts rows for notes created outside
-the app, so externally-edited files converge without a special import.
+the app, so externally-edited files converge without a special import. The
+full vault pass runs only while its marker is missing (index.db
+`identity_synced` or the state.db `identity_pass` row); afterwards Update
+syncs just the changed and gone paths. An empty map alone does not trigger
+it. See "Identity backfill" in architecture.md.
 
 ## 4. Wikilink syntax
 

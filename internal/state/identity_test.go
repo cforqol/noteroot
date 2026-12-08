@@ -220,3 +220,58 @@ func TestRenameIdentityPrefix_skipsCollisions(t *testing.T) {
 		t.Errorf("existing target row clobbered: %q", uid)
 	}
 }
+
+func TestIdentityPass_markerRoundtrip(t *testing.T) {
+	ctx := context.Background()
+	db := openTestLocksDB(t)
+	if done, err := db.IdentityPassDone(ctx); err != nil || done {
+		t.Fatalf("fresh state: done=%v err=%v, want false,nil", done, err)
+	}
+	for i := 0; i < 2; i++ { // marking twice is idempotent
+		if err := db.MarkIdentityPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if done, err := db.IdentityPassDone(ctx); err != nil || !done {
+		t.Fatalf("after mark: done=%v err=%v, want true,nil", done, err)
+	}
+}
+
+func TestIdentityPass_markerLostWithStateDB(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, _, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkIdentityPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(path + suffix)
+	}
+	db, _, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if done, err := db.IdentityPassDone(ctx); err != nil || done {
+		t.Fatalf("recreated state: done=%v err=%v, want false,nil", done, err)
+	}
+}
+
+func TestIdentityPass_closedDBReportsErrors(t *testing.T) {
+	ctx := context.Background()
+	db, _, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := db.IdentityPassDone(ctx); err == nil {
+		t.Error("IdentityPassDone on a closed db must fail")
+	}
+	if err := db.MarkIdentityPass(ctx); err == nil {
+		t.Error("MarkIdentityPass on a closed db must fail")
+	}
+}

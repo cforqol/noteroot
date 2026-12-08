@@ -356,3 +356,23 @@ func (db *DB) renameIdentityPrefixSealed(ctx context.Context, fromDir, toDir str
 	}
 	return tx.Commit()
 }
+
+// IdentityPassDone reports whether the full identity backfill already ran
+// against this database. A recreated state.db answers false.
+func (db *DB) IdentityPassDone(ctx context.Context) (bool, error) {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM identity_pass`).Scan(&n); err != nil {
+		return false, fmt.Errorf("identity pass marker: %w", err)
+	}
+	return n > 0, nil
+}
+
+// MarkIdentityPass records that the full identity backfill completed.
+func (db *DB) MarkIdentityPass(ctx context.Context) error {
+	_, err := db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO identity_pass(id, done_at) VALUES (1, strftime('%s','now'))`)
+	if err != nil {
+		return fmt.Errorf("mark identity pass: %w", err)
+	}
+	return nil
+}

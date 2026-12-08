@@ -137,6 +137,22 @@ per-notebook disk with content-hash keys (transform outputs), ETags on note
 reads; a general in-process LRU and singleflight are still planned, but one
 in-process cache exists today: the open-index cache below.
 
+**Identity backfill** (#255, `Index.syncIdentity`) — `Index.Update` runs the
+full identity pass (`SyncIdentityFromVault`, which reads every note) only
+when a marker is missing: `identity_synced` in `index.db` (first Update after
+an upgrade or an index rebuild) or the one row of the `identity_pass` table in
+`state.db` (migration 8; `IdentityPassDone` / `MarkIdentityPass`). Both are
+set after the pass, and by `Build`. A recreated `state.db` loses its marker
+together with the map, so recovery still backfills. An empty map alone is not
+a trigger: a vault where no note carries an id legitimately has an empty map,
+and the old rule re-read every note on every Update there (benchmark
+`BenchmarkUpdate_oneNoteEditNoIDs_3000`, one edit, 20 iterations: 328 ms
+before, 34 ms after). Ids gained later go through the incremental
+`SyncIdentityPaths` for changed and gone paths. After upgrading, each existing
+`state.db` has no marker row yet and runs the full pass once.
+`state.NeedsRebuild` keeps its own "notes on disk but identity map empty"
+check; that is a separate check and was not changed by #255.
+
 **Open-index cache and throttled refresh** (#137, refs #26) —
 `internal/httpapi/indexcache.go` keeps one open `index.Index` (`index.db` +
 `state.db`) per *plain* notebook for the life of the process, keyed by the
@@ -1142,7 +1158,9 @@ bundle, and `log.Entry`, keep each record's attrs (typically `err`,
 each with `dur_ms` and, on failure, `err`:
 - `index: build` / `index: update` — `vault` (its root path), `files`,
   `updated`, `deleted`, `skipped`; `update` also carries `links_examined`
-  (link rows looked at by the reconcile; no note names).
+  (link rows looked at by the reconcile; no note names) and
+  `identity_full_pass` (bool: this round re-read the whole vault for the
+  identity backfill, see section 5).
 - `index: search` — `query_len` and `hits`; never the query text.
 - `git` — one line per git command: `dir`, `args` (without `-C` and the
   identity flags; clipped at 512 bytes, since a commit message is an

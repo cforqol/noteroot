@@ -98,6 +98,10 @@ type Stats struct {
 	// linksExamined is how many stored link rows the last Update looked
 	// at to re-resolve; it must track the edit, never the vault size.
 	linksExamined int
+
+	// identityFullPass reports that this round re-read the whole vault to
+	// backfill note_identity; it must be true once per state.db.
+	identityFullPass bool
 }
 
 // Hit is one ranked search result.
@@ -134,6 +138,9 @@ func (x *Index) build(ctx context.Context, v *vault.Vault) (Stats, error) {
 	// links (design §5.1) and a full rebuild is the one moment where a
 	// full vault pass is cheap enough to be free (design §3).
 	if _, err := x.st.SyncIdentityFromVault(ctx, v); err != nil {
+		return Stats{}, err
+	}
+	if err := x.st.MarkIdentityPass(ctx); err != nil {
 		return Stats{}, err
 	}
 	if err := x.metaSet(ctx, metaIdentitySynced, "1"); err != nil {
@@ -230,9 +237,11 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 	// Keep note_identity in step with what this Update already knows
 	// changed or vanished (design §3 backfill): nothing else can differ
 	// from the vault without tripping the mtime/size comparison above.
-	if err := x.syncIdentity(ctx, v, changed, gone, len(notes) > 0); err != nil {
+	full, err := x.syncIdentity(ctx, v, changed, gone)
+	if err != nil {
 		return Stats{}, err
 	}
+	stats.identityFullPass = full
 	if len(changed) == 0 && len(gone) == 0 {
 		return stats, nil
 	}
@@ -334,35 +343,40 @@ func (x *Index) metaSet(ctx context.Context, key, value string) error {
 }
 
 // syncIdentity applies the identity backfill rules to one Update round.
-// A full vault pass runs when the marker is missing (first run after an
-// upgrade or index rebuild) or when the map is empty while notes exist
-// (state.db recreated under a healthy index.db); otherwise only the
-// changed and gone paths are touched.
-func (x *Index) syncIdentity(ctx context.Context, v *vault.Vault, changed []doc, gone []string, hasNotes bool) error {
+// A full vault pass runs when either marker is missing: the index one
+// (first run after an upgrade or index rebuild) or the one in state.db
+// (state.db recreated under a healthy index.db, which also lost the map).
+// An empty map alone is not a trigger: a vault where no note carries an
+// id legitimately has none. Otherwise only the changed and gone paths are
+// touched. It reports whether the full pass ran.
+func (x *Index) syncIdentity(ctx context.Context, v *vault.Vault, changed []doc, gone []string) (bool, error) {
 	marker, err := x.metaGet(ctx, metaIdentitySynced)
 	if err != nil {
-		return err
+		return false, err
 	}
 	full := marker != "1"
 	if !full {
-		var n int
-		if err := x.st.QueryRowContext(ctx, `SELECT COUNT(*) FROM note_identity`).Scan(&n); err != nil {
-			return err
+		done, err := x.st.IdentityPassDone(ctx)
+		if err != nil {
+			return false, err
 		}
-		full = n == 0 && hasNotes
+		full = !done
 	}
 	if full {
 		if _, err := x.st.SyncIdentityFromVault(ctx, v); err != nil {
-			return err
+			return false, err
 		}
-		return x.metaSet(ctx, metaIdentitySynced, "1")
+		if err := x.st.MarkIdentityPass(ctx); err != nil {
+			return false, err
+		}
+		return true, x.metaSet(ctx, metaIdentitySynced, "1")
 	}
 	updates := make(map[string]string, len(changed))
 	for _, d := range changed {
 		updates[d.path] = d.id
 	}
 	_, err = x.st.SyncIdentityPaths(ctx, updates, gone)
-	return err
+	return false, err
 }
 
 func (x *Index) metaGet(ctx context.Context, key string) (string, error) {
