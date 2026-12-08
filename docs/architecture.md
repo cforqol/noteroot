@@ -406,8 +406,10 @@ automatically; canonicalization is explicit and keeps originals in git.
 ### Near-duplicate notes (#261, parent #43)
 
 What exists now is the fingerprint layer in `internal/index`
-(`simhash.go`) and the grouping and endpoint on top of it (#262); there is
-no UI yet (#263).
+(`simhash.go`), the grouping and endpoint on top of it (#262), and a
+read-only report view in the web UI (#263, see docs/ui-guide.md,
+"Near-duplicate notes"). Merging is not implemented; it is a possible
+separate future ticket.
 
 - `SimHash(text)` returns a 64-bit SimHash. The text is lowercased and split
   into words made of letters and digits; the features are 3-word shingles,
@@ -452,8 +454,8 @@ no UI yet (#263).
 - The endpoint is read only. It reports candidates and never writes, merges
   or deletes. Logs carry the slug and counts only, no paths or titles.
 
-The review UI is #263. Even then the feature only reports candidates; the
-user decides what to do with them.
+The review view (#263) only reports candidates and has no merge or delete
+action; the user decides what to do with them.
 
 ## 8. Editor
 

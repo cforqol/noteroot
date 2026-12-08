@@ -42,6 +42,7 @@ import { initSidebarNav, focusSwitchTarget } from '/lib/sidebar-nav.js';
 import { SCRATCH_PATH, SCRATCH_START, thresholdReached, scratchIsEmpty, scratchTitle, scratchFileName, scratchNoteContent } from '/lib/scratchpad.js';
 import { luaPluginRow } from '/lib/lua-plugins.js';
 import { collapsedMenuItems } from '/lib/topbar-menu.js';
+import { renderReport, renderStatus } from '/lib/duplicates.js';
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
 import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
@@ -685,6 +686,44 @@ $("tags-toggle")?.addEventListener("click", () => {
   setTagsCollapsed(!getTagsCollapsed());
   drawTagsCollapsed();
 });
+
+// Near-duplicate report (#263): asked for on demand, so nothing is fetched
+// until the button is used. Reporting only: the view offers no merge or
+// delete. The poll ends when the dialog closes or the notebook changes.
+async function showDuplicates() {
+  const mine = slug;
+  const box = document.createElement("div");
+  box.className = "dup-box";
+  box.append(renderStatus({ kind: "loading" }));
+  let closed = false;
+  const dialog = infoDialog({
+    title: "Near-duplicate notes",
+    message: "",
+    extra: box,
+    okLabel: "Close",
+  }).then(() => { closed = true; });
+  try {
+    const data = await notesApi.listDuplicates(mine, undefined, {
+      onProgress: (p) => box.replaceChildren(renderStatus({ kind: "building", indexed: p.indexed, total: p.total })),
+      cancelled: () => closed || slug !== mine,
+    });
+    if (data && !closed) {
+      box.replaceChildren(renderReport(data, {
+        onOpen: (p) => {
+          // The dialog's only button is the last one: close it, then open.
+          box.closest(".dialog")?.querySelector(".dialog-buttons button:last-child")?.click();
+          openNote(p, null);
+        },
+      }));
+    }
+  } catch (e) {
+    console.warn(`[duplicates] report failed for "${mine}"`, e);
+    if (!closed) box.replaceChildren(renderStatus({ kind: "error", message: e.message }));
+  }
+  await dialog;
+}
+
+$("dup-open")?.addEventListener("click", () => { showDuplicates(); });
 
 function drawBookmarks() {
   const section = $("bookmarks-section");

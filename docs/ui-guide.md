@@ -104,6 +104,41 @@ checked) and in the help dialog.
   redraws. The note pane (`#note`) is programmatically focusable
   (`tabindex="-1"`).
 
+## Near-duplicate notes
+
+The sidebar **Tags** section has a **Find near-duplicate notes** button
+(`#dup-open`). It is part of the Tags section, so it is hidden together with
+it for a locked encrypted notebook. Nothing is requested from the server
+until the button is clicked (#263, parent #43).
+
+The button opens a dialog titled **Near-duplicate notes**. It asks the
+duplicates endpoint (see `docs/api.md`, "Notebook duplicates") and shows one
+of these states:
+
+- **Loading**: a status line while the request is running.
+- **Indexing**: `Indexing notes... X of Y` while the server answers 202 with
+  progress while the first index build runs. The request is repeated every
+  second. Polling stops when the dialog closes or the notebook changes.
+- **Error**: an alert with the server's message. The rest of the app stays
+  usable.
+- **Empty**: `No near-duplicate notes were found.`
+- **Report**: one labelled group per set of similar notes (aria-label
+  `Group N of M, K notes`). Each note is a button showing its title (the
+  path when it has no title), its path, and its similarity: `identical text`
+  when the fingerprints are equal, otherwise `NN% similar`, computed from the
+  64-bit Hamming distance. When a group has more notes than the 20 listed,
+  the group ends with `and N more`.
+
+Choosing a note closes the dialog and opens that note. The dialog states that
+notes are only reported and that nothing is merged or deleted, and it offers
+no merge or delete action. All text from the server (titles, paths,
+messages) is inserted as text, never as HTML.
+
+The code is in `web/lib/duplicates.js` (`similarityLabel`, `renderReport`,
+`renderStatus`), `listDuplicates` in `web/lib/notes-api.js`, and
+`showDuplicates` in `web/app.js`. Tests: `web/__tests__/unit/duplicates.test.js`
+and `web/__tests__/integration/duplicates-report.test.js`.
+
 ## Trash
 
 A **Trash** section sits in the sidebar alongside Daily Notes and Tags —

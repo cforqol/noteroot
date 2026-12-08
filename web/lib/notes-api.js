@@ -105,6 +105,22 @@ export async function listTags(slug, f, { onProgress, cancelled, sleep = (ms) =>
   }
 }
 
+/**
+ * Near-duplicate report: {distance, groups: [{size, notes: [{path, title,
+ * distance}]}]} (#262). Like listTags it polls the server's 202 build
+ * answer, handing each progress body to `onProgress`; when `cancelled()`
+ * says true the poll ends with null, which the caller must discard.
+ */
+export async function listDuplicates(slug, f, { onProgress, cancelled, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (;;) {
+    const data = await request('GET', `/n/${enc(slug)}/duplicates`, {}, f);
+    if (!data?.building) return data;
+    onProgress?.(data);
+    if (cancelled?.()) return null;
+    await sleep(TAGS_POLL_MS);
+  }
+}
+
 /** Create a notebook: {slug, name, profile}. Slug is lowercase alnum+dash. */
 export function createNotebook(slug, name = '', f) {
   return request('POST', '/api/v1/notebooks', {

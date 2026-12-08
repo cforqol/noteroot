@@ -29,6 +29,7 @@ const STATIC_ASSETS = [
   "/icon.svg",
   "/lib/attach.js",
   "/lib/dialog.js",
+  "/lib/duplicates.js",
   "/lib/error-log.js",
   "/lib/frame.js",
   "/lib/frontmatter.js",

@@ -1474,3 +1474,10 @@ body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !imp
 .login-field input { width: 100%; }
 .login-error { margin: 12px 0 0; padding: 8px 10px; border-radius: var(--radius); background: var(--danger-bg); color: var(--danger); font-size: 13px; }
 .login-error[hidden] { display: none; }
+
+/* Near-duplicate report (#263) */
+.dup-open { margin: 0.25rem 0.5rem; }
+.dup-groups { display: flex; flex-direction: column; gap: 0.75rem; }
+.dup-group { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.25rem; border: 1px solid var(--border, currentColor); border-radius: 4px; }
+.dup-note { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; text-align: left; }
+.dup-title { font-weight: 600; }
