@@ -74,6 +74,11 @@ type Config struct {
 	// Empty or "0" disables scheduled backups.
 	BackupSchedule string
 
+	// DrillSchedule is the interval between restore drills of each
+	// notebook's latest saved backup (e.g. "168h"). Empty or "0" disables
+	// them.
+	DrillSchedule string
+
 	// TLS trust and mTLS for outbound requests this server makes to other
 	// services (Karakeep, Slink, S3-compatible storage): most deployments
 	// need none of this, it only matters behind a private CA or an
@@ -196,6 +201,7 @@ func Load() (Config, error) {
 		SlinkKey: env("NOTEROOT_SLINK_KEY", ""),
 
 		BackupSchedule: env("NOTEROOT_BACKUP_SCHEDULE", ""),
+		DrillSchedule:  env("NOTEROOT_DRILL_SCHEDULE", ""),
 
 		TLSCAFile:         env("NOTEROOT_TLS_CA_FILE", ""),
 		TLSClientCertFile: env("NOTEROOT_TLS_CLIENT_CERT_FILE", ""),
@@ -259,6 +265,15 @@ func Load() (Config, error) {
 	if c.BackupSchedule != "" && c.BackupSchedule != "0" {
 		if _, err := time.ParseDuration(c.BackupSchedule); err != nil {
 			return c, fmt.Errorf("bad NOTEROOT_BACKUP_SCHEDULE %q: %w", c.BackupSchedule, err)
+		}
+	}
+	if c.DrillSchedule != "" && c.DrillSchedule != "0" {
+		d, err := time.ParseDuration(c.DrillSchedule)
+		if err != nil {
+			return c, fmt.Errorf("bad NOTEROOT_DRILL_SCHEDULE %q: %w", c.DrillSchedule, err)
+		}
+		if d <= 0 {
+			return c, fmt.Errorf("NOTEROOT_DRILL_SCHEDULE must be positive, got %q", c.DrillSchedule)
 		}
 	}
 	if c.BreakerThreshold < 1 {

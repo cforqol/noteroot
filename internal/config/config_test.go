@@ -548,3 +548,23 @@ func TestLoad_rejectsBadTLSCAFile(t *testing.T) {
 		t.Error("want error for a missing NOTEROOT_TLS_CA_FILE")
 	}
 }
+
+func TestLoad_drillSchedule(t *testing.T) {
+	setenv(t, "NOTEROOT_DATA_DIR", t.TempDir())
+	for _, tc := range []struct {
+		val     string
+		wantErr bool
+	}{
+		{"", false}, {"0", false}, {"168h", false}, {"soon", true}, {"-1h", true},
+	} {
+		setenv(t, "NOTEROOT_DRILL_SCHEDULE", tc.val)
+		cfg, err := Load()
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%q: err = %v, wantErr %v", tc.val, err, tc.wantErr)
+			continue
+		}
+		if err == nil && cfg.DrillSchedule != tc.val {
+			t.Errorf("%q: DrillSchedule = %q", tc.val, cfg.DrillSchedule)
+		}
+	}
+}

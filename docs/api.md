@@ -114,6 +114,7 @@ value the scope's qualifier is matched against.
 | `GET` | `/api/v1/n/{slug}/export/jobs/{id}/download` | `export:read` | — |
 | `DELETE` | `/api/v1/n/{slug}/export/jobs/{id}` | `export:read` | — |
 | `POST` | `/api/v1/n/{slug}/backup` | `backup:write` | — |
+| `GET` | `/api/v1/n/{slug}/backup/drill` | `backup:read` | — |
 
 Not on this surface, by design: folder create/move/delete (a path-qualified
 scope cannot describe a whole subtree), notebook create/rename/delete,
@@ -328,6 +329,24 @@ decrypted copy, including `backups/` and `history/` (see [architecture.md](archi
 (see [architecture.md](architecture.md) §11). The backup response is
 unchanged; the same manifest is now also saved as `<stamp>-manifest.json`
 next to the backup files.
+
+### Scheduled restore drill result
+
+With `NOTEROOT_DRILL_SCHEDULE` set (#266), the server drills the latest saved
+backup of every notebook on that interval. `GET /n/{slug}/backup/drill`
+(signed-in session) and `GET /api/v1/n/{slug}/backup/drill` (bearer scope
+`backup:read`) return the last result of that notebook, held in memory only:
+`at`, `status` (`pass`, `fail`, `skipped`, `no_backup` or `not_run`), `reason`,
+`backup` (manifest file name), `checks`, `failed`, `files` and `millis`.
+Before the first run, and after a restart, the status is `not_run`. See
+[architecture.md](architecture.md) §11 for reasons and limits (15 minutes per
+notebook, backups over 2 GiB skipped as `too_large`, locked encrypted
+notebooks skipped as `notebook_locked`, a notebook with no saved manifest
+`no_backup`).
+
+When the schedule is set, `GET /readyz` also carries a `restore_drill` object
+with `status`, `reason` and `at`: the worst status across notebooks, without
+notebook names. Without the schedule the field is absent.
 
 ## Credentials at rest
 

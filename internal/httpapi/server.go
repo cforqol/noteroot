@@ -83,6 +83,8 @@ type Server struct {
 
 	stopGC     func()
 	stopBackup func()
+	stopDrill  func()
+	drills     drillStore
 
 	// Encryption at rest (#93): conversion jobs, and the KDF parameter
 	// source (swapped for a cheap one in tests).
@@ -119,6 +121,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.encParams = crypt.NewParams
 	s.encCtx, s.encCancel = context.WithCancel(context.Background())
 	s.clientErrs = &windowLimiter{now: time.Now}
+	s.drills = newDrillStore()
 	if cfg.AuthMode == config.AuthLogin {
 		s.sessions = login.NewStore(cfg.SessionIdle, cfg.SessionMax)
 		s.throttle = login.NewThrottle(loginFailuresPerIP, loginFailuresTotal, time.Minute)
@@ -243,6 +246,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 
 	// Stage 8: backup, import/export.
 	mux.Handle("POST /n/{slug}/backup", nbMutating(s.createBackup))
+	mux.Handle("GET /n/{slug}/backup/drill", nbAuth(s.drillStatus))
 	mux.Handle("GET /n/{slug}/export", nbAuth(s.exportNotebook))
 	mux.Handle("GET /n/{slug}/note/export", nbAuth(s.exportNoteHTML))
 	mux.Handle("GET /n/{slug}/note/export/archive", nbAuth(s.exportNoteArchive))
@@ -338,6 +342,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/n/{slug}/export/jobs/{id}/download", s.bearer("export", "read", qnone, s.downloadExportJob))
 	mux.Handle("DELETE /api/v1/n/{slug}/export/jobs/{id}", s.bearer("export", "read", qnone, s.deleteExportJob))
 	mux.Handle("POST /api/v1/n/{slug}/backup", s.bearer("backup", "write", qnone, s.createBackup))
+	mux.Handle("GET /api/v1/n/{slug}/backup/drill", s.bearer("backup", "read", qnone, s.drillStatus))
 
 	// External integration proxies — no per-notebook scope, auth only.
 	mux.Handle("GET /api/v1/integrations/status", auth(s.integrationStatus))
@@ -393,6 +398,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.purgeTrash()
 	s.stopGC = s.startGC()
 	s.stopBackup = s.startBackupScheduler()
+	s.stopDrill = s.startDrillScheduler()
 	// Load every notebook's extensions at boot so hooks and
 	// integrations are live before the first mutation reaches them.
 	// Failures log and continue: extensions degrade, notebooks do not.
@@ -449,6 +455,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	if s.stopBackup != nil {
 		s.stopBackup()
+	}
+	if s.stopDrill != nil {
+		s.stopDrill()
 	}
 	// Extensions first: their hooks and deliveries may still be
 	// draining into the bus.
@@ -563,11 +572,17 @@ func serverTimezone() string {
 }
 
 func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"status":    "ready",
 		"version":   version.String(),
 		"notebooks": len(s.reg.List()),
-	})
+	}
+	if d := s.cfg.DrillSchedule; d != "" && d != "0" {
+		// The worst last result across notebooks, without naming any: this
+		// endpoint is unauthenticated.
+		out["restore_drill"] = s.drills.worst()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) listNotebooks(w http.ResponseWriter, r *http.Request) {

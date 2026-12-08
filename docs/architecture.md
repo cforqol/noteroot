@@ -740,8 +740,8 @@ manifest itself is never encrypted: enabling or disabling notebook encryption
 converts the backup files in place, leaves manifest files readable, and calls
 `backup.RefreshManifestFor` to update the recorded hashes of every converted
 backup file. The manifest is not uploaded to S3 yet. Signing it with an HMAC
-(#265), scheduled drills (#266) and offsite shipping (#267) are separate
-tickets.
+(#265) and offsite shipping (#267) are separate tickets; scheduled drills are
+described below (#266).
 
 *Restore drill* (`internal/backup/drill.go`, #264). `noteroot backup-drill
 <notebook-dir> [--manifest <file>] [--password-file <file>]` proves a saved
@@ -775,6 +775,41 @@ prints `wrong password` and exits 1. The source backup is only read (a test
 hashes the directory before and after). The report and the logs hold counts,
 timings and reason codes only: no note names, paths of user content,
 passwords or keys (asserted by tests).
+
+*Scheduled restore drills* (`internal/httpapi/drill_scheduler.go`, #266).
+`NOTEROOT_DRILL_SCHEDULE` is a Go duration such as `168h`. Empty or `0`
+disables it; an invalid or non-positive value is rejected at start, the same
+way as `NOTEROOT_BACKUP_SCHEDULE`. Each interval a background goroutine runs
+the restore drill above against the latest saved manifest of every notebook.
+It never blocks requests, sweeps never overlap, and shutdown cancels a drill
+in flight without recording a failure. Bounds:
+
+- 15 minutes per notebook; going over fails with reason `timeout`.
+- A backup whose bundle plus state files exceed 2 GiB is skipped with reason
+  `too_large`. A restore needs a few times that size free in the temporary
+  directory, which is removed afterwards.
+
+The result per notebook is kept in memory only, so a restart shows `not_run`
+until the next run. Fields: `at`, `status`, `reason`, `backup` (the manifest
+file name), `checks`, `failed`, `files`, `millis`. Statuses:
+
+- `pass`: every check passed.
+- `fail`: the reason is the first failing check's reason code, or
+  `manifest_unreadable`, `timeout` or `drill_error`. Logged at ERROR.
+- `skipped`: reason `notebook_locked` (an encrypted notebook that is locked;
+  no password is stored, so the drill runs once it is unlocked) or
+  `too_large`.
+- `no_backup`: reason `no_saved_backup`, no saved manifest exists yet. It is
+  never a pass. Logged at WARN.
+- `not_run`: no drill has finished since the server started.
+
+Read surfaces: `GET /n/{slug}/backup/drill` (session auth) and
+`GET /api/v1/n/{slug}/backup/drill` (bearer scope `backup:read`) return the
+last result of that notebook, `not_run` before the first run. `GET /readyz`
+gains a `restore_drill` object (`status`, `reason`, `at`) only when the
+schedule is set; it reports the worst status across notebooks and names no
+notebook. Logs carry the notebook slug, status, reason, counts and timings
+only.
 
 ## 12. Import/export
 
