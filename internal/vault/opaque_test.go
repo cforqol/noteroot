@@ -341,3 +341,26 @@ func TestKeyringReleaseDropsTheCachedIndex(t *testing.T) {
 		t.Fatal("index survived the lock")
 	}
 }
+
+// Two writes that both create the same new folder must both succeed: the
+// loser of the mkdir race sees "file exists" and carries on (it used to fail
+// the write with a 500).
+func TestConcurrentFirstWritesIntoANewFolderBothSucceed(t *testing.T) {
+	v, _, _ := opaqueVault(t)
+	for round := 0; round < 30; round++ {
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				if _, err := v.Write(fmt.Sprintf("r%d/n%d.md", round, i), []byte("x"), WriteOpts{}); err != nil {
+					t.Errorf("round %d note %d: %v", round, i, err)
+				}
+			}(i)
+		}
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
+	}
+}

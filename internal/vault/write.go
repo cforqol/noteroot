@@ -321,8 +321,16 @@ func (v *Vault) resolveParent(clean string) (string, error) {
 				return "", errors.New("parent is not a directory")
 			}
 		case os.IsNotExist(err):
+			// A concurrent write may create the same folder between the
+			// Lstat and here; that is not a failure, as long as what is
+			// there is a directory.
 			if err := os.Mkdir(next, 0o755); err != nil {
-				return "", err
+				if !os.IsExist(err) {
+					return "", err
+				}
+				if fi, serr := os.Lstat(next); serr != nil || !fi.IsDir() {
+					return "", err
+				}
 			}
 		default:
 			return "", err

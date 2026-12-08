@@ -348,6 +348,24 @@ func TestEncryptSweepsTempFilesACrashLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Look-alikes that must stay: inside a hidden folder (.git), and in a
+	// fan-out folder whose name is not the id's first two characters.
+	hidden := filepath.Join(root, ".git", "ab", ".ab"+NewID()[2:]+".conv.1")
+	if err := os.MkdirAll(filepath.Dir(hidden), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hidden, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := "00"
+	if filepath.Base(fan) == other {
+		other = "01"
+	}
+	mismatch := filepath.Join(fan, "."+other+NewID()[2:]+".conv.2")
+	if err := os.WriteFile(mismatch, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	c2, err := v.NewOpaqueConverter()
 	if err != nil {
 		t.Fatal(err)
@@ -357,6 +375,11 @@ func TestEncryptSweepsTempFilesACrashLeft(t *testing.T) {
 	}
 	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 		t.Fatalf("crash temp file still there: %v", err)
+	}
+	for _, p := range []string{hidden, mismatch} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("look-alike %s was removed: %v", p, err)
+		}
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("an unrelated file was removed: %v", err)
