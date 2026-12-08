@@ -59,6 +59,10 @@ type cachedIndex struct {
 	idx    *index.Index
 	dbPath string
 	last   time.Time // last successful refresh
+	// stamps is the directory mtime snapshot taken just before that
+	// refresh scanned the vault; a throttled refresh compares against it
+	// to notice edits made outside the server (#221). Guarded by mu.
+	stamps map[string]int64
 
 	rm  sync.Mutex // guards run
 	run *buildRun  // the background refresh in flight or just failed
@@ -168,14 +172,43 @@ func (h *indexHandle) Refresh(ctx context.Context, v *vault.Vault, mode refreshM
 		return h.runUpdate(ctx, v)
 	}
 	if mode == refreshThrottled && !e.last.IsZero() && h.c.now().Sub(e.last) < h.c.ttl {
-		h.c.log.DebugContext(ctx, "index cache refresh skipped", "notebook", h.slug, "age_ms", h.c.now().Sub(e.last).Milliseconds())
-		return nil
+		if !dirsChanged(v.Root(), e.stamps) {
+			h.c.log.DebugContext(ctx, "index cache refresh skipped", "notebook", h.slug, "age_ms", h.c.now().Sub(e.last).Milliseconds())
+			return nil
+		}
+		h.c.log.DebugContext(ctx, "index cache refresh forced", "notebook", h.slug, "reason", "files_changed",
+			"age_ms", h.c.now().Sub(e.last).Milliseconds())
 	}
+	// Snapshot before the scan: a change that lands while it runs then
+	// differs from the snapshot and is caught by the next probe.
+	stamps, serr := dirStamps(v.Root())
 	if err := h.c.update(ctx, h.idx, v); err != nil {
-		return err
+		return err // keep the old snapshot: what it missed is still pending
 	}
 	e.last = h.c.now()
+	if serr != nil {
+		stamps = nil // unreadable: the next throttled refresh scans
+	}
+	e.stamps = stamps
 	return nil
+}
+
+// RefreshNote is the throttled refresh of a note open: it also compares the
+// opened note with its index row, so an edit made in place behind the
+// server's back is served fresh instead of waiting out the TTL (#221). A
+// note that did not change costs one stat and one row read.
+func (h *indexHandle) RefreshNote(ctx context.Context, v *vault.Vault, rel string) error {
+	if !h.owned {
+		changed, err := h.idx.NoteChanged(ctx, v, rel)
+		switch {
+		case err != nil:
+			h.c.log.DebugContext(ctx, "index note check failed", "notebook", h.slug, "err", err)
+		case changed:
+			h.c.log.DebugContext(ctx, "index cache refresh forced", "notebook", h.slug, "reason", "note_changed")
+			return h.Refresh(ctx, v, refreshForce)
+		}
+	}
+	return h.Refresh(ctx, v, refreshThrottled)
 }
 
 // runUpdate updates the index. An encrypted notebook's handle belongs to

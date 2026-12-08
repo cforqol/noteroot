@@ -74,38 +74,51 @@ func TestIndexCache_reusesOneHandlePerNotebook(t *testing.T) {
 	}
 }
 
-func TestIndexCache_throttledRefreshSkipsWithinTTLAndForceDoesNot(t *testing.T) {
+// Inside the TTL a throttled refresh scans only when a directory changed
+// (#221); a forced refresh always scans; after the TTL it scans again.
+func TestIndexCache_throttledRefreshScansOnlyWhenTheVaultChanged(t *testing.T) {
 	f, v := newCacheFixture(t, map[string]string{"a.md": "alpha"})
 	nb, _ := f.srv.reg.Get("work")
 	ctx := context.Background()
+	updates := countUpdates(f)
 	h, _ := f.c.open(ctx, nb)
 	if err := h.Refresh(ctx, v, refreshThrottled); err != nil {
 		t.Fatal(err)
 	}
-	writeVaultFile(t, nb.Layout.Vault(), "b.md", "bravo")
+	if got := updates.Load(); got != 1 {
+		t.Fatalf("the first refresh scanned %d times, want 1", got)
+	}
 
 	f.advance(f.c.ttl / 2)
 	if err := h.Refresh(ctx, v, refreshThrottled); err != nil {
 		t.Fatal(err)
 	}
-	if got := hitPaths(t, f, "bravo"); len(got) != 0 {
-		t.Fatalf("throttled refresh inside TTL scanned the vault: %v", got)
+	if got := updates.Load(); got != 1 {
+		t.Fatalf("a quiet vault inside the TTL was scanned (%d scans)", got)
+	}
+
+	time.Sleep(20 * time.Millisecond)
+	writeVaultFile(t, nb.Layout.Vault(), "b.md", "bravo")
+	if err := h.Refresh(ctx, v, refreshThrottled); err != nil {
+		t.Fatal(err)
+	}
+	if got := hitPaths(t, f, "bravo"); len(got) != 1 || got[0] != "b.md" {
+		t.Fatalf("a note added outside the server was missed inside the TTL: %v", got)
 	}
 
 	if err := h.Refresh(ctx, v, refreshForce); err != nil {
 		t.Fatal(err)
 	}
-	if got := hitPaths(t, f, "bravo"); len(got) != 1 || got[0] != "b.md" {
-		t.Fatalf("forced refresh missed new note: %v", got)
+	if got := updates.Load(); got != 3 {
+		t.Fatalf("a forced refresh did not scan (%d scans)", got)
 	}
 
-	writeVaultFile(t, nb.Layout.Vault(), "c.md", "charlie")
 	f.advance(f.c.ttl + time.Millisecond)
 	if err := h.Refresh(ctx, v, refreshThrottled); err != nil {
 		t.Fatal(err)
 	}
-	if got := hitPaths(t, f, "charlie"); len(got) != 1 {
-		t.Fatalf("refresh after TTL missed new note: %v", got)
+	if got := updates.Load(); got != 4 {
+		t.Fatalf("a refresh after the TTL did not scan (%d scans)", got)
 	}
 }
 
@@ -206,19 +219,30 @@ func TestIndexCache_logsDecisionsAtDebug(t *testing.T) {
 	}
 }
 
-// End to end: repeated note GETs inside the TTL must not walk the vault
-// again, yet a write through the API is visible to the very next GET.
-func TestNoteGet_usesThrottledIndexAndWritesForceRefresh(t *testing.T) {
+// End to end: repeated note GETs inside the TTL do not scan an untouched
+// vault, and a note added behind the server's back is in the very next GET
+// (#221). A write through the API is, as always, visible at once.
+func TestNoteGet_usesThrottledIndexAndSeesExternalAdds(t *testing.T) {
 	reg := notesFixture(t, map[string]string{"a.md": "see [[b]]\n", "b.md": "bee\n"})
 	srv := newTestServer(t, config.AuthNone, reg)
+	updates := countUpdates(&cacheFixture{c: srv.idxc})
 	if rec := get(t, srv, notePath("a.md"), nil); rec.Code != 200 {
 		t.Fatalf("status %d", rec.Code)
 	}
+	base := updates.Load()
+	for i := 0; i < 3; i++ {
+		get(t, srv, notePath("a.md"), nil)
+	}
+	if got := updates.Load() - base; got != 0 {
+		t.Fatalf("GETs of an untouched vault scanned it %d times", got)
+	}
+
 	nb, _ := reg.Get("work")
+	time.Sleep(20 * time.Millisecond)
 	writeVaultFile(t, nb.Layout.Vault(), "c.md", "external [[a]]\n")
 	rec := get(t, srv, notePath("a.md"), nil)
-	if strings.Contains(rec.Body.String(), "c.md") {
-		t.Fatalf("external edit inside TTL should not be indexed yet: %s", rec.Body)
+	if !strings.Contains(rec.Body.String(), "c.md") {
+		t.Fatalf("external note inside the TTL missing from backlinks: %s", rec.Body)
 	}
 	// Force path (what every mutation does).
 	srv.reindex(context.Background(), nb, vault.Open(nb.Layout.Vault()))

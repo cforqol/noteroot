@@ -154,21 +154,68 @@ before, 34 ms after). Ids gained later go through the incremental
 when the identity-pass marker is also missing (#256), so a vault without ids
 is not reported as lost rows.
 
-**Open-index cache and throttled refresh** (#137, refs #26) —
-`internal/httpapi/indexcache.go` keeps one open `index.Index` (`index.db` +
-`state.db`) per *plain* notebook for the life of the process, keyed by the
-notebook slug, so a request no longer re-opens both databases. Note `GET` and
-`GET /n/{slug}/tags` use a *throttled* refresh: if the last successful refresh
-is younger than `indexRefreshTTL` (2 s) the vault walk is skipped. Search and
-every mutation (`Server.reindex`) force a full `Update`. Consequence: edits
-made behind the server's back (files changed on disk directly) can be stale
-for up to 2 s on note open and tags; API mutations are never stale. Encrypted
-notebooks bypass the cache — their index is a volatile in-memory database
-freed on lock, which a cached handle would outlive. The cached handle is
-dropped on notebook rename/delete (`dropNotebookRuntime`) and on every
-`SetEncryption` call, and everything is closed in `Server.Shutdown`.
-Benchmark (3000 notes, AMD A10-7850K, `BenchmarkIndexRefresh_*`): a refresh
-per request cost ~803 ms; within the TTL it is ~1 µs.
+**Open-index cache and throttled refresh** (#137, refs #26; freshness check
+#221) — `internal/httpapi/indexcache.go` keeps one open `index.Index`
+(`index.db` + `state.db`) per *plain* notebook for the life of the process,
+keyed by the notebook slug, so a request no longer re-opens both databases.
+Note `GET`, `GET /n/{slug}/tags` and the duplicates report use a *throttled*
+refresh. Search and every mutation (`Server.reindex`) force a full `Update`,
+unchanged. API mutations are never stale. Encrypted notebooks bypass the
+cache — their index is a volatile in-memory database freed on lock, which a
+cached handle would outlive. The cached handle is dropped on notebook
+rename/delete (`dropNotebookRuntime`) and on every `SetEncryption` call, and
+everything is closed in `Server.Shutdown`.
+
+Since #137 a throttled refresh skipped the vault walk whenever the last
+successful refresh was younger than `indexRefreshTTL` (2 s), so edits made
+outside the server (files changed on disk directly) could stay invisible for
+up to 2 s. That window applied to note open and to the tags endpoint (and the
+duplicates report), not to note open only as an earlier version of this
+section said. #221 narrows it without a file watcher:
+
+- *Directory mtimes.* Inside the TTL a throttled refresh compares the
+  directory mtimes of the notebook with a snapshot taken just before the last
+  scan (one `lstat` per directory; folders named with a leading dot and
+  ignored folders are excluded) and scans only when one differs. This catches
+  notes added, removed, renamed, moved or replaced by an atomic rename
+  outside the server, within the same request. The code is in
+  `internal/httpapi/indexprobe.go`.
+- *Opened note.* A note open also compares the opened note's size and mtime
+  with its `docs` row (`index.NoteChanged`, `internal/index/notechanged.go`:
+  one `stat`, one row read) and forces a refresh when they differ, so an
+  in-place edit of the note being opened is served fresh.
+- *Failure handling.* If there is no snapshot (unreadable root) the refresh
+  scans. A failed scan keeps the old snapshot, so the change is retried on the
+  next request.
+
+Limits that remain:
+
+- An in-place content edit of a note that is not the one being opened, and
+  any tag change it causes, is still picked up only at the TTL, on search or
+  on any mutation, because directory mtimes do not move for in-place edits.
+- On filesystems with coarse mtime granularity, a change made within the same
+  tick as the snapshot can stay hidden until the TTL.
+- Encrypted notebooks (volatile in-memory index, no cache) and locked
+  notebooks are unchanged. S3 primary notebooks are out of scope and
+  unchanged: the local file is a cache there, so "outside the server" does
+  not apply.
+
+Decision (#221, owner): check file mtimes on open; no file watcher.
+
+| Option | Cost | Freshness | Why |
+| --- | --- | --- | --- |
+| Accept the 2 s window | zero | stale up to 2 s | Rejected: out-of-server edits were visibly missing on open. |
+| Directory and note mtime check (chosen) | small, one `lstat` per directory plus one `stat` and one row read on note open | immediate for add, remove, rename, move, atomic replace and the opened note; limits above | No new moving parts. |
+| File watcher | low per request | immediate | Rejected: one watcher per notebook, platform quirks, and lost events on network or synced folders. |
+
+Benchmarks (3000 notes, `BenchmarkIndexRefresh_*`): a full rescan per
+request cost ~803 ms in the original #137 measurement (AMD A10-7850K) and
+~47 ms in the #221 measurement; within the TTL the plain skip was 283 ns. With
+the check, on the dev machine with 3000 notes in 30 folders, a throttled
+refresh costs about 137 µs and a note open about 320 to 490 µs (it adds one
+`stat` and one row read). The cost is one `lstat` per directory, so it grows
+with the number of folders, not notes. The bound set by the ticket is at most
+1 ms per request at 3000 notes in 30 folders.
 
 **Link reconcile touches only affected rows** (#220) — `Index.Update` no
 longer re-resolves every stored link row. Only rows whose `target` is a key
@@ -182,7 +229,8 @@ per note, 20 iterations): 3000 notes 47.3 ms to 40.1 ms; 6000 notes 95.2 ms
 to 74.7 ms. `Update` still scales with the number of notes, because listing
 and stat-ing files, `known()`, `loadAllDocs` and `buildResolver` are O(docs);
 that is out of scope here and remains a follow-up to the #137 refresh
-throttle, which only skips the whole walk within its 2 s TTL. No API
+throttle, which only skips the whole walk within its 2 s TTL (and, since
+#221, only when no directory mtime moved). No API
 response changes; encrypted/locked behaviour is unchanged.
 
 **Near-duplicate fingerprints in the index** (#261, refs #43) — index schema

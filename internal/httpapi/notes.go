@@ -208,7 +208,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("index open failed", "notebook", slug, "err", oerr)
 		} else {
 			idx := h.Index()
-			if uerr := h.Refresh(r.Context(), v, refreshThrottled); uerr != nil {
+			if uerr := h.RefreshNote(r.Context(), v, rel); uerr != nil {
 				s.log.Error("index update failed", "notebook", slug, "err", uerr)
 			}
 			if back, berr := idx.Backlinks(r.Context(), rel); berr == nil {
