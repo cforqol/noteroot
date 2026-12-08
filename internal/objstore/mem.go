@@ -59,6 +59,27 @@ func (m *Mem) Put(ctx context.Context, key string, r io.Reader, size int64) erro
 	return nil
 }
 
+// PutIfAbsent implements ConditionalPutter.
+func (m *Mem) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) error {
+	if err := ValidKey(key); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b, err := readExact(r, size)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.objs[key]; ok {
+		return ErrExists
+	}
+	m.objs[key] = memObj{data: b, mod: time.Now()}
+	return nil
+}
+
 func (m *Mem) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	if err := ValidKey(key); err != nil {
 		return nil, err

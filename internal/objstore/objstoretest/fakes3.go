@@ -25,6 +25,11 @@ type FakeS3 struct {
 	mu     sync.Mutex
 	objs   map[string]fakeObj
 	Inject func(r *http.Request) int
+	// IfNoneMatch is how a PUT carrying "If-None-Match: *" is treated:
+	// "" ignores the header (older S3 and some clones: the object is
+	// overwritten), "honor" answers 412 when the key exists, "501" answers
+	// 501 Not Implemented.
+	IfNoneMatch string
 }
 
 type fakeObj struct {
@@ -89,6 +94,16 @@ func (f *FakeS3) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch r.Method {
 	case http.MethodPut:
+		if r.Header.Get("If-None-Match") == "*" {
+			if f.IfNoneMatch == "501" {
+				http.Error(w, "<Error><Code>NotImplemented</Code></Error>", http.StatusNotImplemented)
+				return
+			}
+			if _, exists := f.objs[key]; exists && f.IfNoneMatch == "honor" {
+				http.Error(w, "<Error><Code>PreconditionFailed</Code></Error>", http.StatusPreconditionFailed)
+				return
+			}
+		}
 		b, err := io.ReadAll(r.Body)
 		if err != nil || (r.ContentLength >= 0 && int64(len(b)) != r.ContentLength) {
 			http.Error(w, "short body", http.StatusBadRequest)

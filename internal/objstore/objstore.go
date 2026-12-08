@@ -20,7 +20,23 @@ var (
 	ErrUnavailable  = errors.New("objstore: unavailable")
 	ErrTimeout      = errors.New("objstore: timeout")
 	ErrBadKey       = errors.New("objstore: bad key")
+	// ErrExists is a conditional write refused because the key exists.
+	ErrExists = errors.New("objstore: already exists")
+	// ErrUnsupported is an operation the backend does not implement.
+	ErrUnsupported = errors.New("objstore: unsupported by backend")
+	// ErrCapability is a feature switched off because a probed capability
+	// is missing.
+	ErrCapability = errors.New("objstore: capability missing")
 )
+
+// ConditionalPutter is implemented by stores that can write an object only
+// when the key does not exist yet. It is optional and not part of Store:
+// nothing may rely on it unless Probe confirmed CapConditionalWrites.
+type ConditionalPutter interface {
+	// PutIfAbsent is Put that fails with ErrExists when the key exists, or
+	// ErrUnsupported when the backend does not do conditional writes.
+	PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) error
+}
 
 // Info describes one object.
 type Info struct {

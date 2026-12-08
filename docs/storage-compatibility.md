@@ -1,0 +1,168 @@
+# Storage compatibility
+
+Which S3-compatible object stores noteroot is built for, what it asks of
+them, and how a deployment learns what a given backend really supports.
+Background: [ADR 0007](adr/0007-s3-durable-store-local-cache.md) and the
+object-store section of [architecture.md](architecture.md#12b-planned-s3-as-durable-store)
+(§12b). Tracked in ticket #232.
+
+## Status at a glance
+
+| Backend | Status |
+|---|---|
+| MinIO | **Tested backend.** Harness ready; **first run pending** (see below). |
+| AWS S3 | Best effort. Expected to work with the portable subset; untested. |
+| Cloudflare R2 | Best effort. Expected to work with the portable subset; untested. |
+| Backblaze B2 (S3 API) | Best effort. Expected to work with the portable subset; untested. |
+| Ceph RGW | Best effort. Expected to work with the portable subset; untested. |
+| Wasabi | Best effort. Expected to work with the portable subset; untested. |
+| garage | Best effort. Expected to work with the portable subset; untested. |
+
+Nothing in the best-effort rows has been run against noteroot. "Expected to
+work" means the backend documents the operations below, not that anyone has
+verified it. Conditional writes in particular differ per backend and must be
+learned from the probe, never assumed.
+
+### MinIO: what is and is not verified
+
+The MinIO fixture and tests exist, but **the MinIO run has not been executed
+yet.** The build machine's user cannot reach the docker socket. The pinned
+image tags (below) were also **not verified to exist**. The first run must:
+
+1. confirm both pinned tags pull (or replace them with working ones),
+2. confirm `TestMinIOContract` and `TestMinIOProbe` pass, and
+3. record which conditional-write answer that MinIO release gives (second
+   `PutIfAbsent` refused with 412, ignored and overwritten, or 501), then
+   write it into this document.
+
+Until then "MinIO: tested" means only that the harness is ready.
+
+## The portable subset
+
+noteroot uses only these operations (`objstore.Store`):
+
+- PUT object (atomic, exact size), GET, HEAD, DELETE (a missing key is not
+  an error)
+- ListObjectsV2 with continuation tokens
+- AWS Signature Version 4 request signing (stdlib, no SDK)
+- Path-style or virtual-host addressing, chosen by configuration
+- Optional server-side-encryption request headers, as already supported by
+  the S3 client
+
+Additionally, one optional capability: **conditional writes**
+(`PutIfAbsent`, `If-None-Match: *`). It is used only if the probe says it
+works (see below).
+
+## Deliberately not used
+
+- **Versioning.** No feature reads or relies on object versions.
+- **Object lock / retention / legal hold.**
+- **Multipart upload** is not required; objects are written with a single PUT.
+- **ACLs.** Access is by credentials and bucket policy only.
+
+Versioning and object lock are never used at all, so a bucket with them
+enabled or disabled behaves the same. No feature may depend on versioning,
+conditional writes or object lock unless the capability probe passed.
+
+## Capability probe
+
+`objstore.Probe(ctx, store, ProbeOptions{Addressing, Prefix, Timeout})`
+(`internal/objstore/probe.go`) checks a configured store and returns a
+`Result{Addressing, ProbedAt, Caps map[Capability]CapResult{OK, Reason}}`.
+
+| Capability | Meaning | Required |
+|---|---|---|
+| `put` | write a tiny object | portable subset: all must pass |
+| `get` | read it back | portable subset |
+| `head` | stat it | portable subset |
+| `delete` | remove it | portable subset |
+| `list-v2` | ListObjectsV2 finds it | portable subset |
+| `conditional-writes` | create-if-absent works | optional |
+
+How it behaves:
+
+- It writes tiny objects under `<prefix>/<random>/` and **always deletes
+  them**; cleanup runs on a context that survives cancellation of the
+  caller's context.
+- `Reason` is a classification (`access denied`, `unavailable`, `timeout`,
+  `unexpected response`), never transport error text. No URL, signature or
+  credential appears in a result or a log line.
+- **Conditional writes** pass only if the first `PutIfAbsent` succeeds and the
+  second is refused (HTTP 412). A backend that ignores `If-None-Match` and
+  overwrites, or answers 501, **fails** the capability.
+- `Result.Require(cap, feature)` returns an error wrapping
+  `objstore.ErrCapability` that names the feature and the capability. This is
+  how a feature stays off with a clear message.
+- Optional interface `objstore.ConditionalPutter` (`PutIfAbsent`) is
+  implemented by `S3` (signed `If-None-Match: *` header through
+  `resources.S3Store.PutObjectIfAbsent`) and `Mem`. New errors: `ErrExists`,
+  `ErrUnsupported`, `ErrCapability`.
+- Logging: INFO `objstore probe finished` (summary), WARN per missing
+  capability, DEBUG per capability that is ok.
+
+### Addressing style
+
+The result records the configured addressing style (`path` or
+`virtual-host`). The probe's own requests use that style, so a wrong style
+shows up as failed capabilities (typically `unavailable` or `unexpected
+response`). **The probe does not auto-detect the style**; fix the
+configuration and probe again.
+
+### Not wired yet
+
+Running the probe at server start and on settings save is **not done in
+#232.** It needs the S3 store to be constructed for durable storage, which
+arrives with #227 (the attachment path still uses its own client today). A
+follow-up ticket is to be filed for the wiring. Until then the probe is a
+library function exercised by tests only.
+
+## Known differences between backends
+
+- **Conditional writes.** Support for `If-None-Match: *` on PUT varies by
+  vendor and by release: some honour it (412 on the second write), some
+  ignore it and overwrite silently, some answer 501. Do not infer support from
+  the vendor name; read the probe result.
+- **Addressing style.** Some backends accept only path-style (common for
+  self-hosted ones such as MinIO and garage), some only virtual-host, many
+  both. Set it explicitly; it is not auto-detected.
+- **Listing and consistency details** (page size limits, key ordering of
+  continuation tokens) can differ; the contract suite pins only what the
+  portable subset needs.
+
+## Test fixture: MinIO
+
+`make test-minio` runs `scripts/minio-test.sh`. It needs docker, and:
+
+- starts a pinned MinIO container on `127.0.0.1`, port `19000`
+  (override with `MINIO_TEST_PORT`);
+- creates the bucket with the pinned `mc` image;
+- generates random per-run credentials and passes them by environment only;
+- runs, from `internal/objstore`, `TestMinIOContract` (the
+  `objstoretest.Contract` suite against MinIO under a unique prefix) and
+  `TestMinIOProbe`.
+
+Defaults (override with `MINIO_IMAGE` and `MC_IMAGE`):
+
+| Variable | Default |
+|---|---|
+| `MINIO_IMAGE` | `quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z` |
+| `MC_IMAGE` | `quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z` |
+
+**Not yet run, tags not yet verified**: see "MinIO: what is and is not
+verified" above.
+
+Without `NOTEROOT_S3_TEST_ENDPOINT`, `NOTEROOT_S3_TEST_BUCKET`,
+`NOTEROOT_S3_TEST_ACCESS_KEY` and `NOTEROOT_S3_TEST_SECRET_KEY` the MinIO tests
+skip, so plain `go test ./...` is unaffected. `TestIntegrationHarnessAgainstFakeS3`
+runs the same test bodies against the in-process fake S3, so the harness itself
+is covered by plain `go test`. See [testing.md](testing.md).
+
+## Pointing the tests at another backend
+
+The four `NOTEROOT_S3_TEST_*` variables are generic: setting them against any
+S3-compatible bucket runs the contract suite and the probe test there. The
+test client is fixed to path-style addressing and region `us-east-1`, so a
+virtual-host-only backend needs a test change first. Use a
+dedicated throwaway bucket; the tests write under a unique prefix and delete
+what they create. A pass on another vendor is the way to move it out of
+"untested", and should be recorded in this document with the release tested.

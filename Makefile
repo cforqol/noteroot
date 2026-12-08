@@ -58,6 +58,10 @@ lint:
 test:
 	go test -race -count=1 ./...
 
+## test-minio: object-store contract and probe tests against a MinIO container (needs docker)
+test-minio:
+	bash scripts/minio-test.sh
+
 test-web:
 	cd web && npm test
 

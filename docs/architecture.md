@@ -815,6 +815,32 @@ nothing is written to or deleted from a legacy key (migration: #228). The
 running attachment path (`resources.Store`) still uses bare keys until #227
 switches it over.
 
+**Capability probe (#232, `internal/objstore/probe.go`).**
+`objstore.Probe(ctx, store, ProbeOptions{Addressing, Prefix, Timeout})` returns
+`Result{Addressing, ProbedAt, Caps map[Capability]CapResult{OK, Reason}}` for
+`put`, `get`, `head`, `delete`, `list-v2` (the portable subset, all must pass)
+and the optional `conditional-writes`. It writes tiny objects under
+`<prefix>/<random>/` and always deletes them (cleanup context survives
+cancellation). Reasons are classifications (`access denied`, `unavailable`,
+`timeout`, `unexpected response`), never transport error text, so no URL,
+signature or credential reaches a result or log. Conditional writes pass only
+if the first `PutIfAbsent` succeeds and the second is refused (412); a backend
+that ignores `If-None-Match` and overwrites, or answers 501, fails.
+`Result.Require(cap, feature)` returns an error wrapping `ErrCapability` naming
+both: this is how a feature stays off with a clear message. No feature may rely
+on versioning, conditional writes or object lock unless the probe passed, and
+versioning and object lock are never used. `ConditionalPutter` (`PutIfAbsent`)
+is optional, implemented by `S3` (signed `If-None-Match: *` via
+`resources.S3Store.PutObjectIfAbsent`) and `Mem`; new errors `ErrExists`,
+`ErrUnsupported`, `ErrCapability`. The result records the configured
+addressing style (path or virtual-host) and the probe uses it, so a wrong
+style shows as failed capabilities; it is not auto-detected. Logs: INFO
+`objstore probe finished`, WARN per missing capability, DEBUG per ok one.
+**Not wired yet:** running the probe at server start and on settings save
+needs the S3 store built for durable storage, which arrives with #227
+(follow-up ticket to be filed). Backend status and the MinIO fixture
+(`make test-minio`, not yet run): [storage-compatibility.md](storage-compatibility.md).
+
 ## 13–15. Security, operations, future
 
 Strict sanitizer, CSRF enforcement, path/Origin allowlists, and

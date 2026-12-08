@@ -9,6 +9,30 @@ golangci-lint run ./...
 make check             # fmt, vet, lint, test, vuln
 ```
 
+## Object store (MinIO)
+
+```bash
+make test-minio        # needs docker; runs scripts/minio-test.sh
+```
+
+`scripts/minio-test.sh` starts a pinned MinIO container on `127.0.0.1:19000`
+(`MINIO_TEST_PORT`; images `MINIO_IMAGE` and `MC_IMAGE`, defaults in
+[storage-compatibility.md](storage-compatibility.md)), creates a bucket, passes
+random per-run credentials by environment only, then runs `TestMinIOContract`
+(the `objstoretest.Contract` suite against MinIO under a unique prefix) and
+`TestMinIOProbe` from `internal/objstore`.
+
+Without `NOTEROOT_S3_TEST_ENDPOINT`, `NOTEROOT_S3_TEST_BUCKET`,
+`NOTEROOT_S3_TEST_ACCESS_KEY` and `NOTEROOT_S3_TEST_SECRET_KEY` those tests
+skip, so `go test ./...` stays offline. `TestIntegrationHarnessAgainstFakeS3`
+runs the same bodies against the in-process fake S3, which covers the harness in
+plain `go test`. The probe's own unit tests are `internal/objstore/probe_test.go`.
+
+**Status:** the MinIO run has not been executed yet (the build machine's user
+cannot reach the docker socket) and the pinned image tags were not verified to
+exist. The first run must confirm them and record which conditional-write answer
+that MinIO release gives. See [storage-compatibility.md](storage-compatibility.md).
+
 ## Web
 
 ```bash

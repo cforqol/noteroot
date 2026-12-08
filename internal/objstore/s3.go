@@ -52,6 +52,34 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64) error
 	return nil
 }
 
+// PutIfAbsent implements ConditionalPutter with "If-None-Match: *".
+func (s *S3) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) error {
+	if err := ValidKey(key); err != nil {
+		return err
+	}
+	if size < 0 {
+		return errors.New("objstore: negative size")
+	}
+	cr := &countingReader{r: io.LimitReader(r, size)}
+	err := s.c.PutObjectIfAbsent(ctx, key, cr, size, "application/octet-stream")
+	if err == nil {
+		return nil
+	}
+	if cr.n != size {
+		return fmt.Errorf("objstore: body is %d bytes, declared %d", cr.n, size)
+	}
+	var se *resources.StatusError
+	if errors.As(err, &se) {
+		switch se.Status {
+		case http.StatusPreconditionFailed, http.StatusConflict:
+			return ErrExists
+		case http.StatusNotImplemented, http.StatusMethodNotAllowed:
+			return ErrUnsupported
+		}
+	}
+	return mapS3Err("put-if-absent", err)
+}
+
 func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	if err := ValidKey(key); err != nil {
 		return nil, err

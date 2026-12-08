@@ -384,7 +384,7 @@ cd web && npm run test:integration
 make build && cd web && npm run test:e2e   # Playwright against the real binary
 ```
 
-The end-to-end suite runs the real `bin/noteroot`, so run `make build` first; a stale binary silently tests old code. Encrypted notebooks are covered by a name-leak sweep that fails if any path, file content, git object or database exposes a note name. Commands, single-spec runs and how to extend the sweep: [docs/testing.md](docs/testing.md).
+The end-to-end suite runs the real `bin/noteroot`, so run `make build` first; a stale binary silently tests old code. Encrypted notebooks are covered by a name-leak sweep that fails if any path, file content, git object or database exposes a note name. Commands, single-spec runs and how to extend the sweep: [docs/testing.md](docs/testing.md). `make test-minio` (needs docker; not yet run) exercises the object-store contract and capability probe against MinIO; which S3-compatible backends are tested or expected to work: [docs/storage-compatibility.md](docs/storage-compatibility.md).
 
 ### Versioning
 
@@ -524,7 +524,7 @@ Architecture decisions live in `docs/adr/`:
 
 #149 (offline editing) and #178 (plugins) take the next free ADR number.
 
-Full reference: `docs/architecture.md`. Also `docs/threat-model.md` and `docs/schema/frontmatter.json`.
+Full reference: `docs/architecture.md`. Also `docs/storage-compatibility.md`, `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 
 ## Contributing
 

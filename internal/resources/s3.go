@@ -183,12 +183,20 @@ func (s *S3Store) putBytes(key string, body []byte) error {
 // Uses a direct SigV4-signed PUT (not presigned) to support streaming
 // and to include SSE headers when configured.
 func (s *S3Store) PutObject(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
-	return s.putDirect(ctx, key, r, size, contentType)
+	return s.putDirect(ctx, key, r, size, contentType, nil)
+}
+
+// PutObjectIfAbsent is PutObject with "If-None-Match: *" (a conditional
+// write): the endpoint answers 412 when the key exists. Endpoints that do
+// not implement it either answer 501 or ignore the header and overwrite, so
+// callers must probe before relying on it.
+func (s *S3Store) PutObjectIfAbsent(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
+	return s.putDirect(ctx, key, r, size, contentType, map[string]string{"if-none-match": "*"})
 }
 
 // putDirect issues a SigV4-authenticated PUT request (not presigned).
 // UNSIGNED-PAYLOAD allows streaming without pre-computing the body hash.
-func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
+func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size int64, contentType string, extra map[string]string) error {
 	objURL, err := s.objectURL(key)
 	if err != nil {
 		return err
@@ -218,6 +226,10 @@ func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size i
 		if s.cfg.SSEKeyID != "" && s.cfg.SSE == "aws:kms" {
 			hdrMap["x-amz-server-side-encryption-aws-kms-key-id"] = s.cfg.SSEKeyID
 		}
+	}
+
+	for k, v := range extra {
+		hdrMap[k] = v
 	}
 
 	names := make([]string, 0, len(hdrMap))
