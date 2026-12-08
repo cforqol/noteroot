@@ -204,6 +204,58 @@ build; unlocking again starts a fresh one. A locked notebook still returns
 empty tags. Search and note open are
 unchanged and still wait for the index.
 
+## Notebook duplicates (browser API)
+
+`GET /n/{slug}/duplicates` (#262, parent #43) lists groups of near-duplicate
+notes found by SimHash fingerprint. It uses the same authentication as the
+tags and search endpoints. It is read only: it never writes, merges or
+deletes a note.
+
+Query parameters, both optional:
+
+| Parameter  | Range    | Default                   | Meaning |
+|------------|----------|---------------------------|---------|
+| `distance` | 0 to 16  | 10 (`index.NearDistance`) | Largest Hamming distance between two fingerprints that links two notes |
+| `limit`    | 1 to 200 | 50                        | Largest number of groups returned |
+
+A value that is not a whole number or is outside the range answers `400`
+`{"error": ...}`.
+
+```
+200 OK
+{"distance": 10,
+ "groups": [
+   {"size": 3,
+    "notes": [
+      {"path": "a/one.md", "title": "One", "distance": 0},
+      {"path": "a/two.md", "title": "Two", "distance": 2},
+      {"path": "b/three.md", "title": "Three", "distance": 7}]}]}
+```
+
+- A group is a set of notes linked by fingerprint distance (single linkage):
+  a note joins a group when it is within `distance` of any member, so two
+  members of a group can be further apart than `distance`.
+- `size` is the real number of notes in the group. `notes` lists at most 20
+  of them, in path order, so `size` can be larger than the list.
+- `distance` on a note is the Hamming distance to the first note of the
+  list, which therefore has distance 0.
+- Groups are sorted by size, largest first, then by the path of the first
+  note. The answer is fully deterministic for a given index.
+- Notes without a fingerprint (under 20 words) are skipped and never appear.
+
+While the first index build is still running, the endpoint answers like the
+tags endpoint: `202 Accepted` with `Retry-After: 1` and the body
+`{"building": true, "indexed": 1200, "total": 5100}`. Repeat the request
+until it answers `200`.
+
+Other answers: `423` `{"error":"encryption_locked"}` for a locked encrypted
+notebook (an unlocked encrypted notebook works on its in-memory index), and
+`404` for an unknown notebook.
+
+Logging: DEBUG records the notebook slug and counts, WARN records a bad
+parameter, ERROR records an index failure. Paths and titles are never
+logged.
+
 ## Locked notebooks
 
 A content lock (notebook, folder or note password) is a person's gate and

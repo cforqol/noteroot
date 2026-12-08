@@ -406,7 +406,8 @@ automatically; canonicalization is explicit and keeps originals in git.
 ### Near-duplicate notes (#261, parent #43)
 
 What exists now is the fingerprint layer in `internal/index`
-(`simhash.go`); there is no endpoint and no UI yet (#262, #263).
+(`simhash.go`) and the grouping and endpoint on top of it (#262); there is
+no UI yet (#263).
 
 - `SimHash(text)` returns a 64-bit SimHash. The text is lowercased and split
   into words made of letters and digits; the features are 3-word shingles,
@@ -430,8 +431,29 @@ What exists now is the fingerprint layer in `internal/index`
 - Encrypted notebooks use the same code on their in-memory index, which is
   freed on lock. No note text or note names are logged.
 
-Later steps (#262, #263) will expose the pairs for review. Even then the
-feature only reports candidates; the user decides what to do with them.
+#### Grouping and endpoint (#262)
+
+- `index.NearDuplicates` groups notes whose fingerprints are within a given
+  Hamming distance, by single linkage: a note joins a group when it is
+  close to any member. Notes without a fingerprint are skipped.
+- It does not compare all pairs. The 64 bits are cut into `distance+1`
+  blocks; two fingerprints within `distance` differing bits must agree on at
+  least one whole block (pigeonhole), so only notes sharing a block are
+  compared. Measured about 104 ms for 3000 random fingerprints at distance
+  10 on the development machine (`BenchmarkNearDuplicates_3000`).
+- The browser endpoint `GET /n/{slug}/duplicates` takes `distance` (0 to 16,
+  default 10) and `limit` (1 to 200 groups, default 50). Output is
+  deterministic: groups by size descending then first path, at most 20
+  notes per group in path order (`size` is the real count), each note's
+  distance measured to the first note. It behaves like the tags endpoint
+  while the first build runs (202 with progress), answers 423 for a locked
+  encrypted notebook and 404 for an unknown one. See docs/api.md, "Notebook
+  duplicates".
+- The endpoint is read only. It reports candidates and never writes, merges
+  or deletes. Logs carry the slug and counts only, no paths or titles.
+
+The review UI is #263. Even then the feature only reports candidates; the
+user decides what to do with them.
 
 ## 8. Editor
 
