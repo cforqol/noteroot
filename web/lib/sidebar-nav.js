@@ -13,6 +13,8 @@ export const ROW_SELECTOR = [
   '#daily-notes-list .daily-note-link',
   '#tags-toggle',
   '#tags-list .tag-item',
+  '#collections-toggle',
+  '#collections-list .collection-item',
   '#trash-toggle',
   '#trash-sidebar-list .trash-item',
 ].join(', ');

@@ -8,7 +8,7 @@ import {
   STATUS_FIELDS, getStatusFields, setStatusField,
   isHelpSeen, markHelpSeen, resetPreferences, listDrafts, clearDrafts,
   exportPreferences, importPreferences,
-  getTagsCollapsed, setTagsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
+  getTagsCollapsed, setTagsCollapsed, getCollectionsCollapsed, setCollectionsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getBookmarks, addBookmark, removeBookmark, toggleBookmark,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
@@ -476,6 +476,21 @@ describe('tags section state', () => {
   });
 });
 
+describe('collections section state (#260)', () => {
+  test('open by default; the fold is remembered', () => {
+    expect(getCollectionsCollapsed()).toBe(false);
+    expect(setCollectionsCollapsed(true)).toBe(true);
+    expect(getCollectionsCollapsed()).toBe(true);
+    setCollectionsCollapsed(false);
+    expect(getCollectionsCollapsed()).toBe(false);
+  });
+  test('inaccessible storage reads as open', () => {
+    const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+    expect(getCollectionsCollapsed(broken)).toBe(false);
+    expect(setCollectionsCollapsed(true, broken)).toBe(true);
+  });
+});
+
 describe('daily notes section state (#96: same behaviour as Tags, not just the same look)', () => {
   test('open by default; the fold is remembered', () => {
     expect(getDailyNotesCollapsed()).toBe(false);
@@ -507,32 +522,38 @@ describe('trash section state (#109: same fold behaviour as Tags/Daily Notes)', 
 });
 
 describe('sidebar section order (#115)', () => {
-  test('defaults to daily-notes, tags, trash', () => {
-    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+  test('defaults to daily-notes, tags, collections, trash', () => {
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
   });
 
   test('persists a full reordering', () => {
-    expect(setSidebarSectionOrder(['trash', 'daily-notes', 'tags']))
-      .toEqual(['trash', 'daily-notes', 'tags']);
-    expect(getSidebarSectionOrder()).toEqual(['trash', 'daily-notes', 'tags']);
+    expect(setSidebarSectionOrder(['trash', 'collections', 'daily-notes', 'tags']))
+      .toEqual(['trash', 'collections', 'daily-notes', 'tags']);
+    expect(getSidebarSectionOrder()).toEqual(['trash', 'collections', 'daily-notes', 'tags']);
     setSidebarSectionOrder(SIDEBAR_SECTIONS);
   });
 
   test('unknown or duplicate entries are dropped; a missing section is appended', () => {
-    expect(setSidebarSectionOrder(['trash', 'bogus', 'trash'])).toEqual(['trash', 'daily-notes', 'tags']);
+    expect(setSidebarSectionOrder(['trash', 'bogus', 'trash'])).toEqual(['trash', 'daily-notes', 'tags', 'collections']);
+  });
+
+  test('an order saved before collections existed gets it appended', () => {
+    window.localStorage.setItem('nr.sidebarSectionOrder', JSON.stringify(['trash', 'daily-notes', 'tags']));
+    expect(getSidebarSectionOrder()).toEqual(['trash', 'daily-notes', 'tags', 'collections']);
+    window.localStorage.removeItem('nr.sidebarSectionOrder');
   });
 
   test('a corrupted stored value falls back to the default', () => {
     window.localStorage.setItem('nr.sidebarSectionOrder', 'not json');
-    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
     window.localStorage.setItem('nr.sidebarSectionOrder', JSON.stringify({ not: 'an array' }));
-    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
     window.localStorage.removeItem('nr.sidebarSectionOrder');
   });
 
   test('inaccessible storage reads and writes as the default', () => {
-    expect(getSidebarSectionOrder(broken)).toEqual(['daily-notes', 'tags', 'trash']);
-    expect(setSidebarSectionOrder(['trash'], broken)).toEqual(['trash', 'daily-notes', 'tags']);
+    expect(getSidebarSectionOrder(broken)).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
+    expect(setSidebarSectionOrder(['trash'], broken)).toEqual(['trash', 'daily-notes', 'tags', 'collections']);
   });
 });
 

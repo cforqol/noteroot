@@ -43,6 +43,9 @@ import { SCRATCH_PATH, SCRATCH_START, thresholdReached, scratchIsEmpty, scratchT
 import { luaPluginRow } from '/lib/lua-plugins.js';
 import { collapsedMenuItems } from '/lib/topbar-menu.js';
 import { renderReport, renderStatus } from '/lib/duplicates.js';
+import {
+  validateCollection, renderCollectionList, renderCollectionHits, renderHitButton,
+} from '/lib/collections.js';
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
 import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
@@ -79,7 +82,7 @@ import {
   isHelpSeen, markHelpSeen, resetPreferences, clearDrafts,
   exportPreferences, importPreferences,
   getBookmarks, toggleBookmark, removeBookmark,
-  getTagsCollapsed, setTagsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
+  getTagsCollapsed, setTagsCollapsed, getCollectionsCollapsed, setCollectionsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getKeybindings, setKeybinding, resetKeybindings, DEFAULT_KEYBINDINGS,
   KEYBINDING_LABELS, matchesBinding,
@@ -591,7 +594,7 @@ function drawTagsCollapsed() {
 let tagsTimer = 0;
 function scheduleTags() {
   clearTimeout(tagsTimer);
-  tagsTimer = setTimeout(() => { refreshTags(); }, 800);
+  tagsTimer = setTimeout(() => { refreshTags(); refreshCollectionView(); }, 800);
 }
 
 async function refreshTags() {
@@ -724,6 +727,217 @@ async function showDuplicates() {
 }
 
 $("dup-open")?.addEventListener("click", () => { showDuplicates(); });
+
+// --- sidebar: collections, saved searches (#260) ---
+// A collection is a name and a query kept on the server (#259). Opening
+// one lists the notes that query matches right now, in the note pane like
+// search results. Nothing is requested while the notebook is locked.
+
+let collectionsSeq = 0;
+let collectionViewSeq = 0;
+let collectionItems = [];
+
+function drawCollectionsCollapsed() {
+  const on = getCollectionsCollapsed();
+  $("collections-list").hidden = on;
+  $("collections-caret").textContent = on ? "▸" : "▾";
+  $("collections-toggle").setAttribute("aria-expanded", String(!on));
+}
+
+// The id of the collection whose result list the note pane shows, if any.
+function shownCollectionId() {
+  return $("note").querySelector(".collection-summary")?.dataset.id ?? null;
+}
+
+function drawCollections() {
+  renderCollectionList($("collections-list"), collectionItems, {
+    onOpen: (c) => { showCollection(c); },
+    onEdit: (c) => { editCollection(c); },
+    onDelete: (c) => { removeCollection(c); },
+    onCreate: () => { createCollectionFromUi(); },
+    activeId: shownCollectionId(),
+  });
+}
+
+function hideCollections() {
+  collectionItems = [];
+  $("collections-list").replaceChildren();
+  $("collections-section").hidden = true;
+}
+
+async function refreshCollections() {
+  const section = $("collections-section");
+  if (!section) return;
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { hideCollections(); return; }
+  const seq = ++collectionsSeq;
+  const mine = slug;
+  let failure = null;
+  try {
+    ({ collections: collectionItems = [] } = await notesApi.listCollections(mine));
+  } catch (e) {
+    collectionItems = [];
+    if (seq !== collectionsSeq) return;
+    // An encrypted notebook that is still locked lists nothing, not even names.
+    if (isEncryptionLocked(e)) { hideCollections(); return; }
+    console.warn(`[collections] load failed for "${mine}"`, e);
+    failure = e;
+  }
+  if (seq !== collectionsSeq || slug !== mine) return;
+  // Re-check: the lock state may have changed while the request was out.
+  if (notebookLock.locked && !notebookLock.unlocked) { hideCollections(); return; }
+  section.hidden = false;
+  drawCollectionsCollapsed();
+  if (failure) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.setAttribute("role", "alert");
+    p.textContent = `Could not load collections: ${failure.message}`;
+    $("collections-list").replaceChildren(p);
+    return;
+  }
+  drawCollections();
+}
+
+// Fetch a collection's notes into the note pane. `fresh` is a user action
+// (scroll to the top, show failures); otherwise it is a quiet refresh that
+// leaves what is on screen when the request fails.
+async function loadCollectionView(id, { fresh }) {
+  const mine = slug;
+  const seq = ++collectionViewSeq;
+  try {
+    const data = await notesApi.collectionNotes(mine, id);
+    if (seq !== collectionViewSeq || slug !== mine || view !== "results") return;
+    $("note").replaceChildren(renderCollectionHits(data, (p) => openNote(p, null)));
+    if (fresh) $("note").scrollTop = 0;
+    drawCollections();
+  } catch (e) {
+    if (seq !== collectionViewSeq || slug !== mine || view !== "results") return;
+    if (!fresh) { console.warn(`[collections] refresh failed for "${mine}"`, e); return; }
+    $("note").replaceChildren(emptyState({ icon: "⚠️", title: "Collection failed", body: e.message }));
+  }
+}
+
+async function showCollection(c) {
+  if (!slug) return;
+  // Results take over the note pane, like search: leave the editor first.
+  await flushEditor();
+  await closeEditor();
+  current = null;
+  lastNote = null;
+  openSeq += 1;
+  document.querySelectorAll(".node.active").forEach((n) => n.classList.remove("active"));
+  setStatus("Read", { text: null });
+  setView("results");
+  await loadCollectionView(c.id, { fresh: true });
+}
+
+// A note changed (save, rename, move, delete): the open list may too.
+function refreshCollectionView() {
+  const id = shownCollectionId();
+  if (id && view === "results") loadCollectionView(id, { fresh: false });
+}
+
+// The create and edit form. A failed save reopens it with what was typed
+// and the reason, so nothing the person wrote is lost.
+async function collectionForm({ title, okLabel, values, save }) {
+  let { name, query } = values;
+  let problem = "";
+  for (;;) {
+    let extra = null;
+    if (problem) {
+      extra = document.createElement("p");
+      extra.className = "dialog-error";
+      extra.setAttribute("role", "alert");
+      extra.textContent = problem;
+    }
+    const r = await formDialog({
+      title,
+      okLabel,
+      extra,
+      fields: [
+        { name: "name", label: "Name", value: name, placeholder: "Reading list" },
+        { name: "query", label: "Search query", value: query, placeholder: "tag:reading", hint: "Runs the same search as the search box." },
+      ],
+      validate: validateCollection,
+    });
+    if (!r) return null;
+    name = r.name;
+    query = r.query;
+    try {
+      return await save({ name: name.trim(), query: query.trim() });
+    } catch (e) {
+      console.warn("[collections] save failed", e);
+      problem = `Could not save: ${e.message}`;
+    }
+  }
+}
+
+async function createCollectionFromUi() {
+  const mine = slug;
+  if (!mine) return;
+  const made = await collectionForm({
+    title: "New collection",
+    okLabel: "Create",
+    values: { name: "", query: ($("q")?.value ?? "").trim() },
+    save: (v) => notesApi.createCollection(mine, v.name, v.query),
+  });
+  if (!made) return;
+  await refreshCollections();
+  toast(`Collection \u201c${made.name}\u201d created`);
+}
+
+async function editCollection(c) {
+  const mine = slug;
+  if (!mine) return;
+  const saved = await collectionForm({
+    title: "Edit collection",
+    okLabel: "Save",
+    values: { name: c.name, query: c.query },
+    save: async (v) => {
+      const changes = {};
+      if (v.name !== c.name) changes.name = v.name;
+      if (v.query !== c.query) changes.query = v.query;
+      return Object.keys(changes).length ? notesApi.updateCollection(mine, c.id, changes) : c;
+    },
+  });
+  if (!saved) return;
+  await refreshCollections();
+  if (shownCollectionId() === c.id) loadCollectionView(c.id, { fresh: false });
+}
+
+async function removeCollection(c) {
+  const mine = slug;
+  if (!mine) return;
+  const ok = await confirmDialog({
+    title: "Delete collection",
+    message: `Delete the collection \u201c${c.name}\u201d? The notes it lists are not deleted.`,
+    okLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await notesApi.deleteCollection(mine, c.id);
+  } catch (e) {
+    console.warn("[collections] delete failed", e);
+    toast(`Could not delete the collection: ${e.message}`, true);
+    return;
+  }
+  if (shownCollectionId() === c.id) {
+    collectionViewSeq += 1;
+    $("note").replaceChildren(emptyState({
+      icon: "\u{1F5C2}\uFE0F",
+      title: "Collection deleted",
+      body: `\u201c${c.name}\u201d was deleted. The notes it listed are still in the notebook.`,
+    }));
+  }
+  await refreshCollections();
+}
+
+$("collections-toggle")?.addEventListener("click", () => {
+  setCollectionsCollapsed(!getCollectionsCollapsed());
+  drawCollectionsCollapsed();
+});
+$("collections-add")?.addEventListener("click", () => { createCollectionFromUi(); });
 
 function drawBookmarks() {
   const section = $("bookmarks-section");
@@ -1019,7 +1233,7 @@ $("daily-notes-toggle")?.addEventListener("click", () => {
 // section's fold as before, since dragstart only fires once the
 // pointer actually moves while held down.
 
-const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", trash: "trash-toggle" };
+const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", collections: "collections-toggle", trash: "trash-toggle" };
 
 let sidebarDragKey = null;
 
@@ -1314,6 +1528,7 @@ function drawTree() {
     $("bookmarks-section")?.setAttribute("hidden", "");
     $("daily-notes-section")?.setAttribute("hidden", "");
     $("tags-section")?.setAttribute("hidden", "");
+    $("collections-section")?.setAttribute("hidden", "");
     $("trash-section")?.setAttribute("hidden", "");
     return;
   }
@@ -1326,6 +1541,7 @@ function drawTree() {
     wasLockHidden = false;
     refreshDailyNotes();
     scheduleTags();
+    refreshCollections();
     refreshTrashSection();
   }
   drawBookmarks();
@@ -2757,12 +2973,15 @@ async function loadTree(s) {
   await openHomepage();
   // Full sidebar refresh: tree already fetched above; these update
   // everything else (lock, trash, plugins, tags, daily notes).
-  refreshNotebookLock();
+  const lockKnown = refreshNotebookLock();
   refreshEncryption({ promptIfLocked: true });
   refreshPluginPanels(s);
   syncPlugins(s);
   refreshTrashSection();
   refreshTags();
+  // Collections wait for the lock state: a locked notebook must not even
+  // be asked for its names.
+  lockKnown.then(() => refreshCollections());
   refreshDailyNotes();
 }
 
@@ -2792,6 +3011,7 @@ async function refreshPluginPanels(s) {
 async function search(query) {
   const text = query.trim();
   if (!slug || !text) return;
+  collectionViewSeq += 1;
   // Results take over the note pane, so leave the editor first (saving
   // on the way out) and drop the open note. Edit must never act on
   // something the pane has stopped showing.
@@ -2818,22 +3038,7 @@ async function search(query) {
     h.className = "muted";
     h.textContent = `${r.hits.length} result${r.hits.length === 1 ? "" : "s"} for “${text}”.`;
     frag.append(h);
-    for (const hit of r.hits) {
-      const b = document.createElement("button");
-      b.className = "node hit";
-      const title = document.createElement("div");
-      title.className = "hit-title";
-      title.textContent = hit.title || hit.path;
-      const snippet = document.createElement("div");
-      snippet.className = "hit-snippet";
-      snippet.innerHTML = hit.snippet; // server-sanitized; only <b> survives
-      const path = document.createElement("div");
-      path.className = "muted";
-      path.textContent = hit.path;
-      b.append(title, snippet, path);
-      b.onclick = () => openNote(hit.path, null);
-      frag.append(b);
-    }
+    for (const hit of r.hits) frag.append(renderHitButton(hit, (p) => openNote(p, null)));
     $("note").replaceChildren(frag);
     $("note").scrollTop = 0;
   } catch (e) {

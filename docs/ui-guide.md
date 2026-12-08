@@ -10,7 +10,7 @@ state, not a browser preference.
 Shared vocabulary for the layout regions referenced elsewhere in this guide
 and in code comments:
 
-- **Sidebar** (`#sidebar`) — the notebook tree, Daily Notes, Tags and Trash;
+- **Sidebar** (`#sidebar`) — the notebook tree, Daily Notes, Tags, Collections and Trash;
   see Sidebar, below.
 - **Note panel** (`#note` in the main view, `#split-note` in the split
   pane) — the pane that renders one open note's content in read mode. A
@@ -84,7 +84,7 @@ checked) and in the help dialog.
   sidebar") is unchanged.
 - **Arrow keys in the sidebar** (`web/lib/sidebar-nav.js`; #185): the sidebar
   is one tab stop (roving `tabindex` over pins, tree notes and folders, the
-  Daily Notes / Tags / Trash headers, tags, daily notes and trash entries).
+  Daily Notes / Tags / Collections / Trash headers, tags, collection names, daily notes and trash entries).
   Inline buttons such as the row menu stay reachable with `Tab`.
 
   | Key | Action |
@@ -103,6 +103,44 @@ checked) and in the help dialog.
   shortcuts are unchanged. Focus returns to the same row after the tree
   redraws. The note pane (`#note`) is programmatically focusable
   (`tabindex="-1"`).
+
+## Collections
+
+The **Collections** sidebar section lists saved searches (#260, parent #40).
+By default it sits between Tags and Trash. You can rearrange the sidebar
+sections; an order saved before this section existed gets Collections
+appended at the end.
+
+- The header button folds and unfolds the section. The fold is remembered in
+  this browser (`nr.collectionsCollapsed`).
+- The plus button in the header opens a form for a new collection: a name (up
+  to 80 characters) and a search query (up to 500 characters). The query
+  field is prefilled from the top search box.
+- With no collections, the section shows an empty state and a **Create a
+  collection** button.
+- Each row has three buttons. The name opens the collection, edit renames it
+  and/or changes its query, and delete removes it after a confirmation.
+  Deleting a collection never deletes any notes.
+- Opening a collection fills the note pane with the notes its query matches
+  right now, laid out like search results: the match count, the query and a
+  snippet per hit. Click a hit to open the note.
+- The open list refreshes after a note is saved, renamed, moved or deleted,
+  and after the collection itself is edited. Deleting the open collection
+  clears its list.
+- A failed save keeps the form open with what you typed and shows the
+  server's message (for example, a name already in use). A failed load shows
+  an error line in the section. A failed delete keeps the collection and
+  shows a message.
+- A locked notebook (content lock or encryption) shows no Collections section
+  and no collection names, and nothing is requested from the server until the
+  notebook is unlocked.
+- Keyboard: the header and each collection name are rows of the sidebar arrow
+  key navigation (see Keyboard navigation, above). The edit and delete
+  buttons are reached with `Tab` and have labels. The list has the `list`
+  role and a label.
+
+The section uses the session routes described under Collections in
+[api.md](api.md#collections-saved-searches).
 
 ## Near-duplicate notes
 
@@ -746,6 +784,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `noteroot_uipluginprefs` | per-user front-end plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
 | `noteroot_upload_<slug>_<sha>` | id of an unfinished chunked upload of the file with that SHA-256 (see Attachments → Large files), so picking the file again resumes it; removed once the file is stored. Not a preference: never exported, imported or reset |
 | `nr.trashRetention` | **server-side**: notebook‑level auto‑delete after N days (default 30) or never; stored in `notebook.toml`, not in localStorage |
+| `nr.collectionsCollapsed` | fold state of the sidebar Collections section |
 | `nr.trashCollapsed` | fold state of the sidebar Trash section |
 | `nr.trashSortBy`, `nr.trashSortDir` | Trash section sort field (`title` / `expires`) and direction (`asc` / `desc`); defaults to title, ascending |
 

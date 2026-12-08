@@ -415,6 +415,22 @@ export function setTagsCollapsed(collapsed, storage = defaultStorage()) {
   return Boolean(collapsed);
 }
 
+const K_COLLECTIONS_COLLAPSED = 'nr.collectionsCollapsed';
+
+/** Whether the sidebar Collections section is folded away (open by default). */
+export function getCollectionsCollapsed(storage = defaultStorage()) {
+  try {
+    return storage?.getItem(K_COLLECTIONS_COLLAPSED) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setCollectionsCollapsed(collapsed, storage = defaultStorage()) {
+  writeRaw(K_COLLECTIONS_COLLAPSED, collapsed ? '1' : '0', storage);
+  return Boolean(collapsed);
+}
+
 const K_DAILY_COLLAPSED = 'nr.dailyNotesCollapsed';
 
 /** Whether the sidebar Daily Notes section is folded away (open by default). */
@@ -451,7 +467,7 @@ export function setTrashCollapsed(collapsed, storage = defaultStorage()) {
 
 /** The reorderable sidebar sections. Pins and the notebook tree are
  * fixed above/around these and excluded from reordering entirely. */
-export const SIDEBAR_SECTIONS = ['daily-notes', 'tags', 'trash'];
+export const SIDEBAR_SECTIONS = ['daily-notes', 'tags', 'collections', 'trash'];
 
 const K_SIDEBAR_ORDER = 'nr.sidebarSectionOrder';
 

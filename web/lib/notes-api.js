@@ -121,6 +121,37 @@ export async function listDuplicates(slug, f, { onProgress, cancelled, sleep = (
   }
 }
 
+/** Saved searches (#259): {collections: [{id, name, query}]}. */
+export function listCollections(slug, f) {
+  return request('GET', `/n/${enc(slug)}/collections`, {}, f);
+}
+
+/** Create a collection: {id, name, query}. 409 when the name is taken. */
+export function createCollection(slug, name, query, f) {
+  return request('POST', `/n/${enc(slug)}/collections`, {
+    headers: JSON_TYPE,
+    body: JSON.stringify({ name, query }),
+  }, f);
+}
+
+/** Rename and/or change the query; `changes` holds only the fields to change. */
+export function updateCollection(slug, id, changes, f) {
+  return request('PATCH', `/n/${enc(slug)}/collections/${enc(id)}`, {
+    headers: JSON_TYPE,
+    body: JSON.stringify(changes),
+  }, f);
+}
+
+/** Delete a collection; the notes it matched are untouched. */
+export function deleteCollection(slug, id, f) {
+  return request('DELETE', `/n/${enc(slug)}/collections/${enc(id)}`, {}, f);
+}
+
+/** The notes a collection matches now: {collection, query, hits}. */
+export function collectionNotes(slug, id, f, limit = 50) {
+  return request('GET', `/n/${enc(slug)}/collections/${enc(id)}/notes?limit=${limit}`, {}, f);
+}
+
 /** Create a notebook: {slug, name, profile}. Slug is lowercase alnum+dash. */
 export function createNotebook(slug, name = '', f) {
   return request('POST', '/api/v1/notebooks', {

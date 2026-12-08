@@ -22,6 +22,8 @@ function build({ dailyCollapsed = false } = {}) {
         <div id="daily-notes-list" ${dailyCollapsed ? 'hidden' : ''}><div class="daily-note-item"><a class="daily-note-link" href="#">2026-01-01</a></div></div></div>
       <div id="tags-section" hidden><button id="tags-toggle" aria-expanded="true">Tags</button>
         <div id="tags-list"><button class="tag-item">#a</button></div></div>
+      <div id="collections-section"><button id="collections-toggle" aria-expanded="true">Collections</button>
+        <div id="collections-list"><div class="collection-row"><button class="collection-item">Quick</button><button class="collection-edit">✎</button><button class="collection-delete">x</button></div></div></div>
       <div id="trash-section"><button id="trash-toggle" aria-expanded="true">Trash</button>
         <div id="trash-sidebar-list"><div class="trash-item" data-name="x">gone</div></div></div>
     </aside>
@@ -40,7 +42,7 @@ const rowByText = (t) => sidebarRows(document.getElementById('sidebar')).find((r
 describe('sidebarRows (#185)', () => {
   test('lists visible rows in DOM order across every section', () => {
     expect(labels(sidebarRows(build()))).toEqual([
-      'Pinned', 'work', 'plan', 'deep', 'welcome', 'Daily', '2026-01-01', 'Trash', 'gone',
+      'Pinned', 'work', 'plan', 'deep', 'welcome', 'Daily', '2026-01-01', 'Collections', 'Quick', 'Trash', 'gone',
     ]);
   });
 

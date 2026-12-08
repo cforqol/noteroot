@@ -92,6 +92,15 @@
       <div id="tags-list" class="tags-list" role="list" aria-label="Tags"></div>
       <button id="dup-open" type="button" class="btn small ghost dup-open">Find near-duplicate notes</button>
     </div>
+    <div id="collections-section" class="collections-section sidebar-section" data-sidebar-section="collections" hidden>
+      <div class="collections-header">
+        <button id="collections-toggle" type="button" class="collections-toggle" aria-expanded="true" aria-controls="collections-list">
+          <span id="collections-caret" class="caret">▾</span><span>Collections</span>
+        </button>
+        <button id="collections-add" type="button" class="btn small icon-btn ghost" aria-label="New collection" title="New collection: save a search" draggable="false">＋</button>
+      </div>
+      <div id="collections-list" class="collections-list" role="list" aria-label="Collections"></div>
+    </div>
     <div id="trash-section" class="trash-section sidebar-section" data-sidebar-section="trash" hidden>
       <div class="trash-header">
         <button id="trash-toggle" type="button" class="trash-toggle" aria-expanded="true" aria-controls="trash-sidebar-list">
