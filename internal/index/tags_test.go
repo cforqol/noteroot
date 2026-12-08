@@ -68,6 +68,10 @@ func TestTags_updateEditRenameDelete(t *testing.T) {
 	}
 }
 
+// docTagsMigration is the schema_version that created doc_tags; later
+// migrations append after it.
+const docTagsMigration = 6
+
 func TestTags_migrationBackfillsExistingIndex(t *testing.T) {
 	v, idx := buildFixture(t)
 	ctx := context.Background()
@@ -75,10 +79,10 @@ func TestTags_migrationBackfillsExistingIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate an index.db written before the doc_tags table existed.
-	for _, q := range []string{`DROP TABLE doc_tags`, `DELETE FROM schema_version WHERE version = ?`} {
+	for _, q := range []string{`DROP TABLE doc_tags`, `DELETE FROM schema_version WHERE version >= ?`} {
 		args := []any{}
 		if q[0] == 'D' && q[1] == 'E' {
-			args = append(args, len(migrations))
+			args = append(args, docTagsMigration)
 		}
 		if _, err := idx.db.ExecContext(ctx, q, args...); err != nil {
 			t.Fatal(err)

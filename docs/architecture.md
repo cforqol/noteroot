@@ -153,6 +153,21 @@ dropped on notebook rename/delete (`dropNotebookRuntime`) and on every
 Benchmark (3000 notes, AMD A10-7850K, `BenchmarkIndexRefresh_*`): a refresh
 per request cost ~803 ms; within the TTL it is ~1 µs.
 
+**Link reconcile touches only affected rows** (#220) — `Index.Update` no
+longer re-resolves every stored link row. Only rows whose `target` is a key
+derived from an old or new version of a changed or removed note, or whose
+`to_path` points at such a note, are examined and rewritten (chunks of 500
+bound variables); migration 7 adds the `links_target` and `links_to_path`
+indexes (forward-only, no data change; `Backlinks` benefits too). The
+examined-row count is flat in the number of links. Measured with
+`BenchmarkUpdate_oneNoteEdit_3000` and `_6000` (one edited note, three links
+per note, 20 iterations): 3000 notes 47.3 ms to 40.1 ms; 6000 notes 95.2 ms
+to 74.7 ms. `Update` still scales with the number of notes, because listing
+and stat-ing files, `known()`, `loadAllDocs` and `buildResolver` are O(docs);
+that is out of scope here and remains a follow-up to the #137 refresh
+throttle, which only skips the whole walk within its 2 s TTL. No API
+response changes; encrypted/locked behaviour is unchanged.
+
 **Tags from the index** (#138, refs #26) — `GET /n/{slug}/tags` no longer
 scans note files. The index has a `doc_tags(path, tag)` table (migration 5,
 which clears `docs`/`docs_fts` so the next `Update` re-reads every note and
@@ -1126,7 +1141,8 @@ bundle, and `log.Entry`, keep each record's attrs (typically `err`,
 `resources.SetLogger`) and the plugin runtime add one line per operation,
 each with `dur_ms` and, on failure, `err`:
 - `index: build` / `index: update` — `vault` (its root path), `files`,
-  `updated`, `deleted`, `skipped`.
+  `updated`, `deleted`, `skipped`; `update` also carries `links_examined`
+  (link rows looked at by the reconcile; no note names).
 - `index: search` — `query_len` and `hits`; never the query text.
 - `git` — one line per git command: `dir`, `args` (without `-C` and the
   identity flags; clipped at 512 bytes, since a commit message is an

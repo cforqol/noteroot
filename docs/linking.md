@@ -114,9 +114,17 @@ paths still indexed; then unique docs.id → path, path/stem → path,
 unique title → path, unique alias → path; per-doc aliases are deduped,
 first match wins, later classes never override earlier ones) and each
 raw target is resolved. Rows for changed notes are replaced; rows for
-gone notes are deleted; whenever anything changed, `to_path` for *all*
-rows is reconciled so renamed/moved/retitled targets re-resolve (stale
-links die visibly instead of silently pointing at old paths).
+gone notes are deleted; whenever anything changed, the stored rows the
+change can affect are re-resolved so renamed/moved/retitled targets
+re-resolve (stale links die visibly instead of silently pointing at old
+paths). The resolver is a pure function of all docs and the durable
+identity map, so only rows whose `target` is a key derived from an old or
+new version of a changed or removed note (id, path, path stem, title,
+aliases, identity-map uids bound to that path) or whose `to_path` points
+at such a note can change; only those rows are examined and rewritten
+(#220). The old versions are read from `docs` before the upsert.
+Migration 7 adds `links_target` and `links_to_path` so the lookup does not
+scan the table (it also serves `Backlinks`).
 
 ## 7. API
 

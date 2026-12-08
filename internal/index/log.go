@@ -28,5 +28,5 @@ func trace(ctx context.Context, msg string, start time.Time, err error, attrs ..
 }
 
 func statsAttrs(root string, s Stats) []any {
-	return []any{"vault", root, "files", s.Files, "updated", s.Updated, "deleted", s.Deleted, "skipped", s.Skipped}
+	return []any{"vault", root, "files", s.Files, "updated", s.Updated, "deleted", s.Deleted, "skipped", s.Skipped, "links_examined", s.linksExamined}
 }

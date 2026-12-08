@@ -42,6 +42,10 @@ var migrations = []string{
 	CREATE INDEX IF NOT EXISTS doc_tags_tag ON doc_tags(tag);
 	DELETE FROM docs;
 	DELETE FROM docs_fts;`,
+	// Update re-resolves only the link rows an edit can affect; these two
+	// indexes keep that lookup independent of the total number of links.
+	`CREATE INDEX IF NOT EXISTS links_target ON links(target);
+	CREATE INDEX IF NOT EXISTS links_to_path ON links(to_path);`,
 }
 
 func Migrate(ctx context.Context, db *sql.DB) error {

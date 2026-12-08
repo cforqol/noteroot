@@ -94,6 +94,10 @@ type Stats struct {
 	Updated int
 	Deleted int
 	Skipped int // unreadable notes; counted, never fatal
+
+	// linksExamined is how many stored link rows the last Update looked
+	// at to re-resolve; it must track the edit, never the vault size.
+	linksExamined int
 }
 
 // Hit is one ranked search result.
@@ -236,6 +240,22 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
+	// What this round can re-point: remember the keys the old versions
+	// answered to before they are overwritten or removed.
+	aff := newAffected()
+	for _, d := range changed {
+		aff.addDoc(d)
+		if err := aff.addStored(ctx, tx, d.path); err != nil {
+			_ = tx.Rollback()
+			return Stats{}, err
+		}
+	}
+	for _, p := range gone {
+		if err := aff.addStored(ctx, tx, p); err != nil {
+			_ = tx.Rollback()
+			return Stats{}, err
+		}
+	}
 	for _, d := range changed {
 		if err := upsertDoc(ctx, tx, d); err != nil {
 			_ = tx.Rollback()
@@ -287,7 +307,9 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 			return Stats{}, err
 		}
 	}
-	if err := reconcileLinks(ctx, tx, resolver); err != nil {
+	aff.addIdentity(idMap)
+	examined, err := reconcileLinks(ctx, tx, resolver, aff)
+	if err != nil {
 		_ = tx.Rollback()
 		return Stats{}, err
 	}
@@ -296,6 +318,7 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 	}
 	stats.Updated = len(changed)
 	stats.Deleted = len(gone)
+	stats.linksExamined = examined
 	return stats, nil
 }
 
@@ -354,41 +377,134 @@ func (x *Index) metaGet(ctx context.Context, key string) (string, error) {
 	return v, nil
 }
 
-// reconcileLinks re-resolves every stored link row against resolver and
-// rewrites the rows whose to_path drifted. Stale to_path is a correctness
-// bug, not a freshness nicety: a deleted target must become a dead link,
-// a renamed title must re-point, and the rendered HTML — which reads
-// these rows — must agree with the panels.
-func reconcileLinks(ctx context.Context, tx *sql.Tx, resolver map[string]string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT from_path, target, to_path FROM links`)
-	if err != nil {
+// affected is what one Update can change in the resolver: the keys a
+// link target may use to reach a changed or removed note (id, path, path
+// stem, title, aliases, identity-map uids), taken from its old and new
+// versions, and the paths themselves. buildResolver is a pure function
+// of the docs and the identity map, so a link row whose target is not in
+// keys and whose to_path is not in paths resolves exactly as before.
+type affected struct {
+	keys  map[string]bool
+	paths map[string]bool
+}
+
+func newAffected() *affected {
+	return &affected{keys: map[string]bool{}, paths: map[string]bool{}}
+}
+
+func (a *affected) addDoc(d doc) {
+	a.paths[d.path] = true
+	a.keys[d.path] = true
+	a.keys[strings.TrimSuffix(d.path, ".md")] = true
+	a.keys[d.title] = true
+	if d.id != "" {
+		a.keys[d.id] = true
+	}
+	for _, al := range strings.Split(d.aliases, "\n") {
+		if al = strings.TrimSpace(al); al != "" {
+			a.keys[al] = true
+		}
+	}
+}
+
+// addStored adds the version of path currently in docs, if any.
+func (a *affected) addStored(ctx context.Context, tx *sql.Tx, path string) error {
+	d := doc{path: path}
+	err := tx.QueryRowContext(ctx, `SELECT title, id, aliases FROM docs WHERE path = ?`, path).
+		Scan(&d.title, &d.id, &d.aliases)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		a.paths[path] = true
+		return nil
+	case err != nil:
 		return err
 	}
+	a.addDoc(d)
+	return nil
+}
+
+// addIdentity adds the uids the durable map binds to affected paths.
+func (a *affected) addIdentity(idMap map[string]string) {
+	for uid, p := range idMap {
+		if a.paths[p] {
+			a.keys[uid] = true
+		}
+	}
+}
+
+// linkChunk bounds the number of bound variables per query.
+const linkChunk = 500
+
+// reconcileLinks re-resolves the stored link rows an Update can have
+// affected against resolver and rewrites those whose to_path drifted. A
+// stale to_path is a correctness bug, not a freshness nicety: a deleted
+// target must become a dead link, a renamed title must re-point, and the
+// rendered HTML, which reads these rows, must agree with the panels. It
+// returns the number of rows examined, which depends on the edit and not
+// on the total number of links (indexes links_target and links_to_path).
+func reconcileLinks(ctx context.Context, tx *sql.Tx, resolver map[string]string, aff *affected) (int, error) {
+	type row struct{ from, target string }
+	seen := map[row]bool{}
 	type drift struct{ from, target, want string }
 	var fixes []drift
-	for rows.Next() {
-		var from, target, cur string
-		if err := rows.Scan(&from, &target, &cur); err != nil {
+	scan := func(column string, values map[string]bool) error {
+		list := make([]string, 0, len(values))
+		for v := range values {
+			list = append(list, v)
+		}
+		for start := 0; start < len(list); start += linkChunk {
+			chunk := list[start:min(start+linkChunk, len(list))]
+			args := make([]any, len(chunk))
+			marks := make([]byte, 0, 2*len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+				if i > 0 {
+					marks = append(marks, ',')
+				}
+				marks = append(marks, '?')
+			}
+			rows, err := tx.QueryContext(ctx,
+				`SELECT from_path, target, to_path FROM links WHERE `+column+` IN (`+string(marks)+`)`, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var r row
+				var cur string
+				if err := rows.Scan(&r.from, &r.target, &cur); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				if seen[r] {
+					continue
+				}
+				seen[r] = true
+				if want := resolver[r.target]; want != cur {
+					fixes = append(fixes, drift{r.from, r.target, want})
+				}
+			}
+			err = rows.Err()
 			_ = rows.Close()
-			return err
+			if err != nil {
+				return err
+			}
 		}
-		if want := resolver[target]; want != cur {
-			fixes = append(fixes, drift{from, target, want})
-		}
+		return nil
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
+	if err := scan("target", aff.keys); err != nil {
+		return 0, err
 	}
-	_ = rows.Close()
+	if err := scan("to_path", aff.paths); err != nil {
+		return 0, err
+	}
 	for _, f := range fixes {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE links SET to_path = ? WHERE from_path = ? AND target = ?`,
 			f.want, f.from, f.target); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return len(seen), nil
 }
 
 const defaultLimit = 50
