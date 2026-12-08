@@ -10,7 +10,7 @@ export const MAX_QUERY = 500;
 
 function el(tag, className, text) {
   const e = document.createElement(tag);
-  if (className) e.className = className;
+  e.className = className;
   if (text !== undefined) e.textContent = text;
   return e;
 }

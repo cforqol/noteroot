@@ -88,6 +88,19 @@ describe('validateCollection', () => {
     expect(validateCollection({ name: 'a', query: '' })).toMatch(/query/i);
     expect(validateCollection({ name: 'a', query: 'q'.repeat(501) })).toMatch(/500/);
   });
+  test('missing fields count as empty', () => {
+    expect(validateCollection({})).toMatch(/name/i);
+    expect(validateCollection({ name: 'a' })).toMatch(/query/i);
+    expect(validateCollection({ query: 'q' })).toMatch(/name/i);
+  });
+  test('counts characters, not UTF-16 units', () => {
+    expect(validateCollection({ name: '\u{1F600}'.repeat(80), query: 'q' })).toBeNull();
+    expect(validateCollection({ name: '\u{1F600}'.repeat(81), query: 'q' })).toMatch(/80/);
+  });
+  test('rejects control characters in either field', () => {
+    expect(validateCollection({ name: 'a\u0007', query: 'q' })).toMatch(/control/i);
+    expect(validateCollection({ name: 'a', query: 'q\u0085' })).toMatch(/control/i);
+  });
 });
 
 describe('renderCollectionList', () => {
@@ -158,6 +171,23 @@ describe('result view', () => {
     const hits = root.querySelectorAll('.node.hit');
     expect(hits).toHaveLength(2);
     expect(hits[1].querySelector('.hit-title').textContent).toBe('b.md');
+  });
+
+  test('an answer with nothing in it renders an empty, safe view', () => {
+    for (const data of [null, undefined, {}]) {
+      const root = document.createElement('div');
+      root.append(renderCollectionHits(data, () => {}));
+      expect(root.querySelector('.collection-summary').textContent).toMatch(/0 notes in/);
+      expect(root.querySelector('.collection-summary').dataset.id).toBe('');
+      expect(root.querySelector('.collection-query').textContent).toBe('Query: ');
+      expect(root.querySelectorAll('.node.hit')).toHaveLength(0);
+    }
+  });
+
+  test('a hit with no snippet or title still renders', () => {
+    const b = renderHitButton({ path: 'x.md' }, () => {});
+    expect(b.querySelector('.hit-title').textContent).toBe('x.md');
+    expect(b.querySelector('.hit-snippet').innerHTML).toBe('');
   });
 
   test('a single note reads in the singular', () => {

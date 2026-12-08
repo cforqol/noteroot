@@ -1,6 +1,10 @@
 export default {
   testEnvironment: 'jsdom',
   testMatch: ['**/__tests__/**/*.test.js'],
+  // The first import of app.js in a suite is transformed cold and can
+  // take over jest's 5 s default when the whole suite runs in parallel
+  // (#270); the hook then times out and fails every test after it.
+  testTimeout: 30000,
   transform: {
     '^.+\\.js$': ['babel-jest', { presets: [['@babel/preset-env', { targets: { node: 'current' } }]] }],
   },
