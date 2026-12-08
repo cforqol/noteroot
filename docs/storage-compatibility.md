@@ -94,7 +94,7 @@ How it behaves:
   `objstore.ErrCapability` that names the feature and the capability. This is
   how a feature stays off with a clear message.
 - Optional interface `objstore.ConditionalPutter` (`PutIfAbsent`) is
-  implemented by `S3` (signed `If-None-Match: *` header through
+  implemented by `s3.Store` (`internal/objstore/s3`; signed `If-None-Match: *` header through
   `resources.S3Store.PutObjectIfAbsent`) and `Mem`. New errors: `ErrExists`,
   `ErrUnsupported`, `ErrCapability`.
 - Logging: INFO `objstore probe finished` (summary), WARN per missing

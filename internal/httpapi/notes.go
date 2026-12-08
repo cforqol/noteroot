@@ -15,6 +15,7 @@ import (
 	"noteroot/internal/git"
 	"noteroot/internal/index"
 	"noteroot/internal/markdown"
+	"noteroot/internal/objstore"
 	"noteroot/internal/state"
 	"noteroot/internal/vault"
 )
@@ -316,6 +317,12 @@ func statusFor(err error) int {
 		return http.StatusForbidden
 	case errors.Is(err, vault.ErrTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, objstore.ErrUnavailable):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, objstore.ErrTimeout):
+		return http.StatusGatewayTimeout
+	case errors.Is(err, objstore.ErrAccessDenied):
+		return http.StatusBadGateway
 	default:
 		return http.StatusBadRequest
 	}
@@ -345,6 +352,12 @@ func publicError(err error) string {
 		return "forbidden"
 	case http.StatusRequestEntityTooLarge:
 		return "too large"
+	case http.StatusServiceUnavailable:
+		return "storage unavailable"
+	case http.StatusGatewayTimeout:
+		return "storage timed out"
+	case http.StatusBadGateway:
+		return "storage access denied"
 	default:
 		return "request failed"
 	}

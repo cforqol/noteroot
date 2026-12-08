@@ -11,10 +11,11 @@ import (
 
 	"noteroot/internal/objstore"
 	"noteroot/internal/objstore/objstoretest"
+	"noteroot/internal/objstore/s3"
 	"noteroot/internal/resources"
 )
 
-func newS3(t *testing.T, f *objstoretest.FakeS3) *objstore.S3 {
+func newS3(t *testing.T, f *objstoretest.FakeS3) *s3.Store {
 	t.Helper()
 	st, err := resources.NewS3Store(resources.S3Config{
 		Endpoint: f.URL, Bucket: f.Bucket, Region: "us-east-1",
@@ -23,7 +24,7 @@ func newS3(t *testing.T, f *objstoretest.FakeS3) *objstore.S3 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return objstore.NewS3(st)
+	return s3.New(st)
 }
 
 func TestS3Contract(t *testing.T) {

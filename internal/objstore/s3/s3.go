@@ -1,4 +1,8 @@
-package objstore
+// Package s3 adapts the stdlib SigV4 client of internal/resources to the
+// objstore.Store interface. It lives apart from objstore so that the core
+// (and everything that depends on it, such as the vault) does not depend on
+// the client and its own dependencies.
+package s3
 
 import (
 	"context"
@@ -8,20 +12,21 @@ import (
 	"net"
 	"net/http"
 
+	"noteroot/internal/objstore"
 	"noteroot/internal/resources"
 )
 
-// S3 adapts resources.S3Store (a stdlib SigV4 client) to Store. It uses
+// Store adapts resources.S3Store (a stdlib SigV4 client) to Store. It uses
 // only PUT, GET, HEAD, DELETE and ListObjectsV2; addressing (path-style or
 // virtual-host) and SSE come from the underlying S3Config.
 //
 // Errors are mapped to the typed errors of this package and carry no URL,
 // signature, credential or response body: the underlying error text is
 // dropped on purpose, only the operation and the HTTP status are kept.
-type S3 struct{ c *resources.S3Store }
+type Store struct{ c *resources.S3Store }
 
-// NewS3 wraps an S3 client.
-func NewS3(c *resources.S3Store) *S3 { return &S3{c: c} }
+// New wraps an S3 client.
+func New(c *resources.S3Store) *Store { return &Store{c: c} }
 
 type countingReader struct {
 	r io.Reader
@@ -34,8 +39,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64) error {
-	if err := ValidKey(key); err != nil {
+func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64) error {
+	if err := objstore.ValidKey(key); err != nil {
 		return err
 	}
 	if size < 0 {
@@ -53,8 +58,8 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64) error
 }
 
 // PutIfAbsent implements ConditionalPutter with "If-None-Match: *".
-func (s *S3) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) error {
-	if err := ValidKey(key); err != nil {
+func (s *Store) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) error {
+	if err := objstore.ValidKey(key); err != nil {
 		return err
 	}
 	if size < 0 {
@@ -72,16 +77,16 @@ func (s *S3) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int6
 	if errors.As(err, &se) {
 		switch se.Status {
 		case http.StatusPreconditionFailed, http.StatusConflict:
-			return ErrExists
+			return objstore.ErrExists
 		case http.StatusNotImplemented, http.StatusMethodNotAllowed:
-			return ErrUnsupported
+			return objstore.ErrUnsupported
 		}
 	}
 	return mapS3Err("put-if-absent", err)
 }
 
-func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	if err := ValidKey(key); err != nil {
+func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if err := objstore.ValidKey(key); err != nil {
 		return nil, err
 	}
 	rc, err := s.c.GetObject(ctx, key)
@@ -91,35 +96,35 @@ func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	return rc, nil
 }
 
-func (s *S3) Head(ctx context.Context, key string) (Info, error) {
-	if err := ValidKey(key); err != nil {
-		return Info{}, err
+func (s *Store) Head(ctx context.Context, key string) (objstore.Info, error) {
+	if err := objstore.ValidKey(key); err != nil {
+		return objstore.Info{}, err
 	}
 	oi, err := s.c.HeadObject(ctx, key)
 	if err != nil {
-		return Info{}, mapS3Err("head", err)
+		return objstore.Info{}, mapS3Err("head", err)
 	}
-	return Info{Key: key, Size: oi.Size, ModTime: oi.ModTime}, nil
+	return objstore.Info{Key: key, Size: oi.Size, ModTime: oi.ModTime}, nil
 }
 
-func (s *S3) Delete(ctx context.Context, key string) error {
-	if err := ValidKey(key); err != nil {
+func (s *Store) Delete(ctx context.Context, key string) error {
+	if err := objstore.ValidKey(key); err != nil {
 		return err
 	}
 	return mapS3Err("delete", s.c.DeleteObject(ctx, key))
 }
 
-func (s *S3) List(ctx context.Context, prefix, token string, limit int) (Page, error) {
-	if err := ValidPrefix(prefix); err != nil {
-		return Page{}, err
+func (s *Store) List(ctx context.Context, prefix, token string, limit int) (objstore.Page, error) {
+	if err := objstore.ValidPrefix(prefix); err != nil {
+		return objstore.Page{}, err
 	}
 	pg, err := s.c.ListObjects(ctx, prefix, token, limit)
 	if err != nil {
-		return Page{}, mapS3Err("list", err)
+		return objstore.Page{}, mapS3Err("list", err)
 	}
-	out := Page{Next: pg.Next}
+	out := objstore.Page{Next: pg.Next}
 	for _, it := range pg.Items {
-		out.Items = append(out.Items, Info{Key: it.Key, Size: it.Size, ModTime: it.ModTime})
+		out.Items = append(out.Items, objstore.Info{Key: it.Key, Size: it.Size, ModTime: it.ModTime})
 	}
 	return out, nil
 }
@@ -130,24 +135,24 @@ func mapS3Err(op string, err error) error {
 		return nil
 	}
 	if errors.Is(err, resources.ErrNotFound) {
-		return ErrNotFound
+		return objstore.ErrNotFound
 	}
 	if errors.Is(err, context.Canceled) {
 		return fmt.Errorf("objstore: s3 %s: %w", op, context.Canceled)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("objstore: s3 %s: %w", op, ErrTimeout)
+		return fmt.Errorf("objstore: s3 %s: %w", op, objstore.ErrTimeout)
 	}
 	var se *resources.StatusError
 	if errors.As(err, &se) {
-		kind := ErrUnavailable
+		kind := objstore.ErrUnavailable
 		switch {
 		case se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden:
-			kind = ErrAccessDenied
+			kind = objstore.ErrAccessDenied
 		case se.Status == http.StatusNotFound:
-			kind = ErrNotFound
+			kind = objstore.ErrNotFound
 		case se.Status == http.StatusRequestTimeout || se.Status == http.StatusGatewayTimeout:
-			kind = ErrTimeout
+			kind = objstore.ErrTimeout
 		case se.Status >= 400 && se.Status < 500 && se.Status != http.StatusTooManyRequests:
 			return fmt.Errorf("objstore: s3 %s: unexpected status %d", op, se.Status)
 		}
@@ -155,7 +160,7 @@ func mapS3Err(op string, err error) error {
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
-		return fmt.Errorf("objstore: s3 %s: %w", op, ErrTimeout)
+		return fmt.Errorf("objstore: s3 %s: %w", op, objstore.ErrTimeout)
 	}
-	return fmt.Errorf("objstore: s3 %s: %w", op, ErrUnavailable)
+	return fmt.Errorf("objstore: s3 %s: %w", op, objstore.ErrUnavailable)
 }

@@ -90,6 +90,12 @@ func typed(err error) error {
 	return ErrUnavailable
 }
 
+// Typed is the classification WriteThrough applies to remote errors, for
+// callers that talk to a remote Store directly: typed errors and caller
+// cancellation pass through, deadlines become ErrTimeout, anything else is
+// ErrUnavailable with the original text dropped.
+func Typed(err error) error { return typed(err) }
+
 func (w *WriteThrough) call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, w.timeout)
 }

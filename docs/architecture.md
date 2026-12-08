@@ -798,9 +798,13 @@ in #226-#233. Today only attachment blobs can be S3-backed (§6).
 portable S3 subset: `Put` (atomic, exact size), `Get`, `Head`, `Delete`
 (missing is not an error) and a paged `List(prefix, token, limit)`. Keys are
 slash separated with no empty, `.` or `..` segment (`ErrBadKey`). Backends:
-`FS` (local files), `Mem` (tests) and `S3` (the stdlib SigV4 client of
+`FS` (local files), `Mem` (tests) and `s3.Store` (`internal/objstore/s3`,
+built with `s3.New(*resources.S3Store)`: the stdlib SigV4 client of
 `resources.S3Store`; path-style or virtual-host by config; only PUT, GET, HEAD,
-DELETE and ListObjectsV2). Errors are typed (`ErrNotFound`, `ErrAccessDenied`,
+DELETE and ListObjectsV2). The adapter is its own package so the core
+`internal/objstore` does not import `internal/resources`; that keeps the vault
+free to depend on objstore without an import cycle (vault -> objstore, while
+resources tests import state -> vault). Errors are typed (`ErrNotFound`, `ErrAccessDenied`,
 `ErrUnavailable`, `ErrTimeout`) and carry no URL, signature, credential or
 response body. All backends pass one contract suite
 (`internal/objstore/objstoretest`), and `FakeS3` there injects failures.
@@ -809,7 +813,9 @@ response body. All backends pass one contract suite
 `<store>/<notebook>/drafts/<id>` (`Draft(id)`), exposes the `VaultPrefix`,
 `TrashPrefix` and `DraftPrefix` listing prefixes, and reserves
 `vault/<ab>/<id>`, `trash/<id>`, `git/<seq>-<head>.bundle`, `git/manifest` and the
-store marker `<store>/.noteroot-store`. `Scoped(store, keyspace)` refuses any key
+store marker `<store>/.noteroot-store`. Plain notebooks: percent-encoded vault
+path per segment, `Keyspace.VaultPath(rel)` = vault prefix + each segment
+encoded (`my note.md` -> `my%20note.md`; injective). `Scoped(store, keyspace)` refuses any key
 outside the notebook's prefix (the prefix ends in a slash, so notebook `a`
 never covers `a2`). `Blobs` writes only scoped keys and reads fall back to the
 old bare-sha key, so deployments written before this change keep working;
@@ -832,7 +838,7 @@ that ignores `If-None-Match` and overwrites, or answers 501, fails.
 both: this is how a feature stays off with a clear message. No feature may rely
 on versioning, conditional writes or object lock unless the probe passed, and
 versioning and object lock are never used. `ConditionalPutter` (`PutIfAbsent`)
-is optional, implemented by `S3` (signed `If-None-Match: *` via
+is optional, implemented by `s3.Store` (signed `If-None-Match: *` via
 `resources.S3Store.PutObjectIfAbsent`) and `Mem`; new errors `ErrExists`,
 `ErrUnsupported`, `ErrCapability`. The result records the configured
 addressing style (path or virtual-host) and the probe uses it, so a wrong
@@ -842,6 +848,30 @@ style shows as failed capabilities; it is not auto-detected. Logs: INFO
 needs the S3 store built for durable storage, which arrives with #227
 (follow-up ticket to be filed). Backend status and the MinIO fixture
 (`make test-minio`, not yet run): [storage-compatibility.md](storage-compatibility.md).
+
+**Vault write path (#246, `internal/vault/remote.go`).** `vault.Remote{Store,
+Keys objstore.Keyspace, Timeout}` and `(*Vault).WithRemote(ctx, *Remote) *Vault`
+(a nil Remote returns the same vault, so with S3 unset behaviour is unchanged).
+`Vault.Write` puts the already sealed bytes to the object store before touching
+local files or the manifest: opaque notes use `<store>/<nb>/vault/<ab>/<id>`
+(byte-identical to the local sealed file, reveals no name); plain notebooks use
+`Keyspace.VaultPath(rel)`. A failed put returns a typed error
+(`ErrUnavailable`, `ErrTimeout`, `ErrAccessDenied` via `objstore.Typed`, or
+`context.Canceled`) and changes nothing locally: the old version stays readable,
+no manifest entry is added, and folders the write created are removed. If S3
+accepted the put but the local step then fails, the object of a freshly minted
+id is deleted best-effort so a retry does not duplicate. A `BaseSha` conflict
+never reaches S3. The manifest `.nr-manifest` is not stored in S3 (it is a cache
+rebuilt by header scan, ADR 0006/0007); the order is S3 content, then local
+file, then local manifest save. HTTP (`internal/httpapi/notes.go`):
+`ErrUnavailable` -> 503 `storage unavailable`, `ErrTimeout` -> 504 `storage timed
+out`, `ErrAccessDenied` -> 502 `storage access denied`. Logs (vault logger): WARN
+`vault: durable put failed` (reason), DEBUG `vault: durable put` (bytes), WARN
+`vault: durable cleanup failed`; never the note path, key or remote error text.
+**Not wired yet:** the Server does not call `WithRemote` (it needs the store id
+from #228, and existing S3 users would otherwise start writing notes to S3).
+Still to come: hard delete (none exists; deletion is trash, #247), rename,
+`RenameDir` and convert (#249), read-through and rebuild from S3 (#248).
 
 **Write-through layer (#245, `internal/objstore/writethrough.go`).**
 `WriteThrough` implements `objstore.Store` with the remote S3 store as source of

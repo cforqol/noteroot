@@ -20,7 +20,12 @@ var (
 
 const MaxReadBytes = 8 << 20
 
-type Vault struct{ root string }
+type Vault struct {
+	root string
+	// remote is the durable object store (ADR 0007); nil means the vault
+	// directory is the only copy.
+	remote *boundRemote
+}
 
 func Open(root string) *Vault { return &Vault{root: root} }
 

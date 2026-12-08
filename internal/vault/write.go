@@ -83,7 +83,8 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 
 	// In the opaque layout the file is named by the note's id; a plain
 	// file at the path itself (not converted yet) is replaced by it.
-	var parent, target, legacy string
+	var parent, target, legacy, noteID string
+	var made []string
 	minted := false
 	if idx != nil {
 		id, isNew, err := idx.Ensure(clean)
@@ -91,7 +92,9 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 			return WriteResult{}, err
 		}
 		minted = isNew
-		if parent, err = v.resolveParent(FileFor(id)); err != nil {
+		noteID = id
+		if parent, made, err = v.resolveParentMade(FileFor(id)); err != nil {
+			unmake(made)
 			if isNew {
 				idx.Remove(clean)
 			}
@@ -102,7 +105,8 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 			legacy, _ = v.resolve(clean)
 		}
 	} else {
-		if parent, err = v.resolveParent(clean); err != nil {
+		if parent, made, err = v.resolveParentMade(clean); err != nil {
+			unmake(made)
 			return WriteResult{}, err
 		}
 		target = filepath.Join(parent, path.Base(clean))
@@ -138,6 +142,31 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 			return WriteResult{}, err
 		}
 		created = legacy == ""
+	}
+
+	// With an object store the note is durable once S3 has it, so S3 comes
+	// first: a failure here changes nothing locally (the old version stays
+	// readable, no manifest entry appears), and the local file and the
+	// manifest never get ahead of S3.
+	if v.remote != nil {
+		key, err := v.remote.noteKey(clean, noteID)
+		if err != nil {
+			unmake(made)
+			return WriteResult{}, err
+		}
+		if err := v.remote.put(key, stored); err != nil {
+			unmake(made) // the folders this call made stay out of the tree
+			return WriteResult{}, err
+		}
+		if minted {
+			// A new id that never reached the vault would leave an object
+			// nothing refers to, and a retry mints another id.
+			defer func() {
+				if !stored0 {
+					v.remote.drop(key)
+				}
+			}()
+		}
 	}
 
 	// Named after the target file (an id in the opaque layout), never after
@@ -292,16 +321,33 @@ func (v *Vault) Rename(src, dst string) error {
 // vault-relative path, creating missing levels. Every level is checked, so
 // a symlink inside the vault can never divert the write outside it.
 func (v *Vault) resolveParent(clean string) (string, error) {
+	dir, _, err := v.resolveParentMade(clean)
+	return dir, err
+}
+
+// unmake removes folders resolveParentMade created, deepest first. Only
+// empty ones go: a folder another write has since filled stays.
+func unmake(made []string) {
+	for i := len(made) - 1; i >= 0; i-- {
+		_ = os.Remove(made[i])
+	}
+}
+
+// resolveParentMade is resolveParent that also reports the folders this
+// call created, deepest last, so a write that fails afterwards can take
+// back the empty folders it made.
+func (v *Vault) resolveParentMade(clean string) (string, []string, error) {
+	var made []string
 	root, err := filepath.EvalSymlinks(v.root)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", ErrNotFound
+			return "", nil, ErrNotFound
 		}
-		return "", err
+		return "", nil, err
 	}
 	dir := path.Dir(clean)
 	if dir == "." {
-		return root, nil
+		return root, nil, nil
 	}
 	cur := root
 	for _, seg := range strings.Split(dir, "/") {
@@ -313,12 +359,12 @@ func (v *Vault) resolveParent(clean string) (string, error) {
 				next, err = filepath.EvalSymlinks(next)
 				if err != nil {
 					if os.IsNotExist(err) {
-						return "", ErrNotFound
+						return "", made, ErrNotFound
 					}
-					return "", err
+					return "", made, err
 				}
 			} else if !fi.IsDir() {
-				return "", errors.New("parent is not a directory")
+				return "", made, errors.New("parent is not a directory")
 			}
 		case os.IsNotExist(err):
 			// A concurrent write may create the same folder between the
@@ -326,19 +372,21 @@ func (v *Vault) resolveParent(clean string) (string, error) {
 			// there is a directory.
 			if err := os.Mkdir(next, 0o755); err != nil {
 				if !os.IsExist(err) {
-					return "", err
+					return "", made, err
 				}
 				if fi, serr := os.Lstat(next); serr != nil || !fi.IsDir() {
-					return "", err
+					return "", made, err
 				}
+			} else {
+				made = append(made, next)
 			}
 		default:
-			return "", err
+			return "", made, err
 		}
 		if next != root && !strings.HasPrefix(next, root+string(filepath.Separator)) {
-			return "", ErrEscapes
+			return "", made, ErrEscapes
 		}
 		cur = next
 	}
-	return cur, nil
+	return cur, made, nil
 }

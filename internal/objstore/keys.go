@@ -2,6 +2,7 @@ package objstore
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -58,6 +59,28 @@ func (k Keyspace) BlobKey(sha string) (string, error) {
 
 // Vault returns the key of a note object (ab = first two hex of id).
 func (k Keyspace) Vault(ab, id string) string { return k.VaultPrefix() + ab + "/" + id }
+
+// VaultPath returns the key of a note in a plain notebook: the vault-relative
+// path under the vault prefix, each segment percent-encoded so that spaces,
+// unicode and reserved characters survive every backend, and so that two
+// distinct paths never share a key ("a b.md" and "a%20b.md" differ).
+func (k Keyspace) VaultPath(rel string) (string, error) {
+	if strings.ContainsAny(rel, "\\\x00\n\r") {
+		return "", fmt.Errorf("%w: invalid path", ErrBadKey)
+	}
+	segs := strings.Split(rel, "/")
+	for i, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("%w: invalid path", ErrBadKey)
+		}
+		segs[i] = url.PathEscape(seg)
+	}
+	key := k.VaultPrefix() + strings.Join(segs, "/")
+	if err := ValidKey(key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
 
 // VaultPrefix is the prefix every note object of the notebook has.
 func (k Keyspace) VaultPrefix() string { return k.Prefix() + "vault/" }

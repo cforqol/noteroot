@@ -9,6 +9,7 @@ import (
 
 	"noteroot/internal/objstore"
 	"noteroot/internal/objstore/objstoretest"
+	"noteroot/internal/objstore/s3"
 	"noteroot/internal/resources"
 )
 
@@ -18,7 +19,7 @@ import (
 // container with throwaway credentials and runs them. Credentials come only
 // from the environment and are never logged.
 
-func realS3(t *testing.T) *objstore.S3 {
+func realS3(t *testing.T) *s3.Store {
 	t.Helper()
 	ep := os.Getenv("NOTEROOT_S3_TEST_ENDPOINT")
 	if ep == "" {
@@ -35,7 +36,7 @@ func realS3(t *testing.T) *objstore.S3 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return objstore.NewS3(st)
+	return s3.New(st)
 }
 
 // prefixed confines a store to a unique run prefix so subtests start empty

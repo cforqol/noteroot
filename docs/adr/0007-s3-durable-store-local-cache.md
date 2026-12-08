@@ -69,7 +69,9 @@ nothing is lost". Single instance only for now (multi-instance: #233).
 `<store>` is the store id, `<notebook>` the notebook id, `<ab>` the first two
 hex characters of `<id>`. This replaces today's bare-sha, bucket-wide keys
 and adds the missing per-notebook prefix. Encrypted notebooks use the ADR 0006
-ids unchanged. Plain notebooks keep their vault-relative paths as keys.
+ids unchanged. Plain notebooks keep their vault-relative paths as keys:
+percent-encoded vault path per segment (`my note.md` -> `my%20note.md`;
+injective; `objstore.Keyspace.VaultPath`, #246).
 
 ### Write and read path
 
