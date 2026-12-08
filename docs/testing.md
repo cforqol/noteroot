@@ -43,6 +43,7 @@ databases for them:
 - Go, `internal/httpapi`: `TestEncryptedNotebookLeaksNothingAtAnyStage` and
   `TestOpaqueLayoutWorksWithEveryConsumerAndLeaksNoNames`.
 - Playwright, `web/e2e/encryption.spec.js`: E3 and E16.
+- Playwright, `web/e2e/encryption-conversion.spec.js`: E10 and E11 (writes paused during a conversion, resume after a crash).
 
 Adding a new file or store to an encrypted notebook means adding it to the
 allow-list in `assertOnlyAllowedOnDisk` (`internal/httpapi/opaque_sweep_test.go`)

@@ -137,8 +137,13 @@ change or key rotation.
 decrypt, offline `noteroot decrypt` and the wrong-attempt throttle against
 the real binary, and checks that plaintext and the password never reach disk
 (`.git` objects excluded, they are compressed), URL, console, storage, DOM or
-server log. Gaps: writes paused during conversion and resuming after an
-interrupted run are not covered (the seed converts too fast to interrupt).
+server log. `web/e2e/encryption-conversion.spec.js` (#184) covers what a quick
+seed cannot: E10 (a save during a running conversion is refused with 423 and
+changes nothing; it works afterwards) and E11 (a server killed mid-run comes
+back locked with an unfinished run, Resume... refuses a wrong password and the
+right one finishes with no note or attachment lost or duplicated). It seeds
+1500 notes on disk so the real conversion runs for seconds, polls the job
+status, and fails with a clear message if the machine ever finishes first.
 
 ## Rejected
 

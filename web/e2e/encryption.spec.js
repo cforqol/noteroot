@@ -6,9 +6,8 @@
 // Run with: npx playwright test --config web/playwright.config.js e2e/encryption.spec.js
 // Requires `make build`.
 //
-// Not covered here (see #173): E10 writes paused mid-conversion and E11
-// resume after an interrupted run, which need a conversion slow enough to
-// interrupt. The seed here converts in well under a second.
+// E10 (writes paused mid-conversion) and E11 (resume after an interrupted run)
+// need a conversion slow enough to act on: see encryption-conversion.spec.js (#184).
 
 import { test, expect } from '@playwright/test';
 import { spawn, execSync, spawnSync } from 'node:child_process';

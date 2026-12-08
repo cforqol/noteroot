@@ -291,6 +291,9 @@ func (c *OpaqueConverter) walkIDFiles(fn func(abs, id string) error) error {
 // there (nothing is removed before the manifest is saved), so nothing is
 // lost.
 func (c *OpaqueConverter) sweepOrphans() error {
+	if err := c.sweepTemps(); err != nil {
+		return err
+	}
 	return c.walkIDFiles(func(abs, id string) error {
 		if _, ok := c.idx.PathOf(id); ok {
 			return nil

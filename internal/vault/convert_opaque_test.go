@@ -315,3 +315,53 @@ func TestConvertFilesSkipsOpaqueFiles(t *testing.T) {
 // forgetPending simulates a crash: whatever a converter had queued for
 // removal after the manifest save is simply never done.
 func forgetPending(c *OpaqueConverter) { c.legacy, c.ids = nil, nil }
+
+// A crash while a copy was being written leaves its temp file (".<id>.conv.N")
+// in the fan-out folder. The retry must sweep it: it is neither a note nor a
+// plaintext leak, but nothing else would ever remove it (#184).
+func TestEncryptSweepsTempFilesACrashLeft(t *testing.T) {
+	v, root, _, c := opaqueConverter(t)
+	writePlain(t, root, "a.md", "body", time.Now())
+	if _, err := c.Encrypt("a.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Finish(true); err != nil {
+		t.Fatal(err)
+	}
+	var fan string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && validID(d.Name()) {
+			fan = filepath.Dir(p)
+		}
+		return nil
+	})
+	if fan == "" {
+		t.Fatal("no id file found")
+	}
+	// A real temp file's id starts with its fan-out folder's name.
+	leftover := filepath.Join(fan, "."+filepath.Base(fan)+NewID()[2:]+".conv.123456")
+	if err := os.WriteFile(leftover, []byte("partial ciphertext"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(fan, ".conv.keepme") // not ours: a name that is not "."+id+".conv.*"
+	if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c2, err := v.NewOpaqueConverter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.Finish(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("crash temp file still there: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("an unrelated file was removed: %v", err)
+	}
+	if got, err := v.Read("a.md"); err != nil || string(got) != "body" {
+		t.Fatalf("note damaged: %q %v", got, err)
+	}
+}
