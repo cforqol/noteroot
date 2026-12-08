@@ -51,7 +51,7 @@ func (v *Vault) Mkdir(rel string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	mu := stripeFor(clean)
+	mu := v.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 	if err := os.Mkdir(abs, 0o755); err != nil {
@@ -121,21 +121,7 @@ func (v *Vault) RenameDir(src, dst string) error {
 	}
 	dstAbs := filepath.Join(dstParent, path.Base(cleanDst))
 
-	muSrc, muDst := stripeFor(cleanSrc), stripeFor(cleanDst)
-	if muSrc == muDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-	} else if cleanSrc < cleanDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-		muDst.Lock()
-		defer muDst.Unlock()
-	} else {
-		muDst.Lock()
-		defer muDst.Unlock()
-		muSrc.Lock()
-		defer muSrc.Unlock()
-	}
+	defer v.lockPair(cleanSrc, cleanDst)()
 
 	if _, err := os.Lstat(dstAbs); err == nil {
 		return ErrConflict
@@ -222,7 +208,7 @@ func (v *Vault) removeDirPlain(clean string) error {
 	if !fi.IsDir() {
 		return ErrNotFile
 	}
-	mu := stripeFor(clean)
+	mu := v.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 

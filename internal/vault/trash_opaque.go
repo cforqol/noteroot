@@ -185,7 +185,7 @@ func (t *Trash) restoreOpaque(name, src string, e TrashEntry) (string, error) {
 	if err != nil {
 		return "", errors.New("no origin recorded")
 	}
-	mu := stripeFor(clean)
+	mu := t.vault.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 	occupied := func() bool {

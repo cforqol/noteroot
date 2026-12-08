@@ -86,7 +86,7 @@ func (v *Vault) Convert(rel string, encrypt bool) (bool, error) {
 		return false, err
 	}
 	defer k.Zero()
-	mu := stripeFor(clean)
+	mu := v.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 	abs, err := v.resolve(clean)

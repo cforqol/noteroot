@@ -36,14 +36,55 @@ type WriteResult struct {
 	Created bool
 }
 
-// writeStripes serializes concurrent writes to the same path. In-memory is
+// stripeSets holds one set of path locks per vault root. A write holds its
+// path's lock across the object store call, so a hung store must only delay
+// the notebook it belongs to, never another one (#273). In-memory is
 // sufficient: one notebook is served by one process.
-var writeStripes [64]sync.Mutex
+var stripeSets sync.Map // vault root -> *[64]sync.Mutex
 
-func stripeFor(clean string) *sync.Mutex {
+// stripeIndex is the position of clean's lock in the vault's set.
+func stripeIndex(clean string) int {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(clean))
-	return &writeStripes[h.Sum32()%uint32(len(writeStripes))]
+	return int(h.Sum32() % 64)
+}
+
+// stripe returns the lock that serializes writes to clean in this vault.
+func (v *Vault) stripe(clean string) *sync.Mutex {
+	set, ok := stripeSets.Load(v.root)
+	if !ok {
+		set, _ = stripeSets.LoadOrStore(v.root, new([64]sync.Mutex))
+	}
+	return &set.(*[64]sync.Mutex)[stripeIndex(clean)]
+}
+
+// pairOrder returns the locks of a and b in the order they must be taken:
+// by position in the set, whatever the paths are. Two renames that touch the
+// same two locks in opposite path order then still agree, so they cannot
+// wait on each other. Equal positions give one lock and nil.
+func (v *Vault) pairOrder(a, b string) (first, second *sync.Mutex) {
+	ia, ib := stripeIndex(a), stripeIndex(b)
+	switch {
+	case ia == ib:
+		return v.stripe(a), nil
+	case ia < ib:
+		return v.stripe(a), v.stripe(b)
+	}
+	return v.stripe(b), v.stripe(a)
+}
+
+// lockPair locks the stripes of a and b in pairOrder and returns the unlock.
+func (v *Vault) lockPair(a, b string) func() {
+	first, second := v.pairOrder(a, b)
+	first.Lock()
+	if second == nil {
+		return first.Unlock
+	}
+	second.Lock()
+	return func() {
+		second.Unlock()
+		first.Unlock()
+	}
 }
 
 func shaHex(b []byte) string {
@@ -77,7 +118,7 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		return WriteResult{}, err
 	}
 
-	mu := stripeFor(clean)
+	mu := v.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -278,24 +319,10 @@ func (v *Vault) Rename(src, dst string) error {
 	}
 	dstAbs := filepath.Join(dstParent, path.Base(cleanDst))
 
-	// Lock both stripes in a deterministic order so the dst-exists check
+	// Lock both stripes in one global order so the dst-exists check
 	// and the rename below are atomic against concurrent renames/writes
 	// to dst.
-	muSrc, muDst := stripeFor(cleanSrc), stripeFor(cleanDst)
-	if muSrc == muDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-	} else if cleanSrc < cleanDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-		muDst.Lock()
-		defer muDst.Unlock()
-	} else {
-		muDst.Lock()
-		defer muDst.Unlock()
-		muSrc.Lock()
-		defer muSrc.Unlock()
-	}
+	defer v.lockPair(cleanSrc, cleanDst)()
 
 	// Fail if dst already exists.
 	if _, err := os.Lstat(dstAbs); err == nil {

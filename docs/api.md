@@ -449,10 +449,7 @@ it. A trash folder delete that fails partway answers the storage error, not
 `200`. Restore (single and folder): vault object put first, local restore next,
 then the trash entry is removed from the store; if that last removal fails the
 note is restored and a stale trash entry stays in the store (logged at WARN)
-until the next purge or the consistency work of #249. Known limit: write and
-restore hold a per path lock across the store call, so a hung store can delay
-writes to the same path hash in other notebooks for up to the per call timeout
-(tracked as a follow-up). The retention sweep looks at local entries
+until the next purge or the consistency work of #249. Known limit: write and restore hold a per path lock across the store call. The locks are kept per notebook (64 per vault root, #273), so a hung store delays only writes in the same notebook whose path hashes to the same lock, for at most the per call timeout (30 s default), never other notebooks. The retention sweep looks at local entries
 first and does not touch the store when nothing is due. Drafts are not covered:
 no caller exists, and wiring or dropping them is an open owner decision on #227
 and #247.

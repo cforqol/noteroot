@@ -48,7 +48,7 @@ func (t *Trash) Put(rel string, opts WriteOpts) ([]TrashEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	mu := stripeFor(clean)
+	mu := t.vault.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -443,7 +443,7 @@ func (t *Trash) Restore(name string) (string, error) {
 	// Hold the destination stripe across the occupied check and the rename
 	// so a concurrent Write or Restore to the same path cannot slip in
 	// between and lose a note.
-	mu := stripeFor(clean)
+	mu := t.vault.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 	if _, err := os.Lstat(filepath.Join(parent, path.Base(clean))); err == nil {
