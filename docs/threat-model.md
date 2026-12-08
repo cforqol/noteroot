@@ -136,6 +136,11 @@ consequences for design decisions elsewhere.
   token API where a path-qualified scope cannot describe a whole subtree. The
   UI renders every server- and user-supplied string with `textContent`;
   folder colors are validated as `#rrggbb` before they reach a style.
+- A bearer token's path qualifier (`note:write:projects/*`) is matched against
+  the normalized path, the same one the vault resolves, never the raw
+  `?path=` value. `projects/../a.md` therefore cannot satisfy it, and a path
+  that cannot be normalized matches no qualified grant, so a qualified token
+  stays inside its subtree.
 - Every response carries a Content-Security-Policy (`default-src 'none'`,
   `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`,
   `style-src 'self'`, `frame-ancestors 'self'`; full header in

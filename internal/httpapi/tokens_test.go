@@ -117,6 +117,53 @@ func TestTokens_scopeEnforcement(t *testing.T) {
 	}
 }
 
+// A qualifier is matched against the path the vault will actually
+// touch, not the raw query string: "projects/../a.md" must not satisfy
+// "projects/*" and then resolve to a.md.
+func TestTokens_qualifierCannotBeEscapedWithDotDot(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, notesFixture(t, map[string]string{
+		"a.md":          "top",
+		"projects/x.md": "in projects",
+	}))
+	tok := issueToken(t, srv, `{"name":"proj","scopes":"note:read:projects/* note:write:projects/*"}`)
+	h := map[string]string{"Authorization": "Bearer " + tok.Token}
+
+	for _, p := range []string{
+		"projects/../a.md",
+		"projects/..%5Ca.md", // backslash is a separator to the vault
+		"projects/./../a.md",
+		"projects//../a.md",
+		"projects/../../a.md", // escapes the vault: not normalizable at all
+	} {
+		get := doReq(t, srv, http.MethodGet, "/api/v1/n/work/note?path="+p, "", h)
+		if get.Code != http.StatusForbidden {
+			t.Errorf("GET ?path=%s = %d, want 403", p, get.Code)
+		}
+		put := doReq(t, srv, http.MethodPut, "/api/v1/n/work/note?path="+p, "pwned\n", h)
+		if put.Code != http.StatusForbidden {
+			t.Errorf("PUT ?path=%s = %d, want 403", p, put.Code)
+		}
+	}
+
+	// An unqualified grant still reaches the handler, which owns the 400
+	// for a path that escapes the vault.
+	unq := map[string]string{"Authorization": "Bearer " + issueToken(t, srv,
+		`{"name":"unq","scopes":"note:read"}`).Token}
+	if got := doReq(t, srv, http.MethodGet, "/api/v1/n/work/note?path=../a.md", "", unq); got.Code != http.StatusBadRequest {
+		t.Errorf("unqualified escape = %d, want 400", got.Code)
+	}
+
+	// The outside note is untouched, and a clean in-scope path still works.
+	own := map[string]string{"Authorization": "Bearer " + issueToken(t, srv,
+		`{"name":"all","scopes":"note:read"}`).Token}
+	if got := doReq(t, srv, http.MethodGet, "/api/v1/n/work/raw?path=a.md", "", own); got.Body.String() != "top" {
+		t.Errorf("a.md = %q, want unchanged", got.Body.String())
+	}
+	if ok := doReq(t, srv, http.MethodGet, "/api/v1/n/work/note?path=projects/x.md", "", h); ok.Code != http.StatusOK {
+		t.Errorf("in-scope read = %d, want 200", ok.Code)
+	}
+}
+
 func TestTokens_apiWriteLandsInAuditAsToken(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, notesFixture(t, map[string]string{"a.md": "x"}))
 	nb, _ := srv.reg.Get("work")

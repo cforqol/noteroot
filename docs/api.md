@@ -74,7 +74,11 @@ the usual content-type and origin checks. The session slides forward on use
 `resource:action[:qualifier]`, space or comma separated. `*` may replace the
 resource or action. A qualifier narrows the grant: `note:read:projects/*`
 reads only notes under `projects/`, and the request must then name a path
-the qualifier matches. A malformed scope rejects the whole list (a typo can
+the qualifier matches. A path qualifier is matched against the normalized
+path (`.`, `..`, `//` and `\` resolved), not the raw `?path=` value, so
+`?path=projects/../a.md` does not satisfy `note:write:projects/*`. A path that
+cannot be normalized matches no qualified grant, so a qualified token cannot
+reach outside its subtree. A malformed scope rejects the whole list (a typo can
 never widen access).
 
 ## Routes

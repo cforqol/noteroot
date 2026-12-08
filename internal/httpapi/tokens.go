@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"noteroot/internal/platform"
+	"noteroot/internal/vault"
 )
 
 // Machine API: /api/v1 routes authenticate with a bearer token issued
@@ -193,6 +194,23 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true, "fresh": fresh})
 }
 
+// unmatchableQualifier is handed to grant matching when a path cannot
+// be normalized. It contains a NUL, which no grant qualifier can, so
+// qualified grants fail closed while unqualified ones still reach the
+// handler (which rejects the path with its own 400).
+const unmatchableQualifier = "\x00invalid-path"
+
+// canonicalQualifier reduces a request path to the form the vault will
+// act on. Grants must be checked against this, not the raw query value,
+// or "projects/../a.md" satisfies "projects/*" and then resolves to a.md.
+func canonicalQualifier(p string) string {
+	rel, err := vault.Rel(p)
+	if err != nil {
+		return unmatchableQualifier
+	}
+	return rel
+}
+
 // bearer authenticates /api/v1 routes: Authorization: Bearer nrk_...
 // is looked up by secret hash in the notebook's platform.db, checked
 // against the token's grants for this resource:action[:qualifier],
@@ -245,6 +263,9 @@ func (s *Server) bearer(resource, action string, qf func(*http.Request) string, 
 		qualifier := ""
 		if qf != nil {
 			qualifier = qf(r)
+		}
+		if resource == "note" && qualifier != "" {
+			qualifier = canonicalQualifier(qualifier)
 		}
 		if !platform.GrantsAllow(grants, resource, action, qualifier) {
 			writeJSON(w, http.StatusForbidden, map[string]string{

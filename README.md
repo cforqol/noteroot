@@ -497,7 +497,7 @@ Everything below is deliberately out of scope until the core is good:
 
 - End-to-end (zero-knowledge) encryption — the server must read notes to render, index and commit them, so `zk` would roughly double the code paths. Per-notebook [encryption at rest](#encryption-at-rest) covers the stolen-disk/backup case instead; it does not defend against a compromised running server
 - Note sharing and a public wiki view
-- AI features, embeddings, and vector search
+- AI features, embeddings, and vector search — the grounded assistant is designed but not built: [design](docs/design/ai-assistant.md), [ADR 0008](docs/adr/0008-ai-assistant-sidecar.md) (#237)
 - Local-first replication — a crash pad covers the realistic loss cases
 - Plugin updates and a marketplace (for server-side (Lua) plugins, front-end plugins and any future unified front-end plugins)
 
@@ -521,10 +521,11 @@ Architecture decisions live in `docs/adr/`:
 - `0005` — single-user `login` auth mode (#88)
 - `0006` — opaque names, sizes and metadata for encrypted notebooks (#192)
 - `0007` — S3 as the durable store, local disk as a disposable cache (#225; implementation #226-#233)
+- `0008` — grounded AI assistant as an out-of-process sidecar (#237; implementation #238-#244, proposed)
 
 #149 (offline editing) and #178 (plugins) take the next free ADR number.
 
-Full reference: `docs/architecture.md`. Also `docs/storage-compatibility.md`, `docs/threat-model.md` and `docs/schema/frontmatter.json`.
+Full reference: `docs/architecture.md`. Also `docs/design/ai-assistant.md`, `docs/storage-compatibility.md`, `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 
 ## Contributing
 
