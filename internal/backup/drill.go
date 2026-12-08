@@ -29,6 +29,10 @@ const (
 	ReasonFsckFailed         = "fsck_failed"
 	ReasonNamesUnrecoverable = "names_unrecoverable"
 	ReasonStateInvalid       = "state_invalid"
+	// ReasonSignatureMismatch: the manifest's HMAC does not verify. It
+	// covers a changed manifest, a changed HMAC and a wrong key alike, and
+	// says no more than that.
+	ReasonSignatureMismatch = "signature_mismatch"
 )
 
 // Check is one step of a drill.
@@ -43,8 +47,9 @@ type Check struct {
 // printed and logged without revealing note names, content paths or keys.
 type Report struct {
 	Checks []Check
-	Files  int // files in the restored vault
-	Names  int // note names recovered from an encrypted vault
+	Auth   string // signed, unauthenticated, unverified or mismatch (see Auth constants)
+	Files  int    // files in the restored vault
+	Names  int    // note names recovered from an encrypted vault
 	Millis int64
 }
 
@@ -63,6 +68,7 @@ type DrillOptions struct {
 	Dir      string       // directory holding the backup files
 	Manifest Manifest     // what the backup claims to contain
 	Key      *crypt.Key   // for sealed backups of encrypted notebooks; may be nil
+	Signer   *Signer      // verifies a signed manifest; may be nil (none configured)
 	Log      *slog.Logger // defaults to slog.Default()
 }
 
@@ -96,6 +102,9 @@ func Drill(ctx context.Context, opts DrillOptions) (Report, error) {
 	d := &drill{ctx: ctx, opts: opts, tmp: tmp, log: log}
 	log.DebugContext(ctx, "restore drill started", "sealed", opts.Key != nil)
 
+	if ok, err := d.signature(); !ok || err != nil {
+		return d.report, err
+	}
 	if err := d.bundle(); err != nil {
 		return d.report, err
 	}
@@ -104,7 +113,7 @@ func Drill(ctx context.Context, opts DrillOptions) (Report, error) {
 	}
 	d.report.Millis = time.Since(start).Milliseconds()
 	log.InfoContext(ctx, "restore drill finished",
-		"ok", d.report.OK(), "checks", len(d.report.Checks),
+		"ok", d.report.OK(), "auth", d.report.Auth, "checks", len(d.report.Checks),
 		"files", d.report.Files, "names", d.report.Names, "duration_ms", d.report.Millis)
 	return d.report, nil
 }
@@ -125,6 +134,29 @@ func (d *drill) step(name string, fn func() string) (bool, error) {
 		d.log.WarnContext(d.ctx, "restore drill check failed", "check", name, "reason", reason, "duration_ms", c.Millis)
 	}
 	return c.Pass, nil
+}
+
+// signature authenticates the manifest before anything it says is trusted.
+// An unsigned manifest (an old backup, or one taken without a key) and a
+// signed one with no key to check it are reported in Report.Auth and carry
+// on; a signature that does not verify fails the drill at once, because the
+// hashes it would check the files against can no longer be believed.
+func (d *drill) signature() (bool, error) {
+	d.report.Auth = d.opts.Signer.Verify(d.opts.Manifest)
+	switch d.report.Auth {
+	case AuthUnauthenticated:
+		d.log.DebugContext(d.ctx, "restore drill manifest is unsigned")
+	case AuthUnverified:
+		d.log.WarnContext(d.ctx, "restore drill cannot verify a signed manifest: no backup signing key configured")
+	case AuthMismatch, AuthSigned:
+		return d.step("manifest-signature", func() string {
+			if d.report.Auth == AuthMismatch {
+				return ReasonSignatureMismatch
+			}
+			return ""
+		})
+	}
+	return true, nil
 }
 
 // fetch runs the file, hash and decrypt checks for one backup file and

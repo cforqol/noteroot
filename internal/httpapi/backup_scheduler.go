@@ -64,6 +64,10 @@ func (s *Server) runBackupSweep() {
 		}
 	}
 
+	signer := s.backupSigner()
+	defer signer.Zero()
+	s.warnUnsigned(signer)
+
 	for _, nb := range s.reg.List() {
 		slug := nb.Manifest.Slug
 		m, err := backup.Create(ctx, nb.Layout.Vault(), nb.Layout.StateDB(), nb.Layout.Backups())
@@ -71,7 +75,7 @@ func (s *Server) runBackupSweep() {
 			s.log.Error("backup sweep: create failed", "notebook", slug, "err", err)
 			continue
 		}
-		s.finishBackup(nb, &m)
+		s.finishBackup(nb, &m, signer)
 		if len(m.Errors) > 0 {
 			for _, e := range m.Errors {
 				s.log.Error("backup sweep: partial error", "notebook", slug, "warn", e)

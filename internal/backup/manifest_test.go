@@ -81,7 +81,7 @@ func TestRefreshManifestFor_updatesTheHashOfAChangedFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, m.BundlePath), []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := RefreshManifestFor(dir, m.BundlePath); err != nil {
+	if err := RefreshManifestFor(dir, m.BundlePath, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := LoadManifest(p)
@@ -94,7 +94,7 @@ func TestRefreshManifestFor_updatesTheHashOfAChangedFile(t *testing.T) {
 	}
 	// A state snapshot is matched by name too.
 	_ = os.WriteFile(filepath.Join(dir, m.StatePath), []byte("changed too"), 0o600)
-	if err := RefreshManifestFor(dir, m.StatePath); err != nil {
+	if err := RefreshManifestFor(dir, m.StatePath, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = LoadManifest(p)
@@ -104,19 +104,19 @@ func TestRefreshManifestFor_updatesTheHashOfAChangedFile(t *testing.T) {
 }
 
 func TestRefreshManifestFor_noManifestOrUnrelatedFileIsNotAnError(t *testing.T) {
-	if err := RefreshManifestFor(t.TempDir(), "20260101T000000Z-vault.bundle"); err != nil {
+	if err := RefreshManifestFor(t.TempDir(), "20260101T000000Z-vault.bundle", nil); err != nil {
 		t.Fatal(err)
 	}
 	m, dir := drillFixture(t)
 	p, _ := SaveManifest(dir, m)
 	before, _ := os.ReadFile(p)
-	if err := RefreshManifestFor(dir, "unrelated.txt"); err != nil {
+	if err := RefreshManifestFor(dir, "unrelated.txt", nil); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := os.ReadFile(p); string(after) != string(before) {
 		t.Fatal("manifest rewritten for an unrelated file")
 	}
-	if err := RefreshManifestFor(filepath.Join(dir, "missing"), "x"); err != nil {
+	if err := RefreshManifestFor(filepath.Join(dir, "missing"), "x", nil); err != nil {
 		t.Fatalf("a missing directory has nothing to refresh: %v", err)
 	}
 }
@@ -124,7 +124,7 @@ func TestRefreshManifestFor_noManifestOrUnrelatedFileIsNotAnError(t *testing.T) 
 func TestRefreshManifestFor_skipsAManifestItCannotRead(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "20260101T000000Z-manifest.json"), []byte("{broken"), 0o600)
-	if err := RefreshManifestFor(dir, "20260101T000000Z-vault.bundle"); err != nil {
+	if err := RefreshManifestFor(dir, "20260101T000000Z-vault.bundle", nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -152,14 +152,14 @@ func TestSaveManifest_namesAStateOnlyBackupByItsStamp(t *testing.T) {
 func TestRefreshManifestFor_errors(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "plain")
 	_ = os.WriteFile(file, []byte("x"), 0o600)
-	if err := RefreshManifestFor(file, "x"); err == nil {
+	if err := RefreshManifestFor(file, "x", nil); err == nil {
 		t.Fatal("a directory that is a file must be an error")
 	}
 	// A manifest lists a file that is gone: the hash cannot be refreshed.
 	m, dir := drillFixture(t)
 	_, _ = SaveManifest(dir, m)
 	_ = os.Remove(filepath.Join(dir, m.BundlePath))
-	if err := RefreshManifestFor(dir, m.BundlePath); err == nil {
+	if err := RefreshManifestFor(dir, m.BundlePath, nil); err == nil {
 		t.Fatal("a missing backup file must be an error")
 	}
 }

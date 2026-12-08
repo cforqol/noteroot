@@ -67,7 +67,7 @@ func TestConversionBackupUnitNeedsAKey(t *testing.T) {
 	l := f.nb.Layout
 	_ = os.MkdirAll(l.Backups(), 0o755)
 	_ = os.WriteFile(filepath.Join(l.Backups(), "b.bundle"), []byte("x"), 0o600)
-	units, err := conversionUnits(l, true)
+	units, err := conversionUnits(l, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

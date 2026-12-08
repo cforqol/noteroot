@@ -381,9 +381,14 @@ bundle; a failure reads `could not move the git history; resume to retry`.
 Without the server, `noteroot decrypt <notebook-dir> --out <dir>` writes a
 decrypted copy, including `backups/` and `history/` (see [architecture.md](architecture.md) §12a).
 `noteroot backup-drill <notebook-dir>` checks that a saved backup restores
-(see [architecture.md](architecture.md) §11). The backup response is
-unchanged; the same manifest is now also saved as `<stamp>-manifest.json`
-next to the backup files.
+(see [architecture.md](architecture.md) §11). Its first output line is
+`manifest: signed`, `unauthenticated`, `unverified` or `mismatch`; it reads the
+backup signing key from `NOTEROOT_BACKUP_SIGNING_KEY` or
+`NOTEROOT_BACKUP_SIGNING_KEY_FILE`. A `mismatch` fails the drill at once with
+reason `signature_mismatch`. The backup response is unchanged; the same
+manifest is now also saved as `<stamp>-manifest.json` next to the backup files.
+With a signing key configured it carries two extra optional fields, `keyId` and
+`hmac` (#265); the key itself never appears in a manifest or an API response.
 
 ### Scheduled restore drill result
 
@@ -392,8 +397,13 @@ backup of every notebook on that interval. `GET /n/{slug}/backup/drill`
 (signed-in session) and `GET /api/v1/n/{slug}/backup/drill` (bearer scope
 `backup:read`) return the last result of that notebook, held in memory only:
 `at`, `status` (`pass`, `fail`, `skipped`, `no_backup` or `not_run`), `reason`,
-`backup` (manifest file name), `checks`, `failed`, `files` and `millis`.
-Before the first run, and after a restart, the status is `not_run`. See
+`backup` (manifest file name), `auth`, `checks`, `failed`, `files` and `millis`.
+`auth` is how far the manifest could be trusted: `signed` (HMAC verifies),
+`unauthenticated` (no HMAC, an old backup or one taken without a key; only the
+sha256 hashes were checked; not a failure), `unverified` (signed but no key is
+configured; not a failure) or `mismatch` (HMAC does not verify: the manifest
+changed, the HMAC changed or the key is wrong; the drill fails with reason
+`signature_mismatch` and runs no further checks). Before the first run, and after a restart, the status is `not_run`. See
 [architecture.md](architecture.md) §11 for reasons and limits (15 minutes per
 notebook, backups over 2 GiB skipped as `too_large`, locked encrypted
 notebooks skipped as `notebook_locked`, a notebook with no saved manifest

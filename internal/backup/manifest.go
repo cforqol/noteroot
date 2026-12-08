@@ -81,7 +81,12 @@ func IsManifestFile(name string) bool { return strings.HasSuffix(name, manifestS
 // the backup files in place, so the hashes recorded at backup time must follow.
 // A directory without manifests, or a manifest that does not list the file,
 // is not an error.
-func RefreshManifestFor(dir, file string) error {
+//
+// A signed manifest is signed again with signer when it is the key that
+// signed it. Without that key (none configured, or another one) the
+// signature can no longer hold, so it is dropped and the manifest reads as
+// unauthenticated rather than as a forgery; an unsigned manifest stays so.
+func RefreshManifestFor(dir, file string, signer *Signer) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -115,6 +120,13 @@ func RefreshManifestFor(dir, file string) error {
 			continue
 		}
 		*target = sum
+		if m.HMAC != "" {
+			if signer != nil && signer.KeyID() == m.KeyID {
+				signer.Sign(&m)
+			} else {
+				m.HMAC, m.KeyID = "", ""
+			}
+		}
 		raw, err := json.MarshalIndent(m, "", "  ")
 		if err != nil {
 			return fmt.Errorf("refresh manifest: %w", err)

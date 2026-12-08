@@ -79,6 +79,12 @@ type Config struct {
 	// them.
 	DrillSchedule string
 
+	// BackupSigningKey (NOTEROOT_BACKUP_SIGNING_KEY, or the file named by
+	// NOTEROOT_BACKUP_SIGNING_KEY_FILE) signs backup manifests with an HMAC.
+	// It is a dedicated secret: never a note encryption key or an
+	// authentication secret. Empty means backups are written unsigned.
+	BackupSigningKey string
+
 	// TLS trust and mTLS for outbound requests this server makes to other
 	// services (Karakeep, Slink, S3-compatible storage): most deployments
 	// need none of this, it only matters behind a private CA or an
@@ -275,6 +281,9 @@ func Load() (Config, error) {
 		if d <= 0 {
 			return c, fmt.Errorf("NOTEROOT_DRILL_SCHEDULE must be positive, got %q", c.DrillSchedule)
 		}
+	}
+	if err := loadBackupSigningKey(&c); err != nil {
+		return c, err
 	}
 	if c.BreakerThreshold < 1 {
 		return c, fmt.Errorf("NOTEROOT_BREAKER_THRESHOLD must be >= 1, got %d", c.BreakerThreshold)

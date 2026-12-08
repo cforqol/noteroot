@@ -80,6 +80,29 @@ consequences for design decisions elsewhere.
   backup of a locked notebook holds ciphertext commits only. Keep backups of
   other notebooks on encrypted storage. Restic-style encrypted offsite backup
   remains deferred work.
+- Backup tamper evidence (#265, [architecture.md](architecture.md) §11). The
+  sha256 hashes in a backup manifest do not stop someone who can write the
+  backup directory from changing a file and rewriting its hash. With a backup
+  signing key configured (`NOTEROOT_BACKUP_SIGNING_KEY` or
+  `NOTEROOT_BACKUP_SIGNING_KEY_FILE`, at least 32 bytes, separate from note
+  encryption keys and authentication secrets), each manifest carries an
+  HMAC-SHA256 and the restore drill fails with `signature_mismatch` when it does
+  not verify.
+  - *Protects against:* an attacker who can write the backup directory but does
+    not hold the key: they cannot forge a manifest that verifies, so a swapped
+    bundle or state file with a rewritten hash is caught.
+  - *Does not protect against:* an attacker who holds the key, who can sign a
+    forged manifest; deletion of backups; and manifests written without a key,
+    which read as `unauthenticated` (reported, not a failure) and are only
+    checked by their sha256 hashes. A signed manifest checked with no key reads
+    as `unverified`.
+  - *Rotation:* backups signed with the old key read as `mismatch` under the
+    new one; keep the old key to verify them. Encryption convert and decrypt
+    re-sign a manifest only when the configured key is the one that signed it,
+    otherwise the signature is dropped (`unauthenticated`).
+  - The key is held in process memory, used through private copies that are
+    zeroed after use, and never logged, written to a backup or returned by an
+    API. Keep it out of the backup directory and the backed-up volume.
 - Encryption at rest (#93, [ADR 0004](adr/0004-encryption-at-rest.md)) is an
   opt-in, per-notebook control and **not** the content lock (a UI gate; the
   bytes stay plaintext).

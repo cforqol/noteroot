@@ -37,6 +37,12 @@ type Manifest struct {
 	StateSHA string `json:"stateSHA,omitempty"`
 	// Errors contains non-fatal warnings from the backup run.
 	Errors []string `json:"errors,omitempty"`
+	// KeyID names the backup signing key that signed this manifest: a
+	// truncated hash, never key material. Empty when unsigned.
+	KeyID string `json:"keyId,omitempty"`
+	// HMAC is the hex HMAC-SHA256 over every other field (see Signer).
+	// Empty when the backup was taken without a signing key.
+	HMAC string `json:"hmac,omitempty"`
 }
 
 // Create takes a backup of vaultDir (git) and stateDB (SQLite) into outDir.

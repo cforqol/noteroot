@@ -537,8 +537,12 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 	// Repeat until a pass changes nothing: a write that raced a pass
 	// (for example from a plugin) is picked up by the next one.
 	changed := 0
+	// Backup files are rewritten by a conversion: signed manifests naming
+	// them are signed again with the configured key.
+	signer := s.backupSigner()
+	defer signer.Zero()
 	for pass := 0; pass < 5; pass++ {
-		res, err := notebooks.ConvertNotebook(ctx, nb.Layout, encrypt, func(p notebooks.Progress) { s.enc.progress(slug, p) })
+		res, err := notebooks.ConvertNotebookSigned(ctx, nb.Layout, encrypt, signer, func(p notebooks.Progress) { s.enc.progress(slug, p) })
 		changed += res.Changed
 		if err != nil {
 			s.log.Error("encryption conversion failed", "notebook", slug, "direction", dir,

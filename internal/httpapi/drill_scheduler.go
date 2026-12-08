@@ -40,10 +40,13 @@ type DrillResult struct {
 	Status string    `json:"status"`
 	Reason string    `json:"reason,omitempty"`
 	Backup string    `json:"backup,omitempty"` // the manifest file drilled
-	Checks int       `json:"checks,omitempty"`
-	Failed int       `json:"failed,omitempty"`
-	Files  int       `json:"files,omitempty"`
-	Millis int64     `json:"millis,omitempty"`
+	// Auth is the manifest's signature state: signed, unauthenticated (no
+	// signature), unverified (signed, no key configured) or mismatch.
+	Auth   string `json:"auth,omitempty"`
+	Checks int    `json:"checks,omitempty"`
+	Failed int    `json:"failed,omitempty"`
+	Files  int    `json:"files,omitempty"`
+	Millis int64  `json:"millis,omitempty"`
 }
 
 // drillStore keeps the last result per notebook, in memory: the drill
@@ -205,9 +208,11 @@ func (s *Server) drillNotebook(ctx context.Context, nb *notebooks.Notebook) Dril
 	dctx, cancel := context.WithTimeout(ctx, s.drills.timeout)
 	defer cancel()
 	start := time.Now()
-	rep, derr := backup.Drill(dctx, backup.DrillOptions{Dir: dir, Manifest: m, Key: key, Log: s.log})
+	signer := s.backupSigner()
+	defer signer.Zero()
+	rep, derr := backup.Drill(dctx, backup.DrillOptions{Dir: dir, Manifest: m, Key: key, Signer: signer, Log: s.log})
 	res.Millis = time.Since(start).Milliseconds()
-	res.Checks, res.Files = len(rep.Checks), rep.Files
+	res.Checks, res.Files, res.Auth = len(rep.Checks), rep.Files, rep.Auth
 	for _, c := range rep.Checks {
 		if !c.Pass {
 			res.Failed++

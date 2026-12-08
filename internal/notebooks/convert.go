@@ -50,7 +50,7 @@ type convUnit struct {
 // trashed notes and resource blobs. The notebook's key must already be
 // unlocked in the keyring. Blobs on a remote (S3) store are not local
 // files and are out of scope.
-func conversionUnits(l Layout, encrypt bool) ([]convUnit, error) {
+func conversionUnits(l Layout, encrypt bool, signer *backup.Signer) ([]convUnit, error) {
 	var units []convUnit
 	// state.db first: its sealed paths are looked up in both forms until
 	// the pass reaches them, so no content lock is missed meanwhile.
@@ -198,7 +198,7 @@ func conversionUnits(l Layout, encrypt bool) ([]convUnit, error) {
 					return changed, err
 				}
 				// The file changed on disk: its recorded hash follows.
-				return true, backup.RefreshManifestFor(l.Backups(), name)
+				return true, backup.RefreshManifestFor(l.Backups(), name, signer)
 			}})
 		}
 	}
@@ -224,6 +224,14 @@ func conversionUnits(l Layout, encrypt bool) ([]convUnit, error) {
 // cancelled or crashed is resumed by simply running it again; in between,
 // the notebook stays fully readable because readers accept either form.
 func ConvertNotebook(ctx context.Context, l Layout, encrypt bool, onProgress func(Progress)) (ConvertResult, error) {
+	return ConvertNotebookSigned(ctx, l, encrypt, nil, onProgress)
+}
+
+// ConvertNotebookSigned is ConvertNotebook for a server with a backup
+// signing key: a conversion rewrites backup files, so the signed backup
+// manifests that name them are signed again with signer. With a nil signer
+// (or another key) those signatures are dropped, not left to fail.
+func ConvertNotebookSigned(ctx context.Context, l Layout, encrypt bool, signer *backup.Signer, onProgress func(Progress)) (ConvertResult, error) {
 	if st := crypt.Keys.Lookup(l.Vault()); st.Key == nil {
 		return ConvertResult{}, crypt.ErrLocked
 	}
@@ -234,7 +242,7 @@ func ConvertNotebook(ctx context.Context, l Layout, encrypt bool, onProgress fun
 			return ConvertResult{}, err
 		}
 	}
-	units, err := conversionUnits(l, encrypt)
+	units, err := conversionUnits(l, encrypt, signer)
 	if err != nil {
 		return ConvertResult{}, err
 	}

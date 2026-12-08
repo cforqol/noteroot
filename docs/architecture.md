@@ -793,9 +793,50 @@ reads one and `LatestManifest` finds the newest in a backups directory. The
 manifest itself is never encrypted: enabling or disabling notebook encryption
 converts the backup files in place, leaves manifest files readable, and calls
 `backup.RefreshManifestFor` to update the recorded hashes of every converted
-backup file. The manifest is not uploaded to S3 yet. Signing it with an HMAC
-(#265) and offsite shipping (#267) are separate tickets; scheduled drills are
-described below (#266).
+backup file. The manifest is not uploaded to S3 yet. Offsite shipping (#267)
+is a separate ticket; scheduled drills are described below (#266), and manifest
+signing in the next paragraph (#265).
+
+*Authenticated manifest* (`internal/backup/sign.go`, `internal/config/signingkey.go`,
+#265). The sha256 values in a manifest only catch accidental damage: someone
+who can write the backup directory can change a file and rewrite its hash. A
+dedicated backup signing key closes that. Each manifest is signed with
+HMAC-SHA256 using a key that is separate from the note encryption keys and from
+the authentication secrets. The key comes from `NOTEROOT_BACKUP_SIGNING_KEY`
+(the key text, at least 32 bytes; create one with `openssl rand -hex 32`) or
+`NOTEROOT_BACKUP_SIGNING_KEY_FILE` (a path to a file holding the key, for a
+secret store mount; one trailing newline is trimmed). Setting both is an
+error, and a key shorter than 32 bytes is refused at startup with an error that
+names the variable and never the key. The key is read from config into process
+memory like the S3 secret; each use makes a private copy that is zeroed after
+use. It is never logged, never written to a backup or manifest, and never
+returned by an API.
+
+Without a key, backups still run and none is refused: the manifest is written
+without an HMAC and the server logs one warning per backup run (a manual backup
+or a scheduled sweep).
+
+The manifest JSON gains two optional fields:
+
+- `keyId`: the first 8 bytes of a domain-separated sha256 of the key, in hex.
+  It is never key material and tells a rotated key apart.
+- `hmac`: hex HMAC-SHA256 over the canonical manifest JSON with the `hmac`
+  field empty, behind a fixed domain prefix. It covers the file names, both
+  sha256 hashes, `createdAt`, the errors and `keyId`.
+
+For an encrypted notebook the manifest is signed after the files are sealed, so
+the HMAC covers the ciphertext hashes. Encryption convert and decrypt rewrite
+backup files and so update their manifests: a signed manifest is signed again
+when the configured key is the one that signed it; otherwise (no key, or
+another key) the signature is dropped and the manifest reads as
+`unauthenticated` rather than as a forgery.
+
+What it does not do: the HMAC authenticates the manifest, so an attacker who
+can write the backup directory but does not hold the key cannot forge a
+manifest that verifies. An attacker who holds the key can. Rotating the key
+makes backups signed with the old key read as `mismatch` under the new one (the
+key id differs, but the report deliberately does not reveal it); keep the old
+key to verify older backups, or accept that they read as `mismatch`.
 
 *Restore drill* (`internal/backup/drill.go`, #264). `noteroot backup-drill
 <notebook-dir> [--manifest <file>] [--password-file <file>]` proves a saved
@@ -803,6 +844,8 @@ backup can be restored. It restores into a new temporary directory, removed on
 every path including failure, and runs these checks in order, printing each as
 pass or fail with a reason code and its timing:
 
+- `manifest-signature` (first; runs only for a signed manifest when a key is
+  configured): verifies the HMAC. See the authentication states below.
 - `bundle-file`: the bundle named by the manifest exists.
 - `bundle-hash`: its sha256 matches the manifest.
 - `bundle-decrypt` (sealed backups only).
@@ -818,8 +861,26 @@ pass or fail with a reason code and its timing:
 Failure reason codes: `file_missing`, `manifest_incomplete` (also a manifest
 path that leaves the backup directory), `hash_mismatch`, `needs_key`,
 `decrypt_failed`, `bundle_invalid`, `clone_failed`, `fsck_failed`,
-`names_unrecoverable`, `state_invalid`. A failed bundle check does not hide a
-state failure: the state checks still run. Exit status is 0 when every check
+`names_unrecoverable`, `state_invalid`, `signature_mismatch`. A failed bundle
+check does not hide a state failure: the state checks still run. A
+`signature_mismatch` is the exception: the drill fails at once, runs no
+further checks and reveals nothing else. A forged hash in the manifest is a
+`signature_mismatch`; a changed backup file under an honest manifest stays
+`hash_mismatch`.
+
+The report states how far the manifest can be trusted, one of:
+
+- `signed`: the HMAC verifies.
+- `unauthenticated`: no HMAC (an old backup, or one taken without a key). Only
+  the sha256 hashes were checked. Reported, not a failure.
+- `unverified`: signed, but no key is configured. Reported, not a failure; a
+  warning is logged.
+- `mismatch`: the HMAC does not verify (the manifest changed, the HMAC
+  changed, or the key is wrong). The drill fails.
+
+`noteroot backup-drill` prints this as its first line, `manifest: signed`,
+`unauthenticated`, `unverified` or `mismatch`, and reads the key from the same
+two variables as the server. Exit status is 0 when every check
 passes, 1 on a failure or when the drill cannot run, 2 on a usage error.
 Without `--manifest` the newest manifest in the notebook's backups is used; a
 bare file name is looked up in that directory. For an encrypted notebook the
@@ -845,7 +906,8 @@ in flight without recording a failure. Bounds:
 
 The result per notebook is kept in memory only, so a restart shows `not_run`
 until the next run. Fields: `at`, `status`, `reason`, `backup` (the manifest
-file name), `checks`, `failed`, `files`, `millis`. Statuses:
+file name), `auth` (`signed`, `unauthenticated`, `unverified` or `mismatch`),
+`checks`, `failed`, `files`, `millis`. Statuses:
 
 - `pass`: every check passed.
 - `fail`: the reason is the first failing check's reason code, or
