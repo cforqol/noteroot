@@ -65,6 +65,21 @@ services:
       NOTEROOT_S3_PATH_STYLE: ${NOTEROOT_S3_PATH_STYLE:-false}
       # How long presigned upload/read URLs are valid (Go duration). Default: 15m.
       NOTEROOT_S3_PRESIGN_TTL: ${NOTEROOT_S3_PRESIGN_TTL:-}
+      # true = keep every notebook's notes in the object store (needs the
+      # S3 settings above; off by default, so S3 holds attachments and
+      # offsite backups only).
+      NOTEROOT_S3_NOTES: ${NOTEROOT_S3_NOTES:-false}
+
+      # Scheduled backups and restore drills (Go durations, e.g. "24h";
+      # empty or 0 = off). With S3 configured each scheduled backup is also
+      # shipped to the bucket.
+      NOTEROOT_BACKUP_SCHEDULE: ${NOTEROOT_BACKUP_SCHEDULE:-}
+      NOTEROOT_DRILL_SCHEDULE: ${NOTEROOT_DRILL_SCHEDULE:-}
+      # Key that signs backup manifests (at least 32 bytes), a dedicated
+      # secret, never the encryption keys. Prefer the _FILE form with a
+      # Docker secret over the plain value.
+      NOTEROOT_BACKUP_SIGNING_KEY: ${NOTEROOT_BACKUP_SIGNING_KEY:-}
+      NOTEROOT_BACKUP_SIGNING_KEY_FILE: ${NOTEROOT_BACKUP_SIGNING_KEY_FILE:-}
     volumes:
       # Create the data directory before first start so Docker doesn't
       # create it root-owned: mkdir -p data
