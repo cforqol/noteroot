@@ -46,6 +46,12 @@ var migrations = []string{
 	// indexes keep that lookup independent of the total number of links.
 	`CREATE INDEX IF NOT EXISTS links_target ON links(target);
 	CREATE INDEX IF NOT EXISTS links_to_path ON links(to_path);`,
+	// SimHash of the body, NULL for a note too short to have one. Clearing
+	// docs/docs_fts makes the next Update re-read every note, which
+	// backfills the column for indexes built before it.
+	`ALTER TABLE docs ADD COLUMN simhash INTEGER;
+	DELETE FROM docs;
+	DELETE FROM docs_fts;`,
 }
 
 func Migrate(ctx context.Context, db *sql.DB) error {

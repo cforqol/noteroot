@@ -572,6 +572,7 @@ type doc struct {
 	links   []markdown.Wikilink // parsed by the same extension that renders them
 	mtime   int64
 	size    int64
+	simhash sql.NullInt64 // fingerprint of the body; NULL when too short
 }
 
 func listNotes(v *vault.Vault) ([]*vault.Node, error) {
@@ -625,6 +626,10 @@ func readOne(v *vault.Vault, n *vault.Node) (doc, bool) {
 		title = strings.TrimSuffix(path.Base(rel), ".md")
 	}
 	aliases := frontmatter.Strings(parsed.Meta, "aliases")
+	var fp sql.NullInt64
+	if h, ok := SimHash(string(parsed.Body)); ok {
+		fp = sql.NullInt64{Int64: int64(h), Valid: true}
+	}
 	return doc{
 		path:    rel,
 		title:   title,
@@ -636,13 +641,14 @@ func readOne(v *vault.Vault, n *vault.Node) (doc, bool) {
 		links:   markdown.ExtractWikilinks(parsed.Body),
 		mtime:   n.ModTime,
 		size:    n.Size,
+		simhash: fp,
 	}, true
 }
 
 func insertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO docs(path, title, id, aliases, mtime, size) VALUES (?, ?, ?, ?, ?, ?)`,
-		d.path, d.title, d.id, d.aliases, d.mtime, d.size); err != nil {
+		`INSERT INTO docs(path, title, id, aliases, mtime, size, simhash) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		d.path, d.title, d.id, d.aliases, d.mtime, d.size, d.simhash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -655,9 +661,9 @@ func insertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
 
 func upsertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO docs(path, title, id, aliases, mtime, size) VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(path) DO UPDATE SET title=excluded.title, id=excluded.id, aliases=excluded.aliases, mtime=excluded.mtime, size=excluded.size`,
-		d.path, d.title, d.id, d.aliases, d.mtime, d.size); err != nil {
+		`INSERT INTO docs(path, title, id, aliases, mtime, size, simhash) VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(path) DO UPDATE SET title=excluded.title, id=excluded.id, aliases=excluded.aliases, mtime=excluded.mtime, size=excluded.size, simhash=excluded.simhash`,
+		d.path, d.title, d.id, d.aliases, d.mtime, d.size, d.simhash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM docs_fts WHERE path = ?`, d.path); err != nil {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,9 +80,9 @@ func TestTags_migrationBackfillsExistingIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate an index.db written before the doc_tags table existed.
-	for _, q := range []string{`DROP TABLE doc_tags`, `DELETE FROM schema_version WHERE version >= ?`} {
+	for _, q := range []string{`DROP TABLE doc_tags`, `ALTER TABLE docs DROP COLUMN simhash`, `DELETE FROM schema_version WHERE version >= ?`} {
 		args := []any{}
-		if q[0] == 'D' && q[1] == 'E' {
+		if strings.HasPrefix(q, "DELETE") {
 			args = append(args, docTagsMigration)
 		}
 		if _, err := idx.db.ExecContext(ctx, q, args...); err != nil {

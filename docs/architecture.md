@@ -185,6 +185,13 @@ that is out of scope here and remains a follow-up to the #137 refresh
 throttle, which only skips the whole walk within its 2 s TTL. No API
 response changes; encrypted/locked behaviour is unchanged.
 
+**Near-duplicate fingerprints in the index** (#261, refs #43) — index schema
+migration 8 (in `index.db`, not the `state.db` migration of the same number)
+adds `docs.simhash INTEGER`, which is NULL when the note is too short to
+fingerprint. Like migration 5 it is forward-only and clears `docs` and
+`docs_fts`, so the next `Update` re-reads every note and backfills the column.
+See section 7 for what is computed.
+
 **Tags from the index** (#138, refs #26) — `GET /n/{slug}/tags` no longer
 scans note files. The index has a `doc_tags(path, tag)` table (migration 5,
 which clears `docs`/`docs_fts` so the next `Update` re-reads every note and
@@ -392,9 +399,39 @@ instead. Runs at most meaningfully once per `state.db` rebuild.
 
 ## 7. Dedup
 
-Media: exact by `blob_sha`, notebook-scoped. Text: SimHash,
-detect-don't-merge (planned). Canonicalization is explicit and keeps
-originals in git.
+Media: exact by `blob_sha`, notebook-scoped. Text: SimHash fingerprints,
+detect and report only. Notes are never merged, rewritten or deleted
+automatically; canonicalization is explicit and keeps originals in git.
+
+### Near-duplicate notes (#261, parent #43)
+
+What exists now is the fingerprint layer in `internal/index`
+(`simhash.go`); there is no endpoint and no UI yet (#262, #263).
+
+- `SimHash(text)` returns a 64-bit SimHash. The text is lowercased and split
+  into words made of letters and digits; the features are 3-word shingles,
+  each hashed with FNV-1a 64. A text with fewer than `MinWords` (20) words
+  has no fingerprint (reported as none), because short notes give noisy
+  matches.
+- `Hamming(a, b)` is the number of differing bits. `NearDistance` is 10: two
+  notes are near-duplicates when their distance is at most this. The
+  threshold rests on the distribution: unrelated texts sit near 32 of 64
+  bits, while a few edited words stay well under 10.
+- `Index.Fingerprints(ctx)` returns a map from note path to fingerprint,
+  read from the `docs.simhash` column (see "Near-duplicate
+  fingerprints in the index" above; NULL rows are left out).
+- `readOne` computes the fingerprint from the frontmatter-stripped body, so
+  metadata edits do not change it. `Update` recomputes only changed notes,
+  and a full `Build` yields the same fingerprints as incremental `Update`;
+  both properties are tested.
+- Cost: about 0.27 ms per 400-word note. The one-note `Update` benchmark on
+  3000 notes is about 38 ms in total, so fingerprinting does not change the
+  refresh cost noticeably.
+- Encrypted notebooks use the same code on their in-memory index, which is
+  freed on lock. No note text or note names are logged.
+
+Later steps (#262, #263) will expose the pairs for review. Even then the
+feature only reports candidates; the user decides what to do with them.
 
 ## 8. Editor
 
