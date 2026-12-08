@@ -25,6 +25,11 @@ const (
 	// data has no vault-derived source, and state.db's rebuild path
 	// (ADR 0002) wipes everything that isn't reconstructible.
 	FolderPrefsFile = "folder-prefs.json"
+
+	// CollectionsFile holds the notebook's saved searches (#40). Like
+	// the folder preferences it has no vault-derived source, so it is a
+	// file rather than a state.db table.
+	CollectionsFile = "collections.json"
 )
 
 const (
@@ -50,6 +55,7 @@ func (l Layout) PlatformDB() string  { return filepath.Join(l.root, AppDir, Plat
 func (l Layout) Backups() string     { return filepath.Join(l.root, AppDir, BackupsDir) }
 func (l Layout) Plugins() string     { return filepath.Join(l.root, AppDir, PluginsDir) }
 func (l Layout) FolderPrefs() string { return filepath.Join(l.root, AppDir, FolderPrefsFile) }
+func (l Layout) Collections() string { return filepath.Join(l.root, AppDir, CollectionsFile) }
 
 // Transfers holds in-progress resumable import/export job state
 // (staged upload bytes, built-but-undownloaded export archives). Nothing

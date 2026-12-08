@@ -106,7 +106,9 @@ consequences for design decisions elsewhere.
     preferences file (`.notebook/folder-prefs.json`) names folders and is
     sealed with the notebook key; a locked notebook answers 423 for it,
     never an empty list; enable seals an existing file, decrypt restores it
-    (found by the #211 sweep).
+    (found by the #211 sweep). The saved-search collections file
+    (`.notebook/collections.json`, #259) holds user-written names and queries
+    and is sealed the same way.
   - *Still visible by design:* the number of notes, bucketed sizes, coarse
     write and commit timing, equal names being visibly equal inside
     `state.db`; plugin and integration config and `platform.db` (webhook

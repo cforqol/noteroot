@@ -115,6 +115,11 @@ value the scope's qualifier is matched against.
 | `DELETE` | `/api/v1/n/{slug}/export/jobs/{id}` | `export:read` | — |
 | `POST` | `/api/v1/n/{slug}/backup` | `backup:write` | — |
 | `GET` | `/api/v1/n/{slug}/backup/drill` | `backup:read` | — |
+| `GET` | `/api/v1/n/{slug}/collections` | `collections:read` | — |
+| `GET` | `/api/v1/n/{slug}/collections/{id}/notes` | `search:read` | — |
+| `POST` | `/api/v1/n/{slug}/collections` | `collections:write` | — |
+| `PATCH` | `/api/v1/n/{slug}/collections/{id}` | `collections:write` | — |
+| `DELETE` | `/api/v1/n/{slug}/collections/{id}` | `collections:write` | — |
 
 Not on this surface, by design: folder create/move/delete (a path-qualified
 scope cannot describe a whole subtree), notebook create/rename/delete,
@@ -256,6 +261,56 @@ notebook (an unlocked encrypted notebook works on its in-memory index), and
 Logging: DEBUG records the notebook slug and counts, WARN records a bad
 parameter, ERROR records an index failure. Paths and titles are never
 logged.
+
+## Collections (saved searches)
+
+A collection (#259, parent #40) is a saved search: per notebook, `{id, name,
+query}`. `id` is 16 hex characters assigned by the server. The same handlers
+serve the session routes `/n/{slug}/collections...` and the bearer routes
+`/api/v1/n/{slug}/collections...` (see the table above). Scopes: listing needs
+`collections:read`; create, patch and delete need `collections:write`;
+evaluating needs `search:read`, not `collections:read`, because it returns
+note text (titles and snippets).
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| `GET` | `/n/{slug}/collections` | — | `200` `{"collections":[{"id","name","query"}]}` |
+| `POST` | `/n/{slug}/collections` | `{name, query}` | `201` the collection; `400` invalid; `409` name taken or too many collections |
+| `PATCH` | `/n/{slug}/collections/{id}` | `{name}` and/or `{query}` | `200` the collection; `400` when neither is given |
+| `DELETE` | `/n/{slug}/collections/{id}` | — | `204`; the notes are untouched |
+| `GET` | `/n/{slug}/collections/{id}/notes[?limit=N]` | — | `200` `{"collection":{...},"query":"...","hits":[{"path","title","snippet","rank"}]}` |
+
+Limits:
+
+- `name`: 1 to 80 characters after trimming, unique per notebook ignoring case
+  (and after trimming). A duplicate answers `409`.
+- `query`: 1 to 500 characters.
+- Neither field may contain control characters.
+- At most 200 collections per notebook; creating one more answers `409`.
+- Unknown JSON fields are rejected with `400`. Request bodies are limited to
+  8 KiB.
+
+Errors: `404` for an unknown notebook or collection. `423`
+`{"code":"encryption_locked"}` for every collections route while an encrypted
+notebook is locked, never an empty list.
+
+**Evaluation.** Membership is by query only. `GET .../{id}/notes` runs the
+same search as `GET /n/{slug}/search` with the stored query and the same
+`limit` (default 50, maximum 200). Notes in any folder can match. No match
+answers `200` with an empty `hits` list. A query that search would reject
+answers the same `400` as search. Notes behind a content lock are dropped from
+`hits`, as in search.
+
+**Storage.** The list is the file `collections.json` in the notebook's app
+directory (`.notebook/`), `{"version":1, ...}`, written atomically. When the
+notebook is encrypted the file is sealed with the notebook key, like
+`folder-prefs.json`. It is not in `state.db`, so it survives a `state.db` or
+index rebuild. A corrupt file, or one with a newer version than the server
+knows, is an error (`500`); it is never read as an empty list.
+
+Logging: INFO `collection created`, `collection updated`, `collection deleted`
+and `collection evaluated` with the notebook slug, the collection id and
+counts only. Names and queries are never logged.
 
 ## Locked notebooks
 

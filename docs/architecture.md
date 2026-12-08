@@ -502,7 +502,13 @@ is held to 100 % Jest coverage:
 Most preferences are per browser (`localStorage`), never server state — the
 exception is per-folder emoji/color, which lives in `.notebook/folder-prefs.json`
 (notebook-scoped, not `state.db` — see ADR 0002), so it's consistent across
-browsers. Layout is
+browsers. Saved-search collections (#259) are likewise notebook-scoped in
+`.notebook/collections.json` (`internal/collections`): `{"version":1,...}`,
+written atomically, sealed with the notebook key when the notebook is
+encrypted, and outside `state.db` so a `state.db` or index rebuild keeps them.
+A corrupt or newer-version file is an error (HTTP 500), never an empty list.
+A collection is `{id, name, query}` and holds no note list: its notes come from
+running the query through search (see [api.md](api.md)). Layout is
 CSS-only: `body[data-tree=left|right|hidden]` selects the grid, and below
 720 px the tree becomes an off-canvas drawer (`body.tree-open`). The status
 bar reads the textarea live; vim.wasm exposes no buffer, cursor or selection
@@ -1001,7 +1007,10 @@ from the headers without the manifest (duplicates become
 emoji/color preferences file (`.notebook/folder-prefs.json`, `internal/folderprefs`)
 names folders, so in an encrypted notebook it is sealed with the notebook
 key: a locked notebook answers 423 for it, never an empty list; enable seals
-an existing file and decrypt restores it (found by the #211 sweep). Plugin KV
+an existing file and decrypt restores it (found by the #211 sweep). The saved-search
+collections file (`.notebook/collections.json`, `internal/collections`, #259) is
+sealed the same way, because names and queries can hold note words: locked
+means 423, never an empty list. Plugin KV
 values and integration config can hold whatever a plugin or integration
 stores, including paths; that is out of scope, as is the offline cache of an
 unlocked browser. The name-leak sweep that guards all this is described in

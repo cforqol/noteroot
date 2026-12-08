@@ -77,6 +77,17 @@ func conversionUnits(l Layout, encrypt bool) ([]convUnit, error) {
 			return crypt.ConvertFile(l.FolderPrefs(), k, enc)
 		}})
 	}
+	// The collections name and query the notebook's content: sealed too.
+	if _, err := os.Stat(l.Collections()); err == nil {
+		units = append(units, convUnit{"collections", func(enc bool) (bool, error) {
+			k, err := crypt.Keys.Lookup(l.Vault()).Require()
+			if err != nil {
+				return false, err
+			}
+			defer k.Zero()
+			return crypt.ConvertFile(l.Collections(), k, enc)
+		}})
+	}
 	v := vault.Open(l.Vault())
 	// Notes. Encrypting moves each plain-named note to an opaque id; a
 	// decrypt moves the indexed notes back to their names. Both batch the

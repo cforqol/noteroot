@@ -92,6 +92,7 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 ### Search
 
 - Per-notebook FTS5 search index with incremental updates, ranked snippets, and a search box in the UI (a search dialog on phones)
+- Saved-search collections (#259, parent #40): a notebook keeps named saved searches (`GET`/`POST /n/{slug}/collections`, `PATCH`/`DELETE .../{id}`, `GET .../{id}/notes`; bearer scopes `collections:read`/`collections:write`, and `search:read` to evaluate). A collection is only a name and a query; its notes are whatever the query finds now, from any folder. Stored in `.notebook/collections.json`, outside `state.db`, so it survives an index rebuild; sealed with the notebook key when the notebook is encrypted. See [api.md](docs/api.md)
 
 ### Editor
 
@@ -207,6 +208,7 @@ noteroot-data/                       # NOTEROOT_DATA_DIR
             ├── plugins/             # Lua plugins (plugin.toml + plugin.lua)
             ├── integrations/        # outbound webhook configs
             ├── hooks/               # inbound webhook configs
+            ├── collections.json     # saved-search collections (sealed if encrypted)
             ├── state.db
             ├── index.db
             └── platform.db          # kv, secrets, audit, API tokens (secrets live only here)
