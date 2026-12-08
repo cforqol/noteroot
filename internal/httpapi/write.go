@@ -46,7 +46,11 @@ func (s *Server) putNote(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, slug, rel) {
 		return
 	}
-	v := vault.Open(nb.Layout.Vault())
+	v, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, vault.MaxReadBytes+1))
 	if err != nil {

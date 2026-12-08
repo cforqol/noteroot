@@ -59,6 +59,11 @@ type Config struct {
 	S3SSE string
 	// S3SSEKeyID is the KMS key ID used when S3SSE is "aws:kms". Empty = AWS-managed key.
 	S3SSEKeyID string
+	// S3Notes is the explicit opt-in (NOTEROOT_S3_NOTES, off by default) to
+	// keep every notebook's notes in the object store (#251). Without it S3
+	// holds attachments and backups only, so an upgrade never changes where
+	// notes are written.
+	S3Notes bool
 
 	// Karakeep integration. When KarakeepURL and KarakeepKey are both set,
 	// the proxy endpoint is active and the editor archives pasted URLs automatically.
@@ -199,6 +204,7 @@ func Load() (Config, error) {
 		S3PresignTTL: env("NOTEROOT_S3_PRESIGN_TTL", ""),
 		S3SSE:        env("NOTEROOT_S3_SSE", ""),
 		S3SSEKeyID:   env("NOTEROOT_S3_SSE_KEY_ID", ""),
+		S3Notes:      envBool("NOTEROOT_S3_NOTES", false),
 
 		KarakeepURL: env("NOTEROOT_KARAKEEP_URL", ""),
 		KarakeepKey: env("NOTEROOT_KARAKEEP_KEY", ""),
@@ -323,6 +329,9 @@ func Load() (Config, error) {
 	}
 	if set > 0 && set != len(s3Fields) {
 		return c, fmt.Errorf("NOTEROOT_S3_* must be set together (got %d of %d)", set, len(s3Fields))
+	}
+	if c.S3Notes && set == 0 {
+		return c, fmt.Errorf("NOTEROOT_S3_NOTES needs the NOTEROOT_S3_* settings")
 	}
 	return c, nil
 }

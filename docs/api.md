@@ -414,6 +414,25 @@ When the schedule is set, `GET /readyz` also carries a `restore_drill` object
 with `status`, `reason` and `at`: the worst status across notebooks, without
 notebook names. Without the schedule the field is absent.
 
+### Note writes with the object store opt-in
+
+With `NOTEROOT_S3_NOTES` (#251) every note write (PUT note, plugin note write,
+tar import, archive import; not dry runs) reaches the object store before the
+local file changes. The store start check runs at the first note write. A
+refusal answers `423` with `code` `store_mismatch`, `marker_missing`,
+`marker_corrupt` or `marker_unsupported` and writes nothing; other failures
+answer `503` (unavailable), `504` (timeout) or `502` (access denied). No
+response names an endpoint or key. A refusal is not cached, so the next write
+retries. Start check errors that are not a refusal (for example an unreadable
+remembered store id) answer 503, 504 or 502 like any storage failure; the check
+is bounded by the default write timeout. Not covered yet: rename, move, delete
+and trash (#247, #249); restore from trash and any other non-write operation
+(not written through; #247, #249); converting a notebook to or from encryption
+(does not touch the object store: objects written before a conversion stay as
+they were, and the move to opaque id keys leaves the old name-keyed objects
+behind; tracked with the consistency work in #249). Without the opt-in none of
+this applies.
+
 ### Offsite backup status
 
 With S3 configured (the existing `NOTEROOT_S3_*` settings) the scheduled backup

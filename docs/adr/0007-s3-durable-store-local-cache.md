@@ -187,6 +187,26 @@ and nothing is gated.
 | #233 | multi-instance: writer lease, shared cache, sessions, locks (future) |
 | #46 | reuse key scheme and marker; shipped in #267 (scheduled backups only, key scheme `<store>/<notebook>/backups/`, marker and `s3-store-id` shared with #251) |
 
+## Status of note writes (#251)
+
+Note writes go to the object store first only with the server-level opt-in
+`NOTEROOT_S3_NOTES` (off by default; owner proposal on #251, confirmation
+pending). Covered: PUT note, plugin note write, tar import, archive import
+(dry runs excluded), at `<store id>/<notebook slug>/vault/<note path>` or the
+opaque id key, before the local file changes. The #228 start check runs at the
+first note write and refusals answer 423 (`store_mismatch`, `marker_missing`,
+`marker_corrupt`, `marker_unsupported`). Start check errors that are not a
+refusal (for example an unreadable remembered store id) answer 503, 504 or 502
+like any storage failure; the check is bounded by the default write timeout.
+Not covered yet: rename, move, delete, trash (#247, #249), restore from trash
+and any other non-write operation (not written through; #247, #249),
+converting a notebook to or from encryption (does not touch the object store:
+objects written before a conversion stay as they were, and the move to opaque
+id keys leaves the old name-keyed objects behind; tracked with the consistency
+work in #249), cold-cache reads (#248), startup probe (#236), read-only banner
+(#231). Without the opt-in S3 holds attachments and offsite backups
+only.
+
 ## Open points
 
 - Defaults for N, M and the backoff, to be tuned in #231.

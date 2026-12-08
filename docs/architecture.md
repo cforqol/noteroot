@@ -928,6 +928,30 @@ schedule is set; it reports the worst status across notebooks and names no
 notebook. Logs carry the notebook slug, status, reason, counts and timings
 only.
 
+*Notes in the object store* (`internal/httpapi/notes_remote.go`, #251). Opt-in
+by `NOTEROOT_S3_NOTES` (server config `S3Notes`, off by default; refused at
+start without the `NOTEROOT_S3_*` settings; owner proposal on #251,
+confirmation pending). With it, every note write (PUT note, plugin note
+write, tar import, archive import; dry runs excluded) goes to the object store
+first, at `<store id>/<notebook slug>/vault/<note path>` (plain notebook) or
+the opaque id key, and only then changes the local file; the local vault is
+the cache. Without it S3 holds attachments and offsite backups only and no
+note causes an object store call. The start check (`objstore.Resolve`, #228)
+runs at the first note write; the store id is the data directory file
+`s3-store-id`, shared with offsite backups. A refusal answers 423 with code
+`store_mismatch`, `marker_missing`, `marker_corrupt` or `marker_unsupported`
+and writes nothing; unavailable is 503, timeout 504, access denied 502, with
+no endpoint or key in the response. A refusal is not cached. Start check errors
+that are not a refusal (for example an unreadable remembered store id) answer
+503, 504 or 502 like any storage failure; the check is bounded by the default
+write timeout. Not covered yet: rename, move, delete and trash writes (#247,
+#249), restore from trash and any other non-write operation (not written
+through; #247, #249), converting a notebook to or from encryption (does not
+touch the object store: objects written before a conversion stay as they were,
+and the move to opaque id keys leaves the old name-keyed objects behind;
+tracked with the consistency work in #249), reads on a cold cache (#248), the
+startup probe (#236), the read-only banner (#231).
+
 *Offsite shipping* (`internal/backup/offsite.go`, `internal/httpapi/offsite.go`,
 #267, parent #46). When S3 is configured (the existing `NOTEROOT_S3_*`
 settings; no new setting), the scheduled sweep (`NOTEROOT_BACKUP_SCHEDULE`)

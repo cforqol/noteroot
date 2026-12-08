@@ -86,6 +86,8 @@ type Server struct {
 	stopDrill  func()
 	drills     drillStore
 	offsite    offsiteStore
+	// notesRemote is the object store of the S3-primary note mode (#251).
+	notesRemote notesRemote
 
 	// Encryption at rest (#93): conversion jobs, and the KDF parameter
 	// source (swapped for a cheap one in tests).

@@ -588,6 +588,14 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Apply the note.
+	if !dryRun {
+		wv, err := s.vaultForWrite(r.Context(), nb)
+		if err != nil {
+			s.vaultError(w, r, err)
+			return
+		}
+		v = wv
+	}
 	if noteIdx >= 0 {
 		existing, readErr := v.Read(validNote.path)
 		if readErr == nil && sha256Hex(existing) == validNote.sha {
@@ -938,6 +946,12 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 	}
 
 	// Apply.
+	wv, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return true
+	}
+	v = wv
 	validIdx := 0
 	for i := range results {
 		if results[i].Status != "" {

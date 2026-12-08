@@ -568,3 +568,24 @@ func TestLoad_drillSchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_s3NotesIsOffByDefaultAndNeedsS3(t *testing.T) {
+	unsetenv(t, "NOTEROOT_S3_NOTES")
+	for _, k := range []string{"NOTEROOT_S3_ENDPOINT", "NOTEROOT_S3_BUCKET", "NOTEROOT_S3_REGION", "NOTEROOT_S3_ACCESS_KEY", "NOTEROOT_S3_SECRET_KEY"} {
+		unsetenv(t, k)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.S3Notes {
+		t.Fatalf("default: %+v %v", cfg.S3Notes, err)
+	}
+	setenv(t, "NOTEROOT_S3_NOTES", "true")
+	if _, err := Load(); err == nil {
+		t.Fatal("the opt-in without S3 must be refused")
+	}
+	for k, v := range map[string]string{"NOTEROOT_S3_ENDPOINT": "http://x", "NOTEROOT_S3_BUCKET": "b", "NOTEROOT_S3_REGION": "r", "NOTEROOT_S3_ACCESS_KEY": "a", "NOTEROOT_S3_SECRET_KEY": "s"} {
+		setenv(t, k, v)
+	}
+	if cfg, err := Load(); err != nil || !cfg.S3Notes {
+		t.Fatalf("opt-in with S3: %v %v", cfg.S3Notes, err)
+	}
+}

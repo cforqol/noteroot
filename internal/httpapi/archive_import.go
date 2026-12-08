@@ -116,6 +116,14 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 	imp := &foreignImport{s: s, r: r, nb: nb, root: root, dryRun: dryRun, index: archiveimport.NewIndex(res.Files),
 		v: vault.Open(nb.Layout.Vault()), taken: map[string]bool{}, shas: map[string]string{}, bad: map[string]string{}}
 	defer imp.close()
+	if !dryRun {
+		wv, err := s.vaultForWrite(r.Context(), nb)
+		if err != nil {
+			s.vaultError(w, r, err)
+			return
+		}
+		imp.v = wv
+	}
 	imp.loadManifest(res.Files)
 
 	var results []archiveNoteResult
