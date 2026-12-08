@@ -123,7 +123,9 @@ async function networkFirstOffline(request) {
     if (lockProtected) {
       const cache = await caches.open(OFFLINE_CACHE);
       await cache.delete(request);
-    } else if (response.ok) {
+    } else if (response.ok && response.status !== 202) {
+      // 202 is a progress answer (tags while the index builds, #222),
+      // not content worth serving offline.
       const cache = await caches.open(OFFLINE_CACHE);
       await cache.put(request, response.clone());
     }

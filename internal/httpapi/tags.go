@@ -8,7 +8,8 @@ import (
 // notebook with the notes carrying it, as {"tags": {"tag": ["a.md"]}}.
 // The answer comes from the search index (doc_tags), refreshed with the
 // same throttle as note open, instead of re-reading and re-parsing every
-// note per request (#138).
+// note per request (#138). While the first build of a large vault is
+// still running it answers 202 with the build's progress (#222).
 func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	nb, ok := s.reg.Get(slug)
@@ -35,9 +36,17 @@ func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("index close failed", "notebook", slug, "err", err)
 		}
 	}()
-	if err := h.Refresh(ctx, v, refreshThrottled); err != nil {
+	st, err := h.RefreshWithin(ctx, v, refreshThrottled)
+	if err != nil {
 		s.log.ErrorContext(ctx, "tags: index refresh failed", "notebook", slug, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "index update failed"})
+		return
+	}
+	if st.Building {
+		// Never a partial list presented as complete (#222): the client
+		// polls until this answers 200.
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusAccepted, map[string]any{"building": true, "indexed": st.Indexed, "total": st.Total})
 		return
 	}
 	tags, err := h.Index().Tags(ctx)

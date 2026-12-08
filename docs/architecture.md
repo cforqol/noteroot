@@ -190,11 +190,40 @@ scans note files. The index has a `doc_tags(path, tag)` table (migration 5,
 which clears `docs`/`docs_fts` so the next `Update` re-reads every note and
 backfills it), read through `Index.Tags(ctx)`. Tags are normalized (trimmed,
 leading `#` stripped, de-duplicated). The old 5000-file cap and 3 s timeout
-are gone, so results are complete; the first request on a large, never-indexed
-vault pays the one-off index build (~17 s measured for 5100 tiny notes).
-A locked encrypted notebook still returns `{"tags":{}}`. Index failures
+are gone, so results are complete. The one-off index build of a large,
+never-indexed vault (~17 s measured for 5100 tiny notes on one machine) no
+longer blocks the first request; see #222 below. A locked encrypted notebook still returns `{"tags":{}}`. Index failures
 return `500` (`index unavailable` / `index update failed`). Benchmark, 3000
 notes: 252 ms → 23 ms.
+
+**Tags without blocking on the first build** (#222) — for a plain notebook,
+`GET /n/{slug}/tags` no longer waits for the first index build. The refresh
+runs in a background goroutine per cached index (`internal/httpapi/indexcache.go`:
+`RefreshWithin`, `buildRun`), detached from the request context and cancelled
+when the cache drops that notebook (rename, delete, encryption change,
+shutdown). The request waits up to 500 ms (`indexCache.wait`); if the build is
+still running it answers `202` with `Retry-After: 1` and
+`{building, indexed, total}` (notes read so far and found, never a partial tag
+list). Later requests join the same run; when it finishes they get `200` with
+the normal body. A failed build returns the existing `500` `index update
+failed` once (the error text stays in the log) and the next request retries.
+Mutations and search call the blocking `Refresh`, so they wait behind a running
+build and nothing is lost; search and note open stay blocking by decision.
+Encrypted notebooks refresh inline as before (no `202`); locked ones still
+return empty tags. The build commits in a single transaction, so stopping
+mid-build leaves no partial rows and the next start re-indexes everything.
+`internal/index` gained `WithProgress(ctx, ProgressFunc)`, called per note by
+`Build` and `Update`. Logs carry the slug and counts only, never note names:
+DEBUG `index build started`, DEBUG `index build progress` at each quarter,
+INFO `index build continuing in background` when the wait expires, INFO
+`index build finished` when it took longer than the wait (else DEBUG), ERROR
+`index build failed`. In the web UI, `listTags` (`web/lib/notes-api.js`) polls
+every second on `202` and the tags panel shows "Indexing notes... X of Y";
+`202` answers are never cached by the page or by `web/sw.js`. Measured with
+5100 tiny notes on one machine: before, the first request blocked 36.5 s and
+returned `200`; after, it answers `202` in 0.6 s and `200` follows at about
+25.7 s total (timings are noisy; the earlier ~17 s figure came from another
+machine). Build speed itself is unchanged.
 
 **Static assets and compression** (#26) — `StaticHandler`
 (`internal/httpapi/static.go`, mounted on `/` in `server.go`) serves the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"noteroot/internal/index"
@@ -38,6 +39,15 @@ type indexCache struct {
 	now func() time.Time
 	ttl time.Duration
 	log *slog.Logger
+
+	// wait is how long RefreshWithin lets a refresh run before it reports
+	// the build as still in progress (#222).
+	wait time.Duration
+	// update runs one index update; tests replace it to inject failures.
+	update func(ctx context.Context, idx *index.Index, v *vault.Vault) error
+	// progressHook, when set, sees every progress report of a background
+	// build; tests use it to hold a build at a known note.
+	progressHook func(done, total int)
 }
 
 type cachedIndex struct {
@@ -45,10 +55,42 @@ type cachedIndex struct {
 	idx    *index.Index
 	dbPath string
 	last   time.Time // last successful refresh
+
+	rm  sync.Mutex // guards run
+	run *buildRun  // the background refresh in flight or just failed
 }
 
+// buildRun is one background refresh. err is written before done closes.
+type buildRun struct {
+	done    chan struct{}
+	err     error
+	cancel  context.CancelFunc
+	indexed atomic.Int64
+	total   atomic.Int64
+	quarter atomic.Int64
+}
+
+// buildStatus is what a caller learns from RefreshWithin: the refresh
+// finished (Building false), or it is still running with its progress.
+type buildStatus struct {
+	Building bool
+	Indexed  int
+	Total    int
+}
+
+// defaultBuildWait keeps a request under one second even when the first
+// build of a large vault takes many (#222).
+const defaultBuildWait = 500 * time.Millisecond
+
 func newIndexCache(log *slog.Logger) *indexCache {
-	return &indexCache{m: map[string]*cachedIndex{}, now: time.Now, ttl: indexRefreshTTL, log: log}
+	return &indexCache{
+		m: map[string]*cachedIndex{}, now: time.Now, ttl: indexRefreshTTL, log: log,
+		wait: defaultBuildWait,
+		update: func(ctx context.Context, idx *index.Index, v *vault.Vault) error {
+			_, err := idx.Update(ctx, v)
+			return err
+		},
+	}
 }
 
 // indexHandle is one request's view of an index. Close releases it; for a
@@ -102,8 +144,7 @@ func (c *indexCache) open(ctx context.Context, nb *notebooks.Notebook) (*indexHa
 func (h *indexHandle) Refresh(ctx context.Context, v *vault.Vault, mode refreshMode) error {
 	e := h.entry
 	if e == nil {
-		_, err := h.idx.Update(ctx, v)
-		return err
+		return h.c.update(ctx, h.idx, v)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -111,11 +152,124 @@ func (h *indexHandle) Refresh(ctx context.Context, v *vault.Vault, mode refreshM
 		h.c.log.DebugContext(ctx, "index cache refresh skipped", "notebook", h.slug, "age_ms", h.c.now().Sub(e.last).Milliseconds())
 		return nil
 	}
-	if _, err := h.idx.Update(ctx, v); err != nil {
+	if err := h.c.update(ctx, h.idx, v); err != nil {
 		return err
 	}
 	e.last = h.c.now()
 	return nil
+}
+
+// RefreshWithin is Refresh that gives up waiting: the refresh runs in the
+// background, detached from ctx so a dropped request does not abort a long
+// build, and the call returns once it finishes or after the cache's wait,
+// whichever comes first. A call that finds a run in flight joins it.
+// A run that failed reports its error to the next caller once and is then
+// forgotten, so the call after that retries. Uncached (encrypted) handles
+// refresh inline.
+func (h *indexHandle) RefreshWithin(ctx context.Context, v *vault.Vault, mode refreshMode) (buildStatus, error) {
+	e := h.entry
+	if e == nil {
+		return buildStatus{}, h.Refresh(ctx, v, mode)
+	}
+	run, err := h.joinOrStart(ctx, v, mode)
+	if err != nil {
+		return buildStatus{}, err
+	}
+	timer := time.NewTimer(h.c.wait)
+	defer timer.Stop()
+	select {
+	case <-run.done:
+		return buildStatus{}, h.consume(run)
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	select {
+	case <-run.done: // finished while the timer fired
+		return buildStatus{}, h.consume(run)
+	default:
+	}
+	h.c.log.InfoContext(ctx, "index build continuing in background", "notebook", h.slug,
+		"indexed", run.indexed.Load(), "total", run.total.Load())
+	return buildStatus{Building: true, Indexed: int(run.indexed.Load()), Total: int(run.total.Load())}, nil
+}
+
+// consume forgets a finished run and returns its error.
+func (h *indexHandle) consume(run *buildRun) error {
+	e := h.entry
+	e.rm.Lock()
+	if e.run == run {
+		e.run = nil
+	}
+	e.rm.Unlock()
+	return run.err
+}
+
+// joinOrStart returns the run in flight, or starts one. A finished failed
+// run is reported as its error and cleared.
+func (h *indexHandle) joinOrStart(ctx context.Context, v *vault.Vault, mode refreshMode) (*buildRun, error) {
+	e := h.entry
+	e.rm.Lock()
+	defer e.rm.Unlock()
+	if run := e.run; run != nil {
+		select {
+		case <-run.done:
+			e.run = nil
+			if run.err != nil {
+				return nil, run.err
+			}
+		default:
+			return run, nil
+		}
+	}
+	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	run := &buildRun{done: make(chan struct{}), cancel: cancel}
+	rctx = index.WithProgress(rctx, h.progressFunc(rctx, run))
+	e.run = run
+	h.c.log.DebugContext(ctx, "index build started", "notebook", h.slug)
+	go h.runBuild(rctx, v, mode, run)
+	return run, nil
+}
+
+func (h *indexHandle) runBuild(ctx context.Context, v *vault.Vault, mode refreshMode, run *buildRun) {
+	defer run.cancel()
+	start := h.c.now()
+	run.err = h.Refresh(ctx, v, mode)
+	e := h.entry
+	e.rm.Lock()
+	if run.err == nil && e.run == run {
+		e.run = nil
+	}
+	e.rm.Unlock()
+	dur := h.c.now().Sub(start)
+	attrs := []any{"notebook", h.slug, "indexed", run.indexed.Load(), "total", run.total.Load(), "dur_ms", dur.Milliseconds()}
+	switch {
+	case run.err != nil:
+		h.c.log.ErrorContext(ctx, "index build failed", append(attrs, "err", run.err)...)
+	case dur > h.c.wait:
+		h.c.log.InfoContext(ctx, "index build finished", attrs...)
+	default:
+		h.c.log.DebugContext(ctx, "index build finished", attrs...)
+	}
+	close(run.done)
+}
+
+// progressFunc records a build's progress and logs a milestone at each
+// quarter; it carries counts only, never note names.
+func (h *indexHandle) progressFunc(ctx context.Context, run *buildRun) index.ProgressFunc {
+	return func(done, total int) {
+		run.indexed.Store(int64(done))
+		run.total.Store(int64(total))
+		if total > 0 {
+			q := int64(done * 4 / total)
+			if q > run.quarter.Load() && q < 4 {
+				run.quarter.Store(q)
+				h.c.log.DebugContext(ctx, "index build progress", "notebook", h.slug, "indexed", done, "total", total)
+			}
+		}
+		if hook := h.c.progressHook; hook != nil {
+			hook(done, total)
+		}
+	}
 }
 
 // drop closes and forgets the cached index for slug (rename, delete,
@@ -132,6 +286,14 @@ func (c *indexCache) dropLocked(slug string) {
 		return
 	}
 	delete(c.m, slug)
+	// A build in flight must end before its database closes under it.
+	e.rm.Lock()
+	run := e.run
+	e.rm.Unlock()
+	if run != nil {
+		run.cancel()
+		<-run.done
+	}
 	if err := e.idx.Close(); err != nil {
 		c.log.Warn("index close failed", "notebook", slug, "err", err)
 	}

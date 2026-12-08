@@ -216,6 +216,7 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 			return Stats{}, err
 		}
 		stats.Files++
+		reportProgress(ctx, stats.Files, len(notes))
 		seen[n.Path] = true
 		prev, ok := known[n.Path]
 		if ok && prev.mtime == n.ModTime && prev.size == n.Size {
@@ -601,6 +602,7 @@ func readAll(ctx context.Context, v *vault.Vault, notes []*vault.Node) ([]doc, S
 			return nil, Stats{}
 		}
 		stats.Files++
+		reportProgress(ctx, stats.Files, len(notes))
 		d, ok := readOne(v, n)
 		if !ok {
 			stats.Skipped++

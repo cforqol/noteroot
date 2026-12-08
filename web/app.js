@@ -605,7 +605,22 @@ async function refreshTags() {
   const mine = slug;
   let tags = {};
   try {
-    ({ tags = {} } = await notesApi.listTags(mine));
+    ({ tags = {} } = await notesApi.listTags(mine, undefined, {
+      // The first build of a large vault takes many seconds (#222): show
+      // how far it is instead of an empty section, and stop polling once
+      // a newer refresh or another notebook took over.
+      onProgress: (p) => {
+        if (seq !== tagsSeq) return;
+        const list = $("tags-list");
+        list.replaceChildren();
+        const msg = document.createElement("p");
+        msg.className = "muted small";
+        msg.setAttribute("role", "status");
+        msg.textContent = `Indexing notes\u2026 ${p.indexed} of ${p.total}`;
+        list.append(msg);
+      },
+      cancelled: () => seq !== tagsSeq || slug !== mine,
+    }));
   } catch (e) {
     // Tags are a convenience: a failed scan just leaves the section
     // empty rather than showing an error — still worth a console

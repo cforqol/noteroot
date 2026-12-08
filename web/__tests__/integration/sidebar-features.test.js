@@ -37,6 +37,8 @@ function resetServer() {
       { name: 'old.md', origPath: 'old.md', deletedAt: 1700000000, expiresAt: 4102444800, html: '<p>trashed body</p><ul><li><input type="checkbox" disabled> task</li></ul>', title: 'Old' },
     ],
     lockedPaths: new Set(),
+    tagBuilds: 0,
+    tags: {},
   };
 }
 
@@ -101,7 +103,12 @@ async function fakeFetch(url, init = {}) {
     }
     case 'GET /n/nb/contentlock': return respond(200, { locked: false, unlocked: true });
     case 'GET /n/nb/encryption': return respond(200, { enabled: false, locked: false, pending: '', job: null });
-    case 'GET /n/nb/tags': return respond(200, { tags: [] });
+    case 'GET /n/nb/tags':
+      if (server.tagBuilds > 0) {
+        server.tagBuilds -= 1;
+        return respond(202, { building: true, indexed: 3, total: 10 });
+      }
+      return respond(200, { tags: server.tags });
     case 'GET /n/nb/folder-prefs': return respond(200, {});
     case 'GET /n/nb/plugins/panels': return respond(200, { panels: [] });
     default: return respond(200, {});
@@ -385,5 +392,18 @@ describe('#144 root folder menu: cache all notes for offline', () => {
     expect(item.textContent).toBe('Cache all notes for offline (you are offline)');
     expect(item.disabled).toBe(true);
     setOnline(true);
+  });
+});
+
+describe('#222 tags while the index builds', () => {
+  test('the tags panel shows build progress, then the tags once the server answers 200', async () => {
+    server.tagBuilds = 1;
+    server.tags = { go: ['a.md'] };
+    await bootApp();
+    await until(() => $('tags-list').textContent.includes('Indexing notes'), 'progress shown');
+    expect($('tags-list').textContent).toBe('Indexing notes\u2026 3 of 10');
+    expect($('tags-list').querySelector('[role=status]')).not.toBeNull();
+    await until(() => qa('#tags-list .tag-item').length === 1, 'tags drawn after the build');
+    expect(requests.filter((r) => r === 'GET /n/nb/tags').length).toBe(2);
   });
 });

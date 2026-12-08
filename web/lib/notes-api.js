@@ -55,7 +55,8 @@ async function request(method, url, { body, headers = {}, offlineCache = false }
   const r = await fetchImpl(url, init);
   syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
-  if (offlineCache) await cacheIfUncontrolled(url, r);
+  // 202 is a progress answer, not content (#222): never mirror it.
+  if (offlineCache && r.status !== 202) await cacheIfUncontrolled(url, r);
   try {
     return await r.json();
   } catch {
@@ -83,9 +84,25 @@ export function getTree(slug, f) {
   return request('GET', `/n/${enc(slug)}/tree`, {}, f);
 }
 
-/** Frontmatter tags: {tags: {tag: [note paths]}}. */
-export function listTags(slug, f) {
-  return request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
+const TAGS_POLL_MS = 1000;
+
+/**
+ * Frontmatter tags: {tags: {tag: [note paths]}}.
+ *
+ * While the server builds the notebook's first index it answers 202 with
+ * {building, indexed, total} (#222). This polls until the real answer
+ * arrives, handing each progress body to `onProgress`. `cancelled()` is
+ * asked before every wait; when it says true the poll ends with an empty
+ * tag map, which the caller must treat as discarded.
+ */
+export async function listTags(slug, f, { onProgress, cancelled, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (;;) {
+    const data = await request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
+    if (!data?.building) return data;
+    onProgress?.(data);
+    if (cancelled?.()) return { tags: {} };
+    await sleep(TAGS_POLL_MS);
+  }
 }
 
 /** Create a notebook: {slug, name, profile}. Slug is lowercase alnum+dash. */

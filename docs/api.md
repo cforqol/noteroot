@@ -178,6 +178,26 @@ exported unchanged. The legacy `resources/<sha>` entries are no longer
 written. `resources.json` (sha, original filename, MIME, size) is still
 included and is read back by archive import.
 
+## Notebook tags (browser API)
+
+`GET /n/{slug}/tags` (#222) answers `200` with the tags body once the
+notebook's index is up to date. On a plain (non-encrypted) notebook whose
+first index build is still running after 500 ms, it answers instead:
+
+```
+202 Accepted
+Retry-After: 1
+{"building": true, "indexed": 1200, "total": 5100}
+```
+
+`indexed` is the number of notes read so far and `total` the number found.
+It never carries a partial tag list. Repeat the request (the web UI polls
+every second); requests join the same build, and the final one answers `200`.
+If the build fails, one request gets `500` `{"error":"index update failed"}`
+and the next one retries. Encrypted notebooks refresh inline and never answer
+`202`; a locked one still returns empty tags. Search and note open are
+unchanged and still wait for the index.
+
 ## Locked notebooks
 
 A content lock (notebook, folder or note password) is a person's gate and
