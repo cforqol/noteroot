@@ -137,6 +137,18 @@ func (k Keyspace) Backup(name string) (string, error) {
 	return k.BackupPrefix() + name, nil
 }
 
+// PlatformPrefix is the prefix every platform.db snapshot of the notebook has.
+func (k Keyspace) PlatformPrefix() string { return k.Prefix() + "platform/" }
+
+// PlatformSnapshot returns the key of the platform.db snapshot called name
+// (one path segment).
+func (k Keyspace) PlatformSnapshot(name string) (string, error) {
+	if !segmentRE.MatchString(name) || strings.Contains(name, "..") {
+		return "", fmt.Errorf("%w: invalid snapshot name", ErrBadKey)
+	}
+	return k.PlatformPrefix() + name, nil
+}
+
 // GitBundle returns the key of the seq-th git bundle ending at head.
 func (k Keyspace) GitBundle(seq int, head string) string {
 	return fmt.Sprintf("%sgit/%06d-%s.bundle", k.Prefix(), seq, head)

@@ -85,8 +85,12 @@ type Server struct {
 	stopGC     func()
 	stopBackup func()
 	stopDrill  func()
-	drills     drillStore
-	offsite    offsiteStore
+	// stopPlatSnap ends the platform.db snapshot loop and takes the final
+	// snapshot (#230); platSnap is its bookkeeping.
+	stopPlatSnap func(context.Context)
+	platSnap     platSnapState
+	drills       drillStore
+	offsite      offsiteStore
 	// reconcileGrace is the age an object needs before the store reconcile
 	// may remove it (#275).
 	reconcileGrace time.Duration
@@ -461,6 +465,17 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.stopGC = s.startGC()
 	s.stopBackup = s.startBackupScheduler()
 	s.stopDrill = s.startDrillScheduler()
+	// A notebook without platform.db (a fresh disk) gets its last snapshot
+	// back before anything opens the file.
+	s.warnPlatSnapNoKey()
+	if s.platSnapUsable() {
+		rctx, rcancel := context.WithTimeout(context.Background(), platRestoreBudget)
+		s.restorePlatformDBs(rctx)
+		rcancel()
+	}
+	// After the restore, whose sweep of leftover temporary copies must not
+	// meet a snapshot in progress.
+	s.stopPlatSnap = s.startPlatformSnapshotScheduler()
 	// Load every notebook's extensions at boot so hooks and
 	// integrations are live before the first mutation reaches them.
 	// Failures log and continue: extensions degrade, notebooks do not.
@@ -557,6 +572,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	if s.plat != nil {
 		s.plat.Close()
+	}
+	// Last: nothing writes platform.db any more.
+	if s.stopPlatSnap != nil {
+		s.stopPlatSnap(ctx)
 	}
 	return err
 }

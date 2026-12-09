@@ -63,6 +63,7 @@ nothing is lost". Single instance only for now (multi-instance: #233).
 <store>/<notebook>/git/<seq>-<head>.bundle   incremental git bundle
 <store>/<notebook>/git/manifest         ordered list of bundles
 <store>/<notebook>/meta/...             folder prefs, notebook.toml
+<store>/<notebook>/platform/snapshot-<UTC stamp>.db   sealed platform.db snapshot (#230)
 <prefix root>/.noteroot-store           marker object (below; fixed key)
 ```
 
@@ -249,6 +250,10 @@ Notebook rename and delete (#279, #280, part of #249; `internal/objstore/move.go
 Built: startup probe (#236), the read-only switch and
 banner (#231, see below). Without the opt-in S3 holds attachments and offsite backups
 only.
+
+## Sealing key for platform.db snapshots (#230)
+
+`platform.db` holds secrets, so snapshots are never stored in plain text. The server-held key is derived (HKDF-SHA256, label `noteroot platform.db snapshot v1`) from `NOTEROOT_BACKUP_SIGNING_KEY`; no new key to manage, but snapshots need S3 and that key. Rotating the signing key makes old snapshots unreadable: restore logs a hint and reports `no_valid_snapshot`. Keep the old key or accept losing the secrets.
 
 ## Open points
 

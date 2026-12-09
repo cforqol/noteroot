@@ -138,6 +138,10 @@ func vacuumInto(ctx context.Context, src, dst string) error {
 	return nil
 }
 
+// VacuumInto writes a consistent snapshot of the SQLite database at src to
+// dst, also when src is a live WAL database. dst must not exist.
+func VacuumInto(ctx context.Context, src, dst string) error { return vacuumInto(ctx, src, dst) }
+
 // sha256File returns the hex sha256 of a file.
 func sha256File(p string) (string, error) {
 	f, err := os.Open(p)
