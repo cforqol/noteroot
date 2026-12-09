@@ -36,6 +36,30 @@ export function describeEncryption(st) {
   return st.namesHidden === false ? `${base} File names are still visible on the server.` : base;
 }
 
+/**
+ * Warning for a notebook whose notes live in the object store (S3 notes
+ * opt-in): the note paths become object keys, readable by whoever operates
+ * the bucket. '' when the server does not say keys are visible (#269).
+ */
+export function describeKeysVisible(st) {
+  if (!st || st.keysVisible !== true) return '';
+  const what = 'Note names, folder structure and sizes are stored as object keys that whoever operates the storage bucket can read.';
+  if (st.enabled) {
+    if (st.pending) return `${what} Resume the unfinished run to finish hiding them.`;
+    const how = st.locked ? 'Unlock this notebook, then use Hide file names' : 'Use Hide file names';
+    return `${what} ${how} to hide the names and folders.`;
+  }
+  return `${what} Encrypting this notebook hides the names and folders; approximate sizes stay visible.`;
+}
+
+/** Shows the keys warning in its element, or hides the element when there is none. */
+export function applyKeysWarning(el, st) {
+  if (!el) return;
+  const text = describeKeysVisible(st);
+  el.textContent = text;
+  el.hidden = !text;
+}
+
 /** Progress / outcome line for a conversion job, '' when there is none. */
 export function describeJob(job) {
   if (!job) return '';

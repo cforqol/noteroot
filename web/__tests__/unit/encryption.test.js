@@ -4,7 +4,7 @@ import {
   lockEncryption, disableEncryption, resumeEncryption, hideNames,
 } from '../../lib/notes-api.js';
 import {
-  describeEncryption, describeJob, describeEstimate, formatDuration, isEncryptionLocked, MIN_PASSWORD_LEN,
+  describeEncryption, describeJob, describeEstimate, describeKeysVisible, applyKeysWarning, formatDuration, isEncryptionLocked, MIN_PASSWORD_LEN,
 } from '../../lib/encryption.js';
 import { setOnline } from '../../lib/offline.js';
 
@@ -115,6 +115,38 @@ describe('encryption display helpers', () => {
     // An older server does not send the field: say nothing rather than guess.
     expect(describeEncryption(open)).not.toMatch(/visible/i);
     expect(describeEncryption({ enabled: false, namesHidden: false })).not.toMatch(/visible/i);
+  });
+
+  test('describeKeysVisible warns in plain words only when the server says keys are visible', () => {
+    const plain = describeKeysVisible({ enabled: false, keysVisible: true });
+    expect(plain).toMatch(/note names, folder structure and sizes/i);
+    expect(plain).toMatch(/object keys/i);
+    expect(plain).toMatch(/encrypt/i);
+    expect(plain).toMatch(/approximate sizes stay visible/i);
+    // An encrypted notebook with plain file names is told to hide them.
+    expect(describeKeysVisible({ enabled: true, namesHidden: false, keysVisible: true })).toMatch(/hide file names/i);
+    // A locked notebook cannot hide names until it is unlocked.
+    expect(describeKeysVisible({ enabled: true, locked: true, namesHidden: false, keysVisible: true })).toMatch(/unlock this notebook, then use hide file names/i);
+    // The hide button is not offered while a run is unfinished.
+    const pend = describeKeysVisible({ enabled: true, pending: 'encrypt', keysVisible: true });
+    expect(pend).toMatch(/resume the unfinished run/i);
+    expect(pend).not.toMatch(/use hide file names/i);
+    // Nothing for a hidden, absent or older-server answer.
+    expect(describeKeysVisible({ enabled: true, namesHidden: true, keysVisible: false })).toBe('');
+    expect(describeKeysVisible({ enabled: false })).toBe('');
+    expect(describeKeysVisible(null)).toBe('');
+  });
+
+  test('applyKeysWarning fills and shows the element, or hides it', () => {
+    const el = document.createElement('p');
+    el.hidden = true;
+    applyKeysWarning(el, { enabled: false, keysVisible: true });
+    expect(el.hidden).toBe(false);
+    expect(el.textContent).toMatch(/object keys/);
+    applyKeysWarning(el, { enabled: true, namesHidden: true, keysVisible: false });
+    expect(el.hidden).toBe(true);
+    expect(el.textContent).toBe('');
+    expect(() => applyKeysWarning(null, {})).not.toThrow();
   });
 
   test('hideNames POSTs the password to hide-names', async () => {

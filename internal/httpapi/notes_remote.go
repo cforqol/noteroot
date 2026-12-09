@@ -110,6 +110,21 @@ func (s *Server) trashForRead(ctx context.Context, nb *notebooks.Notebook) (*vau
 	return tr, nil
 }
 
+// warnVisibleKeys logs one WARN per notebook whose note paths are object
+// keys (the S3 notes opt-in with a notebook that is not opaque, #269). Only
+// the slug is logged: never a note name, key, endpoint or credential.
+func (s *Server) warnVisibleKeys() {
+	if !s.noteRemoteEnabled() {
+		return
+	}
+	for _, nb := range s.reg.List() {
+		if !vault.IsOpaque(nb.Layout.Vault()) {
+			s.log.Warn("note storage: note paths are object keys visible to the bucket operator; hide file names to avoid it",
+				"notebook", nb.Manifest.Slug)
+		}
+	}
+}
+
 // hydrateCold fills the cache of every notebook whose cache is not yet
 // complete (no marker: a fresh disk, or the first start with the opt-in)
 // from the object store, trash included: a fresh disk with an intact store

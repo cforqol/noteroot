@@ -206,11 +206,17 @@ type encStatusBody struct {
 	// 0006). An encrypted notebook that says false keeps plain file names
 	// on disk until the owner asks to hide them.
 	NamesHidden bool `json:"namesHidden"`
+	// KeysVisible is true when notes live in the object store (S3 notes
+	// opt-in) and the notebook is not opaque: the note paths are then the
+	// object keys, readable by whoever operates the bucket (#269).
+	KeysVisible bool `json:"keysVisible"`
 }
 
 func (s *Server) encStatusOf(nb *notebooks.Notebook) encStatusBody {
 	slug := nb.Manifest.Slug
 	st := encStatusBody{Enabled: nb.Manifest.Encrypted(), Job: s.enc.snapshot(slug)}
+	// A conversion that has not finished still leaves plain names behind.
+	st.KeysVisible = s.noteRemoteEnabled() && (!vault.IsOpaque(nb.Layout.Vault()) || nb.Manifest.Encrypted() && nb.Manifest.Encryption.Pending != "")
 	if st.Enabled {
 		st.Locked = !s.reg.Unlocked(slug)
 		st.Pending = nb.Manifest.Encryption.Pending

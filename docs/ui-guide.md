@@ -536,6 +536,13 @@ contents.
 
 Settings → *Encryption* (`#set-encryption`) enables, locks, unlocks and
 decrypts a notebook's encryption at rest (#93); an info line shows the state.
+With the S3 notes opt-in and visible note names (encryption status
+`keysVisible: true`, #269) a warning (`encryption-keys-warning`, a polite live
+region: `role="note"`, `aria-live="polite"`, `aria-label`) is shown. Plain
+notebook: names, folder structure and sizes are object keys readable by whoever
+operates the bucket; encrypting hides the names and folders, approximate sizes
+stay visible. Encrypted notebook with plain names: use *Hide file names* to
+hide names and folders (when locked: unlock first).
 
 - **Hide file names…** (#218) converts a notebook that was encrypted before
   the opaque layout, so its note names are still visible on disk. The button

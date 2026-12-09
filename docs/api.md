@@ -363,7 +363,7 @@ notebook circuit breaker):
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, namesHidden, job}`; `namesHidden` is `true` once the notebook uses the opaque layout (ADR 0006); every encryption action returns the same shape; `job` is `{state: running\|done\|failed, direction, done, total, paused, error}`; `paused` is `true` while the run waits for the object store to return (S3 notes opt-in, #276), cleared when the job ends in any state, absent otherwise |
+| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, namesHidden, keysVisible, job}`; `namesHidden` is `true` once the notebook uses the opaque layout (ADR 0006); `keysVisible` (#269) is `true` when the S3 notes opt-in is on and the notebook is not opaque, or is encrypted with an unfinished conversion (plain names still on disk), i.e. note paths are object keys visible to the bucket operator; it is carried by this status only (the per-notebook settings read), not by the notebook list `GET /api/v1/notebooks`; every encryption action returns the same shape; `job` is `{state: running\|done\|failed, direction, done, total, paused, error}`; `paused` is `true` while the run waits for the object store to return (S3 notes opt-in, #276), cleared when the job ends in any state, absent otherwise |
 | `GET` | `/n/{slug}/encryption/estimate` | — | `{noteFiles, notesBytes, resourceFiles, resourcesBytes, estimatedSeconds}` |
 | `POST` | `/n/{slug}/encryption/enable` | `{password}` | `202`, runs as a background job; password >= 8 chars; `409` if already encrypted or busy |
 | `POST` | `/n/{slug}/encryption/unlock` | `{password}` | `403` wrong password; `429` + `Retry-After: 60` after 5 failures in a minute |

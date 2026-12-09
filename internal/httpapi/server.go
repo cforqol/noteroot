@@ -420,6 +420,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	}
 	s.git = map[string]*git.Flusher{}
 	s.purgeTrash()
+	s.warnVisibleKeys()
 	if s.noteRemoteEnabled() {
 		// A fresh disk with an intact store comes back in the background; the
 		// server answers meanwhile (a cold read fetches what it needs).

@@ -172,6 +172,21 @@ and nothing is gated.
 - Residual: S3 object names and sizes follow ADR 0006's padding for
   encrypted notebooks; plain notebooks expose vault paths to the bucket
   operator, so use an encrypted notebook or SSE where that matters.
+- There is no per-notebook S3 toggle and no acknowledgement (owner decision,
+  #269): one bucket per app, each notebook under its own prefix. Instead the
+  owner is told that note paths are visible: the encryption status field
+  `keysVisible` (true when the opt-in is on and the notebook is not opaque, or
+  is encrypted with an unfinished conversion; carried by the status only, not
+  by the notebook list); a warning in Settings → Encryption (element
+  `encryption-keys-warning`, a polite live region: role `note`, aria-live
+  `polite`, aria-label). Plain notebook text: names, folder structure and
+  sizes are object keys readable by whoever operates the bucket; encrypting
+  hides names and folders, approximate sizes stay visible. Encrypted notebook
+  with plain names: use Hide file names to hide names and folders (when
+  locked: unlock first); and one WARN log line per such notebook at
+  server start (message "note storage: note paths are object keys visible to
+  the bucket operator; hide file names to avoid it", field `notebook=<slug>`
+  only).
 
 ## Downstream tickets and scope changes
 

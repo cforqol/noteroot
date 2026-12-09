@@ -57,7 +57,7 @@ import {
 } from '/lib/attach.js';
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
-import { describeEncryption, describeJob, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
+import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, isIntegrationUsable, integrationHealth, logIntegrationBlocked, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
@@ -6224,6 +6224,7 @@ function syncEncryptionSettings() {
   const st = encryptionState;
   const running = !!(st && st.job && st.job.state === "running");
   info.textContent = describeEncryption(st);
+  applyKeysWarning($("encryption-keys-warning"), st);
   $("encryption-job").textContent = describeJob(st && st.job);
   const enabled = !!(st && st.enabled);
   $("encryption-enable").hidden = enabled;
