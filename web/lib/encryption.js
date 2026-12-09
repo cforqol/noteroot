@@ -68,10 +68,12 @@ export function describeJob(job) {
   // Client-side only: the request has been sent but the server has not answered yet.
   if (job.state === 'starting') return 'Starting…';
   if (job.state === 'running') {
+    if (job.paused) return `${cap} paused: waiting for the storage to come back… ${job.done} of ${job.total} files`;
     return job.total ? `${cap}… ${job.done} of ${job.total} files` : `${cap}…`;
   }
   if (job.state === 'done') return `Finished ${verb} ${plural(job.total, 'file', 'files')}.`;
   if (job.state === 'failed') return `${cap} stopped: ${job.error}`;
+  if (job.state === 'canceled') return `${cap} canceled. Resume to finish.`;
   return '';
 }
 

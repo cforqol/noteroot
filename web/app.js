@@ -6233,6 +6233,7 @@ function syncEncryptionSettings() {
   $("encryption-lock").hidden = !(enabled && !st.locked);
   $("encryption-lock").disabled = running;
   $("encryption-resume").hidden = !(enabled && st.pending && !running);
+  $("encryption-cancel").hidden = !running;
   // Only a notebook encrypted before names were hidden offers this.
   $("encryption-hide-names").hidden = !(enabled && !st.pending && st.namesHidden === false);
   $("encryption-hide-names").disabled = running || !!(st && st.locked);
@@ -6420,6 +6421,16 @@ async function actionResumeEncryption() {
   });
 }
 
+async function actionCancelEncryption() {
+  if (!slug) return;
+  await guarded(async () => {
+    encryptionState = await notesApi.cancelEncryption(slug);
+    const stopped = encryptionState && encryptionState.job && encryptionState.job.state === "canceled";
+    toast(stopped ? "Run canceled. Resume it when you are ready." : "Stopping the run…");
+    await refreshEncryption();
+  });
+}
+
 async function actionLockEncryption() {
   if (!slug) return;
   await guarded(async () => {
@@ -6436,6 +6447,7 @@ $("encryption-enable")?.addEventListener("click", actionEnableEncryption);
 $("encryption-unlock")?.addEventListener("click", promptEncryptionUnlock);
 $("encryption-lock")?.addEventListener("click", actionLockEncryption);
 $("encryption-resume")?.addEventListener("click", actionResumeEncryption);
+$("encryption-cancel")?.addEventListener("click", actionCancelEncryption);
 $("encryption-hide-names")?.addEventListener("click", actionHideNames);
 $("encryption-disable")?.addEventListener("click", actionDisableEncryption);
 

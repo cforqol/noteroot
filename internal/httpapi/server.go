@@ -241,6 +241,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /n/{slug}/encryption/disable", mutating(s.disableEncryption))
 	mux.Handle("POST /n/{slug}/encryption/hide-names", mutating(s.hideNames))
 	mux.Handle("POST /n/{slug}/encryption/resume", mutating(s.resumeEncryption))
+	mux.Handle("POST /n/{slug}/encryption/cancel", mutating(s.cancelEncryption))
 	mux.Handle("GET /n/{slug}/contentlock", nbAuth(s.contentLockStatus))
 	mux.Handle("PUT /n/{slug}/contentlock", nbMutating(s.setContentLock))
 	mux.Handle("DELETE /n/{slug}/contentlock", nbMutating(s.deleteContentLock))
@@ -367,6 +368,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /api/v1/n/{slug}/backup", s.bearer("backup", "write", qnone, s.createBackup))
 	mux.Handle("POST /api/v1/n/{slug}/storage/reconcile", s.bearer("backup", "write", qnone, s.reconcile))
 	mux.Handle("GET /api/v1/n/{slug}/backup/drill", s.bearer("backup", "read", qnone, s.drillStatus))
+	mux.Handle("POST /api/v1/n/{slug}/encryption/cancel", s.bearer("encryption", "write", qnone, s.cancelEncryption))
 	mux.Handle("POST /api/v1/n/{slug}/backup/drill", s.bearer("backup", "write", qnone, s.runDrillNow))
 	mux.Handle("GET /api/v1/n/{slug}/backup/offsite", s.bearer("backup", "read", qnone, s.offsiteStatus))
 

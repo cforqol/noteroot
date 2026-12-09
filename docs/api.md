@@ -123,6 +123,7 @@ value the scope's qualifier is matched against.
 | `POST` | `/api/v1/n/{slug}/collections` | `collections:write` | — |
 | `PATCH` | `/api/v1/n/{slug}/collections/{id}` | `collections:write` | — |
 | `DELETE` | `/api/v1/n/{slug}/collections/{id}` | `collections:write` | — |
+| `POST` | `/api/v1/n/{slug}/encryption/cancel` | `encryption:write` | — |
 
 Not on this surface, by design: folder create/move/delete (a path-qualified
 scope cannot describe a whole subtree), notebook create/rename/delete,
@@ -340,7 +341,10 @@ every route in the table with a token holding every scope.
 A notebook can be encrypted at rest (#93, [ADR 0004](adr/0004-encryption-at-rest.md)).
 This is not the content lock above. The key comes from a notebook password
 that only a person can supply; **a token cannot unlock, lock, enable or
-disable encryption**, and none of the routes below is on the bearer surface.
+disable encryption**. None of the routes below is on the bearer surface except
+one: `POST /api/v1/n/{slug}/encryption/cancel` (#278, scope `encryption:write`,
+see below), which can only stop a running conversion. The status route stays
+session only.
 
 While an encrypted notebook is **locked**, and while a conversion
 (enable/disable) is **running**, every non-GET request to it is refused with
@@ -364,7 +368,7 @@ notebook circuit breaker):
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, namesHidden, keysVisible, job}`; `namesHidden` is `true` once the notebook uses the opaque layout (ADR 0006); `keysVisible` (#269) is `true` when the S3 notes opt-in is on and the notebook is not opaque, or is encrypted with an unfinished conversion (plain names still on disk), i.e. note paths are object keys visible to the bucket operator; it is carried by this status only (the per-notebook settings read), not by the notebook list `GET /api/v1/notebooks`; every encryption action returns the same shape; `job` is `{state: running\|done\|failed, direction, done, total, paused, error}`; `paused` is `true` while the run waits for the object store to return (S3 notes opt-in, #276), cleared when the job ends in any state, absent otherwise |
+| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, namesHidden, keysVisible, job}`; `namesHidden` is `true` once the notebook uses the opaque layout (ADR 0006); `keysVisible` (#269) is `true` when the S3 notes opt-in is on and the notebook is not opaque, or is encrypted with an unfinished conversion (plain names still on disk), i.e. note paths are object keys visible to the bucket operator; it is carried by this status only (the per-notebook settings read), not by the notebook list `GET /api/v1/notebooks`; every encryption action returns the same shape; `job` is `{state: running\|done\|failed\|canceled, direction, done, total, paused, error}`; `paused` is `true` while the run waits for the object store to return (S3 notes opt-in, #276), cleared when the job ends in any state, absent otherwise |
 | `GET` | `/n/{slug}/encryption/estimate` | — | `{noteFiles, notesBytes, resourceFiles, resourcesBytes, estimatedSeconds}` |
 | `POST` | `/n/{slug}/encryption/enable` | `{password}` | `202`, runs as a background job; password >= 8 chars; `409` if already encrypted or busy |
 | `POST` | `/n/{slug}/encryption/unlock` | `{password}` | `403` wrong password; `429` + `Retry-After: 60` after 5 failures in a minute |
@@ -372,6 +376,24 @@ notebook circuit breaker):
 | `POST` | `/n/{slug}/encryption/disable` | `{password, confirm: true}` | `202`, background job |
 | `POST` | `/n/{slug}/encryption/resume` | `{password}` | restarts an interrupted conversion; the password is needed unless already unlocked |
 | `POST` | `/n/{slug}/encryption/hide-names` | `{password}` | converts a notebook encrypted before the opaque layout; `202` with the encryption status, runs as a background job |
+| `POST` | `/n/{slug}/encryption/cancel` | — | stops a running or paused conversion (#278); see below |
+
+`cancel` (#278, relates to #276) stops a running or paused conversion (enable,
+disable, resume, hide names) of the notebook. Session: CSRF like the other
+encryption routes. Bearer: `POST /api/v1/n/{slug}/encryption/cancel`, scope
+`encryption:write` (a new resource); a token still cannot enable, disable,
+unlock or lock, only cancel. The pending marker stays, so
+`POST .../encryption/resume` finishes the run later; the job in the status
+reads `canceled`. Writes are allowed again once the run has stopped (the write
+guard refuses only while a job runs), so notes written after a canceled
+encryption sit as plain files until resume converts them. Answers: `200` with
+the encryption status once stopped (waits up to 5 seconds); `202` if still
+stopping (the file being converted finishes first); `200` with the job state
+`done` when the run finishes just as the cancel arrives (nothing was left to
+cancel); `404` unknown notebook (bearer: `unknown notebook`); `409` when no
+conversion is running (a later cancel after that `done` answer); `401`
+without a token; `403` with the wrong scope. A server shutdown while a job is
+paused is not a cancel: the job ends `failed` as before.
 
 `hide-names` always requires the password (it unlocks the notebook) and is
 throttled like unlock: `403` wrong password, `429` too many attempts. It runs
@@ -389,7 +411,7 @@ restores both as ordinary bundles.
 A failed job reports `stopped at <notebook-relative path>: <reason>`; absolute
 paths are never in the response. Passwords and keys are never logged. Enable
 and disable are recorded in the audit trail as `encryption.enabled` and
-`encryption.disabled`. Enabling archives the old git history as an encrypted
+`encryption.disabled`, and a cancel that stops a run as `encryption.canceled`. Enabling archives the old git history as an encrypted
 bundle; a failure reads `could not move the git history; resume to retry`.
 
 Without the server, `noteroot decrypt <notebook-dir> --out <dir>` writes a

@@ -544,6 +544,11 @@ operates the bucket; encrypting hides the names and folders, approximate sizes
 stay visible. Encrypted notebook with plain names: use *Hide file names* to
 hide names and folders (when locked: unlock first).
 
+- **Cancel run** (#278) appears while a conversion is going. It stops the run
+  (the job text then reads "canceled. Resume to finish."); the pending marker
+  stays, so *Resume* finishes it later, and writes are allowed again in the
+  meantime. While a run waits for the object store the job text reads "paused:
+  waiting for the storage to come back".
 - **Hide file names…** (#218) converts a notebook that was encrypted before
   the opaque layout, so its note names are still visible on disk. The button
   appears only when encryption is enabled, no conversion is pending and the

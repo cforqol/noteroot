@@ -675,6 +675,14 @@ export function hideNames(slug, password, f) {
   return postPassword(slug, 'hide-names', { password }, f);
 }
 
+/**
+ * Stop a running or paused conversion (for example one waiting for the object
+ * store). The run stays resumable and writes are allowed again.
+ */
+export function cancelEncryption(slug, f) {
+  return request('POST', `/n/${enc(slug)}/encryption/cancel`, {}, f);
+}
+
 /** Resume an interrupted or failed conversion. */
 export function resumeEncryption(slug, password, f) {
   return postPassword(slug, 'resume', { password }, f);

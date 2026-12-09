@@ -89,7 +89,7 @@ until the owner converts it on request (#218, `POST
    so a note only the store holds is converted. A store call that fails
    pauses and retries (progress reports `paused`): an outage waits without a
    ceiling until the store returns or the server stops, ten timeouts in a row
-   on one step fail the run (resume continues, no cancel route yet), and a
+   on one step fail the run (resume continues; `POST .../encryption/cancel`, #278, stops a run on request and resume finishes it later), and a
    refusal fails the run. A decrypt resumed after a kill finishes the notes
    it had already decrypted, so no sealed object stays.
 9. **Recovery.** `noteroot decrypt` restores original names from the sealed

@@ -63,6 +63,7 @@ type encStatus struct {
 		Done      int    `json:"done"`
 		Total     int    `json:"total"`
 		Error     string `json:"error"`
+		Paused    bool   `json:"paused"`
 	} `json:"job"`
 }
 

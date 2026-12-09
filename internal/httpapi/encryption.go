@@ -27,6 +27,9 @@ const (
 	jobRunning = "running"
 	jobDone    = "done"
 	jobFailed  = "failed"
+	// jobCanceled is a run the owner stopped (#278): the pending marker stays,
+	// so resume finishes it, and writes are allowed meanwhile.
+	jobCanceled = "canceled"
 
 	dirEncrypt = "encrypt"
 	dirDecrypt = "decrypt"
@@ -54,10 +57,17 @@ type encManager struct {
 	jobs     map[string]*encJob
 	failures map[string][]time.Time
 	now      func() time.Time
+	// cancels stops a running job; wanted remembers a cancel that arrived
+	// before the run registered its context; canceledBy remembers that the
+	// owner, not a shutdown, ended the run.
+	cancels    map[string]context.CancelFunc
+	wanted     map[string]bool
+	canceledBy map[string]bool
 }
 
 func newEncManager() *encManager {
-	return &encManager{jobs: map[string]*encJob{}, failures: map[string][]time.Time{}, now: time.Now}
+	return &encManager{jobs: map[string]*encJob{}, failures: map[string][]time.Time{}, now: time.Now,
+		cancels: map[string]context.CancelFunc{}, wanted: map[string]bool{}, canceledBy: map[string]bool{}}
 }
 
 // tryStart reserves the notebook for a conversion; false if one is running.
@@ -68,7 +78,65 @@ func (m *encManager) tryStart(slug, dir string) bool {
 		return false
 	}
 	m.jobs[slug] = &encJob{State: jobRunning, Direction: dir}
+	delete(m.wanted, slug)
+	delete(m.canceledBy, slug)
 	return true
+}
+
+// register gives the run its own context, ended by cancel. A cancel that
+// came first ends the context at once.
+func (m *encManager) register(slug string, parent context.Context) context.Context {
+	ctx, cancel := context.WithCancel(parent)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancels[slug] = cancel
+	if m.wanted[slug] {
+		m.canceledBy[slug] = true
+		cancel()
+	}
+	return ctx
+}
+
+// release frees the run's context (callers hold mu).
+func (m *encManager) release(slug string) {
+	if c := m.cancels[slug]; c != nil {
+		c()
+	}
+	delete(m.cancels, slug)
+	delete(m.wanted, slug)
+}
+
+// cancel asks the running job of a notebook to stop; false when none runs.
+func (m *encManager) cancel(slug string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[slug]
+	if j == nil || j.State != jobRunning {
+		return false
+	}
+	m.wanted[slug] = true
+	if c := m.cancels[slug]; c != nil {
+		m.canceledBy[slug] = true
+		c()
+	}
+	return true
+}
+
+// userCanceled reports that the owner asked this run to stop.
+func (m *encManager) userCanceled(slug string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.canceledBy[slug]
+}
+
+// finishCanceled ends the job as canceled.
+func (m *encManager) finishCanceled(slug string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j := m.jobs[slug]; j != nil {
+		j.State, j.Paused = jobCanceled, false
+	}
+	m.release(slug)
 }
 
 func (m *encManager) markRunning(slug string) { m.tryStart(slug, dirEncrypt) }
@@ -107,6 +175,7 @@ func (m *encManager) progress(slug string, p notebooks.Progress) {
 func (m *encManager) finish(slug, errMsg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.release(slug)
 	if j := m.jobs[slug]; j != nil {
 		j.Paused = false
 		if errMsg != "" {
@@ -521,6 +590,39 @@ func (s *Server) resumeEncryption(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, s.encStatusOf(nb))
 }
 
+// cancelEncryption stops a running or paused conversion (#278). The pending
+// marker stays, so resume finishes the run later, and writes to the notebook
+// are allowed again as soon as the run has stopped. It answers 409 when no
+// conversion is running, with the status (the job reads canceled) once the
+// run has stopped, or 202 if it is still stopping.
+func (s *Server) cancelEncryption(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return
+	}
+	if !s.enc.cancel(slug) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "no conversion is running"})
+		return
+	}
+	s.log.Info("encryption cancel requested", "notebook", slug, "request_id", requestIDFrom(r.Context()))
+	s.emitAs(r.Context(), actorFrom(r), "http", 0, nb, "encryption.canceled", "", nil)
+	deadline := time.Now().Add(cancelWait)
+	for s.enc.busy(slug) && time.Now().Before(deadline) && r.Context().Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	code := http.StatusOK
+	if s.enc.busy(slug) {
+		code = http.StatusAccepted
+	}
+	writeJSON(w, code, s.encStatusOf(nb))
+}
+
+// cancelWait is how long a cancel waits for the run to stop before
+// answering 202 (a note being converted finishes first).
+const cancelWait = 5 * time.Second
+
 // startConversion runs the job in the background. The caller has already
 // reserved the notebook with tryStart.
 func (s *Server) startConversion(nb *notebooks.Notebook, dir, actor string) {
@@ -541,7 +643,18 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 		}
 	}()
 	encrypt := dir == dirEncrypt
-	ctx := s.encCtx
+	ctx := s.enc.register(slug, s.encCtx)
+	// failed ends the job as failed, or as canceled when the owner stopped it
+	// (a server shutdown is never a cancel).
+	failed := func(msg string) {
+		if s.encCtx.Err() == nil && s.enc.userCanceled(slug) {
+			s.log.Info("encryption conversion canceled", "notebook", slug, "direction", dir,
+				"duration_ms", time.Since(start).Milliseconds())
+			s.enc.finishCanceled(slug)
+			return
+		}
+		s.enc.finish(slug, msg)
+	}
 
 	// Repeat until a pass changes nothing: a write that raced a pass
 	// (for example from a plugin) is picked up by the next one.
@@ -558,7 +671,7 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 		if err != nil {
 			s.log.Error("encryption conversion failed", "notebook", slug, "direction", dir,
 				"files_changed", changed, "duration_ms", time.Since(start).Milliseconds(), "err", err)
-			s.enc.finish(slug, publicConvertError(err))
+			failed(publicConvertError(err))
 			return
 		}
 		s.log.Debug("encryption conversion pass", "notebook", slug, "direction", dir, "pass", pass, "changed", res.Changed)
@@ -572,7 +685,7 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 	}
 	if err := s.finishHistory(ctx, nb, encrypt); err != nil {
 		s.log.Error("encryption history step failed", "notebook", slug, "direction", dir, "err", err)
-		s.enc.finish(slug, "could not move the git history; resume to retry")
+		failed("could not move the git history; resume to retry")
 		return
 	}
 

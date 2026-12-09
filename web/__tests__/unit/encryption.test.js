@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals';
 import {
   encryptionStatus, encryptionEstimate, enableEncryption, unlockEncryption,
-  lockEncryption, disableEncryption, resumeEncryption, hideNames,
+  lockEncryption, disableEncryption, resumeEncryption, hideNames, cancelEncryption,
 } from '../../lib/notes-api.js';
 import {
   describeEncryption, describeJob, describeEstimate, describeKeysVisible, applyKeysWarning, formatDuration, isEncryptionLocked, MIN_PASSWORD_LEN,
@@ -147,6 +147,20 @@ describe('encryption display helpers', () => {
     expect(el.hidden).toBe(true);
     expect(el.textContent).toBe('');
     expect(() => applyKeysWarning(null, {})).not.toThrow();
+  });
+
+  test('cancelEncryption POSTs to cancel and returns the status', async () => {
+    const f = mockFetch([{ status: 200, body: { job: { state: 'canceled' } } }]);
+    expect(await cancelEncryption('my nb', f)).toEqual({ job: { state: 'canceled' } });
+    expect(f.calls[0].url).toBe('/n/my%20nb/encryption/cancel');
+    expect(f.calls[0].init.method).toBe('POST');
+  });
+
+  test('describeJob words a canceled and a paused run', () => {
+    expect(describeJob({ state: 'canceled', direction: 'encrypt' })).toBe('Encrypting canceled. Resume to finish.');
+    expect(describeJob({ state: 'running', direction: 'decrypt', paused: true, done: 2, total: 9 }))
+      .toBe('Decrypting paused: waiting for the storage to come back… 2 of 9 files');
+    expect(describeJob({ state: 'running', direction: 'encrypt', done: 2, total: 9 })).toBe('Encrypting… 2 of 9 files');
   });
 
   test('hideNames POSTs the password to hide-names', async () => {
