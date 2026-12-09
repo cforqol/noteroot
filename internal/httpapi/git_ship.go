@@ -53,6 +53,9 @@ type gitShipState struct {
 	sleep   func(context.Context, time.Duration) error
 	// afterRun, when set, is told how each background run ended (tests).
 	afterRun func(slug string, err error)
+	// beforeLock, when set, runs after a ship resolved its notebook and
+	// before it asks for the run lock (tests).
+	beforeLock func()
 }
 
 func (g *gitShipState) debounce() time.Duration {
@@ -243,10 +246,20 @@ func (s *Server) shipGit(ctx context.Context, slug string) error {
 		return errStorageReadOnly
 	}
 	g := &s.gitShip
+	if h := g.beforeLock; h != nil {
+		h()
+	}
 	if err := g.acquire(ctx); err != nil {
 		return err
 	}
 	defer g.release()
+	// The wait may have been for a rename or move of this notebook (#283):
+	// ship what the registry holds now, never under the slug it had before.
+	nb, ok = s.reg.Get(slug)
+	if !ok {
+		s.forgetGitShip(slug)
+		return nil
+	}
 	st, ks, err := s.gitStore(ctx, nb)
 	if err != nil {
 		return err

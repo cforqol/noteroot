@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -776,4 +777,105 @@ func TestGitCommitOfANewNotebookIsReleasedByTheFirstCheck(t *testing.T) {
 		t.Errorf("objects = %v", gitObjects(f))
 	}
 	srv.stopGitShip(context.Background())
+}
+
+// A ship that waited for the run lock while the notebook was renamed must not
+// upload under the old slug (#283).
+func TestGitShipRereadsTheSlugAfterTheLockWait(t *testing.T) {
+	srv, f, _ := gitShipServer(t)
+	readyGit(srv)
+	commitNote(t, vaultOf(t, srv), "late.md")
+	srv.gitShip.beforeLock = func() {
+		if _, err := srv.reg.Rename("work", "play"); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := srv.shipGit(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitObjects(f); len(got) != 0 {
+		t.Fatalf("a ship uploaded under the old slug: %v", got)
+	}
+}
+
+// The last commit of a notebook, made while it is flushed for a rename, ships
+// under the new slug (#283).
+func TestGitShipRenameShipsTheLastDeltaUnderTheNewPrefix(t *testing.T) {
+	srv, f, _ := gitShipServer(t)
+	readyGit(srv)
+	t.Cleanup(func() { srv.stopGitShip(context.Background()) })
+	done := make(chan string, 4)
+	srv.gitShip.afterRun = func(slug string, err error) {
+		if err == nil {
+			done <- slug
+		}
+	}
+	if rr := putNoteReq(t, srv, "last.md", "# last"); rr.Code >= 300 {
+		t.Fatalf("put: %d %s", rr.Code, rr.Body)
+	}
+	if code := renameNb(t, srv, "play"); code != http.StatusOK {
+		t.Fatalf("rename: %d", code)
+	}
+	deadline := time.After(10 * time.Second)
+	for shipped := false; !shipped; {
+		select {
+		case slug := <-done:
+			shipped = slug == "play"
+		case <-deadline:
+			t.Fatal("no ship under the new slug")
+		}
+	}
+	keys := f.Keys()
+	if len(keysWith(keys, "/work/git/")) != 0 {
+		t.Errorf("history under the old slug: %v", keysWith(keys, "/work/git/"))
+	}
+	if len(keysWith(keys, "/play/git/")) == 0 {
+		t.Errorf("no history under the new slug: %v", keys)
+	}
+	srv.gitShip.mu.Lock()
+	left := srv.gitShip.ready["work"] || srv.gitShip.timers["work"] != nil
+	srv.gitShip.mu.Unlock()
+	if left {
+		t.Error("state of the old slug was kept")
+	}
+}
+
+// Rename and delete wait for a ship in flight, and give up with 503 when the
+// request ends first, changing nothing (#283).
+func TestNotebookRenameAndDeleteWaitForTheShipLock(t *testing.T) {
+	for _, tc := range []struct{ name, method, body string }{
+		{"rename", http.MethodPatch, `{"slug":"play"}`},
+		{"delete", http.MethodDelete, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, f, _ := gitShipServer(t)
+			if err := srv.gitShip.acquire(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			defer srv.gitShip.release()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			rec := notebookReqCtx(t, srv, ctx, tc.method, "/api/v1/notebooks/work", tc.body)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status %d %s, want 503", rec.Code, rec.Body)
+			}
+			if _, ok := srv.reg.Get("work"); !ok {
+				t.Error("the notebook changed while the ship held the lock")
+			}
+			if len(f.Keys()) > 1 {
+				t.Errorf("the store was touched: %v", f.Keys())
+			}
+		})
+	}
+}
+
+func notebookReqCtx(t *testing.T, srv *Server, ctx context.Context, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	return rec
 }

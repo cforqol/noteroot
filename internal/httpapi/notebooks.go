@@ -66,6 +66,14 @@ func (s *Server) renameNotebook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
+	// The history ship must not run while the notebook changes slug (#283):
+	// a ship in flight finishes before the objects are copied, and the last
+	// commit made by the flush below is shipped under the new slug.
+	release, ok := s.holdGitShip(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	// With the object store opt-in the notebook's objects follow its slug
 	// (#279): copied first, so a store failure changes nothing.
 	var mv *objstore.Move
@@ -94,6 +102,10 @@ func (s *Server) renameNotebook(w http.ResponseWriter, r *http.Request) {
 	}
 	if nb.Manifest.Slug != oldSlug {
 		s.ensureRuntime(nb)
+		if s.gitShipEnabled() {
+			s.forgetGitShip(oldSlug)
+			s.kickGitShip(nb.Manifest.Slug)
+		}
 	}
 	s.finishNotebookMove(r.Context(), mv, "rename", oldSlug)
 	writeJSON(w, http.StatusOK, notebookJSON(nb))
@@ -105,6 +117,11 @@ func (s *Server) deleteNotebook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
+	release, ok := s.holdGitShip(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	// With the object store opt-in the notebook's objects move under the
 	// archive prefix first (#280): a store failure keeps the notebook.
 	stamp := time.Now().Unix()
@@ -128,6 +145,20 @@ func (s *Server) deleteNotebook(w http.ResponseWriter, r *http.Request) {
 		"deleted":  slug,
 		"archived": archived,
 	})
+}
+
+// holdGitShip takes the history ship's run lock for a notebook rename or
+// delete (#283), so that no ship is in flight while its objects move. It
+// answers 503 and returns false when the request ends before the lock is free.
+func (s *Server) holdGitShip(w http.ResponseWriter, r *http.Request) (func(), bool) {
+	if !s.gitShipEnabled() {
+		return func() {}, true
+	}
+	if err := s.gitShip.acquire(r.Context()); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the notebook is busy, try again"})
+		return nil, false
+	}
+	return s.gitShip.release, true
 }
 
 // dropNotebookRuntime closes everything the server holds for a
