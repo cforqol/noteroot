@@ -599,6 +599,10 @@ The note rename (PATCH note, session and bearer) and the folder rename (PATCH fo
 
 ### Storage status and read-only notes (#231)
 
+
+### S3 capability probe (#236)
+
+Session route `POST /api/v1/integrations/s3/probe` (CSRF protected, not on the bearer table): probes the S3 backend now and answers `{"ok", "probe"}`; `ok` is true when every capability (put, get, head, delete, list-v2, conditional-writes) passed. `probe` holds each capability's result with a classified short `reason` (never transport error text, endpoint, bucket or key) and the probe time. Probes are serialized (a second waits for the running one); a probe whose request was cancelled is not recorded and never replaces an earlier result. Test objects are written under the bucket-root prefix `probe/`, outside the store id prefix. Without S3 it answers 200 `{"ok": false, "error": "S3 not configured"}`. `GET /api/v1/integrations/status` gains `s3Probe` (the last result; omitted without S3 or before the first probe).
 Session route `GET /api/v1/storage/status` (not on the bearer table, no store call): `{"notes": {"enabled", "readOnly", "since", "nextProbe"}}`; `since` and `nextProbe` are Unix seconds, `0` when writable. `enabled` is false without `NOTEROOT_S3_NOTES`.
 
 While notes are read-only (`NOTEROOT_S3_FAIL_AFTER` consecutive store failures, until `NOTEROOT_S3_RECOVER_AFTER` successes), every note write is refused without a store call: `423` `{"error": "...", "code": "storage_read_only"}`. Reads still work from the cache. The failing calls before the switch flips answer `503`, `504` or `502`. Not gated: the store cleanup list run (at start and before creating a notebook) and `POST` on the storage reconcile route; they may answer `503`, `504` or `502`, and their failures count like any call.

@@ -636,6 +636,8 @@ environment variables (`NOTEROOT_S3_*`, `NOTEROOT_SLINK_URL`/`_KEY`,
 are file-configured (`.notebook/integrations/` and `.notebook/hooks/`) and are
 not shown or editable in the UI (`web/index.html` has no webhook controls).
 
+Settings → Integrations also has an *S3 capabilities* row (#236): a text list of what works or is missing (with the reason) and the probe time, a *Probe again* button (`POST /api/v1/integrations/s3/probe`) and a polite live region that announces the result (the live region only, no toast). Without S3 it reads *Not probed yet* and the button is disabled.
+
 ### Top bar customization
 
 Settings → *Top bar* (`#set-topbar`, rendered by `renderTopbarSettings` in

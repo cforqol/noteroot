@@ -48,9 +48,14 @@ func (s *Server) remoteStore(ctx context.Context) (objstore.Store, string, error
 	id := objstore.FileIdentity(filepath.Join(s.cfg.DataDir, storeIDFile))
 	// The check runs under the lock, so it is bounded: a hung endpoint must
 	// not hold every other note write for longer than one store call.
+	// The start probe is waited for first (it is bounded), so the check below
+	// gets its whole timeout.
+	s.waitStartProbe(ctx)
 	cctx, cancel := context.WithTimeout(ctx, objstore.DefaultWriteTimeout)
 	defer cancel()
-	m, err := objstore.Resolve(cctx, st, id, objstore.ResolveOptions{})
+	// The marker is created with a conditional write only when the probe saw
+	// the backend honour it; without a passing probe the feature stays off.
+	m, err := objstore.Resolve(cctx, st, id, objstore.ResolveOptions{Conditional: s.capabilityOK(objstore.CapConditionalWrites)})
 	if err != nil {
 		if _, _, refusal := storeRefusal(err); !refusal {
 			err = objstore.Typed(err) // a class, never the error's own text

@@ -94,6 +94,8 @@ type Server struct {
 	notesRemote notesRemote
 	// storeHealth is the read-only switch of the notes store (#231).
 	storeHealth *objstore.Health
+	// probe is the last capability probe of the S3 store (#236).
+	probe probeStore
 	// cleanup is the list of store prefixes to empty later (#279, #280).
 	cleanup storeCleanup
 
@@ -386,6 +388,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// External integration proxies — no per-notebook scope, auth only.
 	mux.Handle("GET /api/v1/integrations/status", auth(s.integrationStatus))
 	mux.Handle("GET /api/v1/integrations/s3/test", auth(s.testS3))
+	mux.Handle("POST /api/v1/integrations/s3/probe", mutating(s.reprobeS3))
 	mux.Handle("GET /api/v1/integrations/slink/test", auth(s.testSlink))
 	mux.Handle("GET /api/v1/integrations/karakeep/test", auth(s.testKarakeep))
 	mux.Handle("POST /api/v1/integrations/karakeep/archive", mutating(s.archiveWithKarakeep))
@@ -436,6 +439,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.git = map[string]*git.Flusher{}
 	s.purgeTrash()
 	s.warnVisibleKeys()
+	s.startStorageProbe() // first: the store marker waits for its result
 	if s.noteRemoteEnabled() {
 		// A fresh disk with an intact store comes back in the background; the
 		// server answers meanwhile (a cold read fetches what it needs).

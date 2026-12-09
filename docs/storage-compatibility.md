@@ -118,13 +118,36 @@ shows up as failed capabilities (typically `unavailable` or `unexpected
 response`). **The probe does not auto-detect the style**; fix the
 configuration and probe again.
 
-### Not wired yet
+### Startup probe and gating (#236)
 
-Running the probe at server start and on settings save is **not done in
-#232.** It needs the S3 store to be constructed for durable storage, which
-arrives with #227 (the attachment path still uses its own client today). A
-follow-up ticket is to be filed for the wiring. Until then the probe is a
-library function exercised by tests only.
+When S3 is configured the server starts the probe first, in the background
+(`internal/httpapi/storage_probe.go`; it never delays start, is bounded to 20
+seconds and removes the objects it wrote) and records the result in memory.
+The first use of the store (the marker check on the first note write or the
+cold start fill) waits for the probe to end, at most its 20 second bound.
+Probes are serialized: a second one waits for the running one. A probe whose
+request was cancelled (client left, server stopping) is not recorded and never
+replaces an earlier result; an outage at start records all capabilities as
+failing (reason `unavailable`) and the next successful probe replaces it.
+The test objects live under the bucket-root prefix `probe/<random id>/<object
+name>`, outside the store id prefix; they never collide with a store id (32 hex
+characters) or a notebook. A bucket policy that allows only other prefixes makes
+the probe report capabilities as missing although the app works. A user without
+delete permission leaves up to two small objects per probe, logged at WARN
+(`test objects could not be removed`, with the prefix); remove them by hand.
+INFO `storage capability probe passed` when all capabilities pass; WARN when
+one is missing or the store cannot be opened, with a one line summary
+(`put=ok ... conditional-writes=FAIL(reason)`). The S3 settings are
+environment variables, so there is no settings save: `POST
+/api/v1/integrations/s3/probe` probes again and `GET
+/api/v1/integrations/status` shows the last result as `s3Probe`.
+
+The store marker (store id) is created with a conditional write
+(`If-None-Match: *`) only when the recorded probe saw conditional-writes pass;
+with no probe or a failed one the HEAD, PUT and read back path is used, for the
+notes store and the offsite backup store. `requireCapability` returns
+`objstore.ErrCapability` naming the feature that stays off. Without S3 nothing
+is probed.
 
 ## Known differences between backends
 

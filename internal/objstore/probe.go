@@ -112,8 +112,18 @@ func Probe(ctx context.Context, s Store, o ProbeOptions) Result {
 		// Cleanup must survive a cancelled probe context.
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer ccancel()
-		_ = s.Delete(cctx, keyA)
-		_ = s.Delete(cctx, keyB)
+		left := 0
+		if err := s.Delete(cctx, keyA); err != nil {
+			left++
+		}
+		if err := s.Delete(cctx, keyB); err != nil {
+			left++
+		}
+		if left > 0 {
+			// A user without delete rights leaves them; say so, so the owner
+			// can remove the probe prefix by hand.
+			slog.WarnContext(ctx, "objstore probe: test objects could not be removed", "up_to", left, "prefix", o.Prefix)
+		}
 	}()
 
 	body := []byte("noteroot-probe")

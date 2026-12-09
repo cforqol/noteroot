@@ -121,7 +121,7 @@ func (s *Server) openOffsiteStore() (objstore.Store, error) {
 // new store. A refusal is reported by reason on every notebook and nothing
 // is written.
 func (s *Server) openOffsite(ctx context.Context) *offsiteBackend {
-	return s.openOffsiteOpt(ctx, objstore.ResolveOptions{})
+	return s.openOffsiteOpt(ctx, objstore.ResolveOptions{Conditional: s.capabilityOK(objstore.CapConditionalWrites)})
 }
 
 // openOffsiteReadOnly is openOffsite for a reader: a store without a marker

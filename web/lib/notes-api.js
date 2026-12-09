@@ -262,6 +262,11 @@ export function setFolderPref(slug, path, { emoji = '', color = '' } = {}, f) {
   }, f);
 }
 
+/** Probe the S3 backend again and return {ok, probe} (#236). */
+export function probeS3(f) {
+  return request('POST', '/api/v1/integrations/s3/probe', { headers: JSON_TYPE, body: '{}' }, f);
+}
+
 /** Whether notes are in the object store and whether they are read-only now (#231). */
 export async function getStorageStatus(f) {
   const data = await request('GET', '/api/v1/storage/status', {}, f);

@@ -234,3 +234,22 @@ func TestProbeReasonsAreClassified(t *testing.T) {
 		}
 	}
 }
+
+type noDelete struct{ objstore.Store }
+
+func (noDelete) Delete(context.Context, string) error { return objstore.ErrAccessDenied }
+
+func TestProbe_leftoverObjectsAreReported(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+
+	res := objstore.Probe(context.Background(), noDelete{objstore.NewMem()}, objstore.ProbeOptions{})
+	if res.Has(objstore.CapDelete) {
+		t.Fatal("delete must be reported missing")
+	}
+	if !strings.Contains(buf.String(), "test objects could not be removed") || !strings.Contains(buf.String(), "prefix=probe") {
+		t.Fatalf("no warning about leftovers:\n%s", buf.String())
+	}
+}

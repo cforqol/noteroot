@@ -11,6 +11,8 @@ make check             # fmt, vet, lint, test, vuln
 
 Storage read-only switch (#231): `internal/objstore/health_test.go`, `internal/httpapi/storage_health_test.go`, web `__tests__/unit/storage-status.test.js` and `__tests__/integration/storage-banner.test.js`. No Playwright check of the banner yet (follow-up ticket).
 
+Startup capability probe (#236): `internal/httpapi/storage_probe_test.go` (fake S3 that honours or ignores If-None-Match), web `__tests__/unit/storage-capabilities.test.js` and `__tests__/integration/s3-capabilities.test.js`.
+
 ## Object store (MinIO)
 
 ```bash

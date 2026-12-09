@@ -51,6 +51,7 @@ import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
 import { applySidebarVisibility, renderSidebarVisibility } from '/lib/sidebar-visibility.js';
 import { createStorageStatus, recovered, STORAGE_BANNER_TEXT } from '/lib/storage-status.js';
+import { renderCapabilities } from '/lib/storage-capabilities.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -7430,6 +7431,9 @@ async function updateIntegrationsInfo() {
     return {};
   });
   dl.replaceChildren(...INTEGRATIONS.map(([key, label]) => integrationRow(key, label, !!integ[key])));
+  renderCapabilities($("s3-capabilities"), integ.s3 ? integ.s3Probe : null);
+  const probeBtn = $("probe-s3");
+  if (probeBtn) probeBtn.disabled = !integ.s3;
   // Test buttons need a configured integration to test.
   for (const [key] of INTEGRATIONS) {
     const btn = $(`test-${key}`);
@@ -7459,6 +7463,23 @@ function wireConnectionTest(key, label) {
   });
 }
 for (const [key, label] of INTEGRATIONS) wireConnectionTest(key, label.split(" ")[0]);
+
+// Probe again (#236): the server records the result; the list is redrawn.
+$("probe-s3")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Probing…";
+  try {
+    const res = await notesApi.probeS3();
+    renderCapabilities($("s3-capabilities"), res.probe);
+    resetIntegrationStatus(); // the live region announces the result; no toast on top
+  } catch (err) {
+    toast(`Probe failed: ${err.message}`, true);
+  } finally {
+    btn.textContent = "Probe again";
+    btn.disabled = false;
+  }
+});
 
 function humanBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "—";
