@@ -78,7 +78,7 @@ Recovery, bucket side bad: stop the server, delete every object under `STORE/NOT
 
 Recovery, local history bad and bucket good: stop the server, remove the notebook's `vault/.git`, start the server. The history is restored from the bucket. Commits made since the last ship are not in the bucket and are lost with the removed `.git`; the notes themselves are unaffected.
 
-Known limits: a notebook rename or move races with a ship in flight (the last delta may sit under the old prefix until the next ship). While the store is unreachable at start, a fresh notebook's first commit stays held, and a shutdown in that time drops the held marks (the next start commits the tree).
+A notebook rename or delete holds the ship's run lock, so a ship in flight finishes first and the last commit ships under the new slug (#283). Known limit: while the store is unreachable at start, a fresh notebook's first commit stays held, and a shutdown in that time drops the held marks (the next start commits the tree).
 
 ## Deliberately not used
 
