@@ -813,6 +813,7 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 }
 .vim-loading[hidden] { display: none; }
 #banner:empty { display: none; }
+.storage-banner { margin: 0; padding: 8px 12px; }
 #banner .warn { margin: 0; }
 
 /* --- status bar ------------------------------------------------------- */

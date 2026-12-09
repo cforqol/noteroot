@@ -43,7 +43,8 @@ func TestVaultError_objectStoreFailuresAreTypedAndQuiet(t *testing.T) {
 			}
 			assertNoLeak(t, "response", rec.Body.String(), "private/note.md", "vault:", "http", "amz")
 			line := lastLine(buf)
-			if line["level"] != "WARN" || line["msg"] != "vault operation failed" {
+			// a write the store did not take is an ERROR (#231); a read stays WARN
+			if line["level"] != "ERROR" || line["msg"] != "vault operation failed" {
 				t.Errorf("log line = %v", line)
 			}
 			if line["request_id"] != rec.Header().Get("X-Request-Id") || line["request_id"] == "" {
@@ -101,5 +102,15 @@ func TestStatusFor_objectStoreErrorsSurviveWrapping(t *testing.T) {
 	}
 	if got := statusFor(errors.New("other")); got != http.StatusBadRequest {
 		t.Fatalf("unrelated errors keep 400, got %d", got)
+	}
+}
+
+func TestVaultError_aFailedStoreReadStaysAWarning(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, nil)
+	buf := captureServerLog(srv)
+	rec := httptest.NewRecorder()
+	srv.vaultError(rec, httptest.NewRequest(http.MethodGet, "/n/work/note?path=a.md", nil), objstore.ErrUnavailable)
+	if line := lastLine(buf); line["level"] != "WARN" {
+		t.Errorf("log line = %v", line)
 	}
 }

@@ -9,6 +9,8 @@ golangci-lint run ./...
 make check             # fmt, vet, lint, test, vuln
 ```
 
+Storage read-only switch (#231): `internal/objstore/health_test.go`, `internal/httpapi/storage_health_test.go`, web `__tests__/unit/storage-status.test.js` and `__tests__/integration/storage-banner.test.js`. No Playwright check of the banner yet (follow-up ticket).
+
 ## Object store (MinIO)
 
 ```bash

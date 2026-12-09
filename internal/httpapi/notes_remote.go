@@ -42,6 +42,7 @@ func (s *Server) remoteStore(ctx context.Context) (objstore.Store, string, error
 	if err != nil {
 		s.log.Error("note storage: the object store could not be opened", "reason", offsiteReason(err),
 			"request_id", requestIDFrom(ctx))
+		s.storeHealth.Report(err)
 		return nil, "", err
 	}
 	id := objstore.FileIdentity(filepath.Join(s.cfg.DataDir, storeIDFile))
@@ -56,8 +57,11 @@ func (s *Server) remoteStore(ctx context.Context) (objstore.Store, string, error
 		}
 		s.log.Warn("note storage: the object store was refused", "reason", offsiteReason(err),
 			"request_id", requestIDFrom(ctx))
+		s.storeHealth.Report(err)
 		return nil, "", err
 	}
+	s.storeHealth.Report(nil)
+	st = objstore.WithHealth(st, s.storeHealth) // every call from now on reports, this first one too
 	s.notesRemote.store, s.notesRemote.id = st, m.StoreID
 	return st, m.StoreID, nil
 }
@@ -68,7 +72,7 @@ func isStorageError(err error) bool {
 	if _, _, ok := storeRefusal(err); ok {
 		return true
 	}
-	for _, c := range []error{objstore.ErrUnavailable, objstore.ErrTimeout, objstore.ErrAccessDenied, objstore.ErrBadKey, context.Canceled} {
+	for _, c := range []error{objstore.ErrUnavailable, objstore.ErrTimeout, objstore.ErrAccessDenied, objstore.ErrBadKey, context.Canceled, errStorageReadOnly} {
 		if errors.Is(err, c) {
 			return true
 		}
@@ -161,6 +165,9 @@ func (s *Server) vaultForWrite(ctx context.Context, nb *notebooks.Notebook) (*va
 	if !s.noteRemoteEnabled() {
 		return v, nil
 	}
+	if err := s.storageGate(); err != nil {
+		return nil, err
+	}
 	st, id, err := s.remoteStore(ctx)
 	if err != nil {
 		return nil, err
@@ -202,6 +209,9 @@ func (s *Server) conversionRemote(nb *notebooks.Notebook) *vault.Remote {
 func (s *Server) startNotebookMove(ctx context.Context, from string, dst func(id string) (string, error), requireEmpty bool) (*objstore.Move, error) {
 	if !s.noteRemoteEnabled() {
 		return nil, nil
+	}
+	if err := s.storageGate(); err != nil {
+		return nil, err
 	}
 	// leftovers of an earlier move must not meet the objects of this one
 	if err := s.runStoreCleanup(ctx); err != nil {

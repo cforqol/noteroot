@@ -50,6 +50,7 @@ import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib
 import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
 import { applySidebarVisibility, renderSidebarVisibility } from '/lib/sidebar-visibility.js';
+import { createStorageStatus, recovered, STORAGE_BANNER_TEXT } from '/lib/storage-status.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -2893,10 +2894,28 @@ function syncSidebarSectionsSettings() {
   if (box) renderSidebarVisibility(box, { hidden: sidebarHidden, onChange: changeSidebarHidden });
 }
 
+// Read-only note storage (#231): the banner follows the server's state.
+const storageStatus = createStorageStatus({
+  fetchStatus: () => notesApi.getStorageStatus(),
+  onChange: (state, prev) => {
+    const el = $("storage-banner");
+    if (el) {
+      // Shown first, text a moment later: a live region announces text that
+      // changes while it is rendered, not text that appears with it.
+      el.hidden = !state.readOnly;
+      setTimeout(() => { el.textContent = state.readOnly ? STORAGE_BANNER_TEXT : ""; }, 50);
+    }
+    // The store is back: save what was typed while saving was refused,
+    // without waiting for another keystroke.
+    if (recovered(prev, state) && editing && !editing.scratch) flushEditor();
+  },
+});
+
 async function boot() {
   applySidebarSectionOrder(); // #115: browser-local, independent of notebook
   applySidebarHidden();
   loadSidebarHidden(); // not awaited: never delay the first notebook load
+  storageStatus.refresh(); // not awaited either
   fetchVersion(); // not awaited: never delay the first notebook load
   const { notebooks } = await api("/api/v1/notebooks");
   fillNotebookOptions(notebooks);
@@ -3954,6 +3973,8 @@ async function saveNoteContent(content, manual, checkRename = manual) {
     } else {
       setSaveState(`Save failed: ${e.message}`, "error");
       await writePad();
+      // The server says the note storage went read-only: show the banner now.
+      if (e.code === "storage_read_only") storageStatus.refresh();
     }
     return false;
   }

@@ -589,3 +589,20 @@ func TestLoad_s3NotesIsOffByDefaultAndNeedsS3(t *testing.T) {
 		t.Fatalf("opt-in with S3: %v %v", cfg.S3Notes, err)
 	}
 }
+
+func TestLoad_s3HealthSettingsHaveDefaultsAndCanBeSet(t *testing.T) {
+	for _, k := range []string{"NOTEROOT_S3_FAIL_AFTER", "NOTEROOT_S3_RECOVER_AFTER", "NOTEROOT_S3_PROBE_SECONDS"} {
+		unsetenv(t, k)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.S3FailAfter != 3 || cfg.S3RecoverAfter != 2 || cfg.S3ProbeSeconds != 5 {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	setenv(t, "NOTEROOT_S3_FAIL_AFTER", "7")
+	setenv(t, "NOTEROOT_S3_RECOVER_AFTER", "4")
+	setenv(t, "NOTEROOT_S3_PROBE_SECONDS", "30")
+	cfg, err = Load()
+	if err != nil || cfg.S3FailAfter != 7 || cfg.S3RecoverAfter != 4 || cfg.S3ProbeSeconds != 30 {
+		t.Fatalf("set: %+v %v", cfg, err)
+	}
+}

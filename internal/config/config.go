@@ -64,6 +64,13 @@ type Config struct {
 	// holds attachments and backups only, so an upgrade never changes where
 	// notes are written.
 	S3Notes bool
+	// S3FailAfter, S3RecoverAfter and S3ProbeSeconds tune the read-only
+	// switch of the notes store (#231): consecutive failed calls that make
+	// notes read-only, consecutive successes that bring writes back, and the
+	// base seconds between probes while read-only (doubling up to a cap).
+	S3FailAfter    int
+	S3RecoverAfter int
+	S3ProbeSeconds int
 
 	// Karakeep integration. When KarakeepURL and KarakeepKey are both set,
 	// the proxy endpoint is active and the editor archives pasted URLs automatically.
@@ -205,6 +212,10 @@ func Load() (Config, error) {
 		S3SSE:        env("NOTEROOT_S3_SSE", ""),
 		S3SSEKeyID:   env("NOTEROOT_S3_SSE_KEY_ID", ""),
 		S3Notes:      envBool("NOTEROOT_S3_NOTES", false),
+
+		S3FailAfter:    envInt("NOTEROOT_S3_FAIL_AFTER", 3),
+		S3RecoverAfter: envInt("NOTEROOT_S3_RECOVER_AFTER", 2),
+		S3ProbeSeconds: envInt("NOTEROOT_S3_PROBE_SECONDS", 5),
 
 		KarakeepURL: env("NOTEROOT_KARAKEEP_URL", ""),
 		KarakeepKey: env("NOTEROOT_KARAKEEP_KEY", ""),

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -300,6 +301,14 @@ func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
 		writeEncryptionLocked(w)
 		return
 	}
+	if errors.Is(err, errStorageReadOnly) {
+		// DEBUG: an autosaving client would otherwise log every few seconds
+		// for the whole outage; the transition itself is a WARN.
+		s.log.Debug("write refused: note storage is read-only", "method", r.Method,
+			"request_id", requestIDFrom(r.Context()))
+		writeJSON(w, http.StatusLocked, map[string]string{"error": storageReadOnlyMsg, "code": "storage_read_only"})
+		return
+	}
 	if code, msg, ok := storeRefusal(err); ok {
 		// Nothing but the stable code leaves the server: the wrapped error
 		// may name a bucket or an endpoint.
@@ -309,7 +318,11 @@ func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	if !isSentinel(err) {
-		s.log.Warn("vault operation failed", "err", err, "method", r.Method,
+		level := slog.LevelWarn
+		if storeFailed(err) && r.Method != http.MethodGet {
+			level = slog.LevelError // a write the store did not take (#231)
+		}
+		s.log.Log(r.Context(), level, "vault operation failed", "err", err, "method", r.Method,
 			"notebook", r.PathValue("slug"), "path", r.URL.Query().Get("path"),
 			"request_id", requestIDFrom(r.Context()))
 	}

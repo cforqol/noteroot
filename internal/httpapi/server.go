@@ -18,6 +18,7 @@ import (
 	rlog "noteroot/internal/log"
 	"noteroot/internal/login"
 	"noteroot/internal/notebooks"
+	"noteroot/internal/objstore"
 	"noteroot/internal/platform"
 	"noteroot/internal/plugins"
 	"noteroot/internal/resources"
@@ -91,6 +92,8 @@ type Server struct {
 	reconcileGrace time.Duration
 	// notesRemote is the object store of the S3-primary note mode (#251).
 	notesRemote notesRemote
+	// storeHealth is the read-only switch of the notes store (#231).
+	storeHealth *objstore.Health
 	// cleanup is the list of store prefixes to empty later (#279, #280).
 	cleanup storeCleanup
 
@@ -130,6 +133,11 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.encCtx, s.encCancel = context.WithCancel(context.Background())
 	s.clientErrs = &windowLimiter{now: time.Now}
 	s.drills = newDrillStore()
+	s.storeHealth = objstore.NewHealth(objstore.HealthConfig{
+		FailAfter:    cfg.S3FailAfter,
+		RecoverAfter: cfg.S3RecoverAfter,
+		BackoffBase:  time.Duration(cfg.S3ProbeSeconds) * time.Second,
+	}, nil, s.onStorageHealthChange)
 	s.offsite = newOffsiteStore()
 	s.reconcileGrace = vault.DefaultReconcileGrace
 	if cfg.AuthMode == config.AuthLogin {
@@ -193,6 +201,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// /healthz, /readyz and the static shell are open (see route_audit_test.go).
 	mux.Handle("GET /api/v1/notebooks", auth(s.listNotebooks))
 	mux.Handle("POST /api/v1/client-errors", mutating(s.clientError))
+	mux.Handle("GET /api/v1/storage/status", auth(s.storageStatus))
 	mux.Handle("GET /api/v1/user/sidebar", auth(s.getUserSidebar))
 	mux.Handle("PUT /api/v1/user/sidebar", mutating(s.putUserSidebar))
 	mux.Handle("POST /api/v1/notebooks", mutating(s.createNotebook))
@@ -436,6 +445,13 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 			_ = s.runStoreCleanup(s.encCtx) // logged; kept for the next try
 			s.hydrateCold(s.encCtx)
 			s.reconcileStore(s.encCtx)
+		}()
+	}
+	if s.noteRemoteEnabled() {
+		s.encWG.Add(1)
+		go func() {
+			defer s.encWG.Done()
+			s.storageProbeLoop(s.encCtx)
 		}()
 	}
 	s.stopGC = s.startGC()

@@ -262,6 +262,12 @@ export function setFolderPref(slug, path, { emoji = '', color = '' } = {}, f) {
   }, f);
 }
 
+/** Whether notes are in the object store and whether they are read-only now (#231). */
+export async function getStorageStatus(f) {
+  const data = await request('GET', '/api/v1/storage/status', {}, f);
+  return data.notes || { enabled: false, readOnly: false };
+}
+
 /** The sidebar sections this user hid, stored on the server (#277). */
 export async function getSidebarHidden(f) {
   const data = await request('GET', '/api/v1/user/sidebar', {}, f);

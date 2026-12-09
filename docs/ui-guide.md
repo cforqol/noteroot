@@ -276,6 +276,10 @@ vim.wasm does not expose its buffer, cursor or selection. In Vim mode the bar
 shows statistics for the last synced buffer (when the editor opens and after
 each `:w`/save) and no line:column.
 
+## Read-only notes banner
+
+With the notes in the object store (`NOTEROOT_S3_NOTES`), a banner (`storage-banner`, `role="status"`, `aria-live="polite"`, hidden by default) appears when the server has switched notes to read-only because the store keeps failing. It says that notes are read-only, can still be read, that saving resumes by itself, and that text being edited stays in the editor. The banner text is set a moment after the banner is shown so screen readers announce it. When the store comes back and the banner clears, an open note with unsaved text is saved at once without another keystroke. A save refused with `storage_read_only` keeps the text and writes the scratchpad copy as for any failed save, and refreshes the status at once. The page polls `GET /api/v1/storage/status` every 60 s, every 10 s while read-only, and not at all when notes are not in the object store or the server has no such route.
+
 ## Attachments
 
 The editor toolbar has a **📎 Attach** menu (it only exists while editing and
