@@ -75,6 +75,66 @@ func isStorageError(err error) bool {
 	return false
 }
 
+// vaultForRead is the notebook's vault with a lazily resolved object store:
+// only when the cache lacks something does the vault resolve the store (the
+// start check included) and ask it. Without the opt-in it is the plain vault.
+func (s *Server) vaultForRead(ctx context.Context, nb *notebooks.Notebook) *vault.Vault {
+	v := vault.Open(nb.Layout.Vault())
+	if !s.noteRemoteEnabled() {
+		return v
+	}
+	slug := nb.Manifest.Slug
+	return v.WithRemote(ctx, &vault.Remote{
+		Lazy: func(ctx context.Context) (objstore.Store, objstore.Keyspace, error) {
+			st, id, err := s.remoteStore(ctx)
+			if err != nil {
+				return nil, objstore.Keyspace{}, err
+			}
+			ks, err := objstore.NewKeyspace(id, slug)
+			return st, ks, err
+		},
+		VaultMarker: filepath.Join(nb.Layout.App(), "cache-vault.done"),
+		TrashMarker: filepath.Join(nb.Layout.App(), "cache-trash.done"),
+	})
+}
+
+// trashForRead opens the notebook's trash for reading. With the object store
+// opt-in a trash directory that was never filled from the store is filled
+// first; a failure is returned, never shown as an empty trash.
+func (s *Server) trashForRead(ctx context.Context, nb *notebooks.Notebook) (*vault.Trash, error) {
+	tr := vault.OpenTrash(s.vaultForRead(ctx, nb), nb.Layout.Trash())
+	if err := tr.WarmFromRemote(); err != nil {
+		return nil, err
+	}
+	return tr, nil
+}
+
+// hydrateCold fills the cache of every notebook whose cache is not yet
+// complete (no marker: a fresh disk, or the first start with the opt-in)
+// from the object store, trash included: a fresh disk with an intact store
+// comes back as it was. A complete cache makes no request. The search index and the derived parts of
+// state.db rebuild from the notes through the usual paths. A failure is
+// logged, never fatal: a cold read fetches what it needs, and a listing asks
+// again.
+func (s *Server) hydrateCold(ctx context.Context) {
+	if !s.noteRemoteEnabled() {
+		return
+	}
+	for _, nb := range s.reg.List() {
+		if ctx.Err() != nil {
+			return
+		}
+		v := s.vaultForRead(ctx, nb)
+		if err := v.WarmFromRemote(); err != nil {
+			s.log.Warn("note storage: the cache could not be filled", "notebook", nb.Manifest.Slug, "reason", offsiteReason(err))
+			continue
+		}
+		if err := vault.OpenTrash(v, nb.Layout.Trash()).WarmFromRemote(); err != nil {
+			s.log.Warn("note storage: the trash could not be filled", "notebook", nb.Manifest.Slug, "reason", offsiteReason(err))
+		}
+	}
+}
+
 // vaultForWrite opens the notebook's vault for writing notes: with the
 // opt-in every write reaches the notebook's keyspace in the object store
 // before the local file changes, bounded by ctx. Without it the vault is

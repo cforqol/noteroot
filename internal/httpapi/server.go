@@ -412,6 +412,15 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	}
 	s.git = map[string]*git.Flusher{}
 	s.purgeTrash()
+	if s.noteRemoteEnabled() {
+		// A fresh disk with an intact store comes back in the background; the
+		// server answers meanwhile (a cold read fetches what it needs).
+		s.encWG.Add(1)
+		go func() {
+			defer s.encWG.Done()
+			s.hydrateCold(s.encCtx)
+		}()
+	}
 	s.stopGC = s.startGC()
 	s.stopBackup = s.startBackupScheduler()
 	s.stopDrill = s.startDrillScheduler()

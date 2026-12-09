@@ -79,7 +79,12 @@ func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, slug, "") {
 		return
 	}
-	entries, err := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List()
+	tr, err := s.trashForRead(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
+	entries, err := tr.List()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "trash unreadable"})
 		return
@@ -277,7 +282,12 @@ func (s *Server) trashedNote(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, r.PathValue("slug"), "") {
 		return
 	}
-	e, src, err := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).Read(name)
+	tr, err := s.trashForRead(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
+	e, src, err := tr.Read(name)
 	if err != nil {
 		if errors.Is(err, vault.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such trash entry"})

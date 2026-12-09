@@ -457,8 +457,27 @@ and #247.
 Not covered yet: rename and move (#249); converting a notebook to or from
 encryption (does not touch the object store: objects written before a
 conversion stay as they were, and the move to opaque id keys leaves the old
-name-keyed objects behind; tracked with the consistency work in #249); cold-cache
-reads (#248). Without the opt-in none of this applies.
+name-keyed objects behind; tracked with the consistency work in #249); state.db content that cannot be derived from notes, the notebook list and
+platform.db (#230), cache eviction. Without the opt-in none of this applies.
+
+### Reads with the object store opt-in (#248)
+
+With `NOTEROOT_S3_NOTES` the vault directory is a cache of the object store.
+`GET` note and raw: a warm cache never contacts the store (not even the start
+check). A note missing locally is fetched once from its key and cached; a
+second read makes no request. A sealed file that cannot be decoded is refetched
+once, never served wrong; an equally damaged store copy is answered as the
+error. A note the store lacks is `404`; a cold note with an unreachable store
+is `503` (unavailable), `504` (timeout) or `502` (access denied). A warm
+notebook reads fine while the store is down.
+
+`GET` tree: when the notebook cache is not marked complete (a fresh disk, or the first start after the opt-in), the first tree request lists
+the notebook's vault prefix (paginated) and fetches the missing objects into
+place, the trash too; the server does the same in the background at start. A
+failure is answered `503`, `504` or `502`, never as an empty notebook, and the
+next request tries again. Files already present are never refetched. Keys that
+do not map to a safe vault path are skipped. The cache is unbounded (no
+eviction).
 
 ### Offsite backup status
 

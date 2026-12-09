@@ -49,6 +49,9 @@ noteroot uses only these operations (`objstore.Store`):
 - Optional server-side-encryption request headers, as already supported by
   the S3 client
 
+Cold-cache reads and rebuild (#248) use GET and ListObjectsV2 (with
+continuation tokens) only.
+
 Offsite backup shipping (#267, [architecture.md](architecture.md) §11) uses
 PUT, GET, HEAD, DELETE and ListObjectsV2 of this portable subset only: PUT to
 store each backup file, GET to read it back for the sha256 check, HEAD and

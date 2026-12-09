@@ -67,6 +67,10 @@ func (v *Vault) Read(rel string) ([]byte, error) {
 		return nil, err
 	}
 	abs, err := v.locate(clean, idx)
+	if errors.Is(err, ErrNotFound) && v.remote != nil {
+		// A cold cache: the note may only be in the object store.
+		abs, err = v.refill(clean, idx, false)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +88,14 @@ func (v *Vault) Read(rel string) ([]byte, error) {
 	if fi.Size() > MaxReadBytes {
 		return nil, ErrTooLarge
 	}
-	return v.ReadFile(abs)
+	b, err := v.ReadFile(abs)
+	if unusable(err) && v.remote != nil {
+		// A damaged cache entry is refetched once, never served wrong.
+		if _, rerr := v.refill(clean, idx, true); rerr == nil {
+			b, err = v.ReadFile(abs)
+		}
+	}
+	return b, err
 }
 
 // resolve maps a cleaned vault-relative path to an absolute path and
@@ -137,6 +148,9 @@ func parentKey(rel string) string {
 // Tree walks the vault and returns a nested structure.
 // Directories sort before files, then case-insensitively by name.
 func (v *Vault) Tree() (*Node, error) {
+	if err := v.WarmFromRemote(); err != nil {
+		return nil, err
+	}
 	idx, err := v.index()
 	if err != nil {
 		return nil, err

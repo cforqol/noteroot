@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -38,12 +39,16 @@ func extraFrontmatter(meta map[string]any) map[string]any {
 	return out
 }
 
-func (s *Server) vaultFor(slug string) (*vault.Vault, bool) {
+// vaultFor opens a notebook's vault for reading. With the object store
+// opt-in the vault can fetch a note its cache lacks, and fills a cold cache
+// before a listing; the store is only contacted when that is needed, so a
+// warm cache makes no store request.
+func (s *Server) vaultFor(ctx context.Context, slug string) (*vault.Vault, bool) {
 	nb, ok := s.reg.Get(slug)
 	if !ok {
 		return nil, false
 	}
-	return vault.Open(nb.Layout.Vault()), true
+	return s.vaultForRead(ctx, nb), true
 }
 
 // mutableCacheControl marks API responses as revalidate-before-reuse.
@@ -76,7 +81,7 @@ var renderNote = func(src []byte, resolve func(string) (string, bool)) ([]byte, 
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
-	v, ok := s.vaultFor(slug)
+	v, ok := s.vaultFor(r.Context(), slug)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
@@ -84,6 +89,11 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 	t, err := v.Tree()
 	if errors.Is(err, crypt.ErrLocked) {
 		writeEncryptionLocked(w)
+		return
+	}
+	if isStorageError(err) {
+		// A cold disk and a store that cannot be reached is not an empty notebook.
+		s.vaultError(w, r, err)
 		return
 	}
 	if err != nil {
@@ -162,7 +172,7 @@ func lockBlocked(ls *lockState, r *http.Request, target string) (bool, error) {
 
 func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
-	v, ok := s.vaultFor(slug)
+	v, ok := s.vaultFor(r.Context(), slug)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
@@ -258,7 +268,7 @@ func outgoingResolver(slug string, links []index.Link) func(string) (string, boo
 }
 
 func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.vaultFor(r.PathValue("slug"))
+	v, ok := s.vaultFor(r.Context(), r.PathValue("slug"))
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return

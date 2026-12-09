@@ -221,15 +221,17 @@ if that last removal fails the note is restored and a stale trash entry stays
 in the store (logged at WARN) until the next purge or the consistency work of
 #249. Known limit: write and restore hold a per path lock across the store call. The locks are kept per notebook (64 per vault root, #273), so a hung store delays only writes in the same notebook whose path hashes to the same lock, for at most the per call timeout (30 s default), never other notebooks. The retention sweep does not touch the store when nothing is due. Drafts
 have no caller; wire-or-drop stays an open owner decision on #227 and #247,
-nothing built. Not covered yet: rename, move (#249), converting a notebook to or from encryption (does not touch the object store:
+nothing built. Reads and cold cache (#248): the vault directory is a cache of the object store. A warm cache never contacts the store (it is resolved lazily, so not even the start check runs). A note missing locally is fetched once from its key and cached (atomic write); a second read makes no request. A sealed file that cannot be decoded is refetched once and never served wrong; an equally damaged store copy is reported as the error. A note the store lacks is 404; a cold note with an unreachable store is 503, 504 or 502; a warm notebook reads fine while the store is down. When the notebook cache is not marked complete (a fresh disk, or the first start after the opt-in; the marker is written once a listing finishes), the first tree request (and the server at start, in the background) lists the notebook vault prefix with pagination and fetches the missing objects into place (Hydrate), the trash too (entries and records). A failure is returned as 503, 504 or 502, never as an empty notebook, and the next request tries again; files already present are never refetched. Opaque notebooks: objects come back under their ids and an empty manifest marks the layout; the name index is rebuilt from the sealed headers when the notebook is unlocked. The search index and the derived parts of state.db rebuild from the hydrated notes through the usual paths. Keys that do not map to a safe vault path are skipped and counted (Rejected). The cache is unbounded, with no eviction (open question 2 on #227, applied as the default). Not covered: state.db content that cannot be derived from notes, the notebook list and platform.db (#230, backups), cache eviction, rename and move through the store and encryption conversion (#249), drafts.
+
+Not covered yet: rename, move (#249), converting a notebook to or from encryption (does not touch the object store:
 objects written before a conversion stay as they were, and the move to opaque
 id keys leaves the old name-keyed objects behind; tracked with the consistency
-work in #249), cold-cache reads (#248), startup probe (#236), read-only banner
+work in #249), startup probe (#236), read-only banner
 (#231). Without the opt-in S3 holds attachments and offsite backups
 only.
 
 ## Open points
 
 - Defaults for N, M and the backoff, to be tuned in #231.
-- Cache size and eviction policy (#227).
+- Cache size and eviction policy (#227): decided as unbounded, no eviction, for #248; revisit if caches grow too large.
 - Bundle compaction cadence (#229).

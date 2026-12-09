@@ -23,8 +23,8 @@ func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"tags": map[string][]string{}})
 		return
 	}
-	v, _ := s.vaultFor(slug)
 	ctx := r.Context()
+	v, _ := s.vaultFor(ctx, slug)
 	h, err := s.idxc.open(ctx, nb)
 	if err != nil {
 		s.log.ErrorContext(ctx, "tags: index open failed", "notebook", slug, "err", err)

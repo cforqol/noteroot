@@ -23,7 +23,7 @@ type pluginNoteStore struct {
 }
 
 func (a *pluginNoteStore) Read(ctx context.Context, rel string) (string, error) {
-	v, ok := a.s.vaultFor(a.slug)
+	v, ok := a.s.vaultFor(ctx, a.slug)
 	if !ok {
 		return "", plugins.ErrNotFound
 	}

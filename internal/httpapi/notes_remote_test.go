@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -612,5 +613,218 @@ func TestTrashHandlers_aCancelledRequestIsAStorageClassNotAServerFault(t *testin
 	nb, _ := srv.reg.Get("work")
 	if es, _ := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List(); len(es) != 1 {
 		t.Fatalf("the entry was removed by a cancelled request: %v", es)
+	}
+}
+
+// --- cold cache reads and rebuild (#248) ---
+
+type countingRT struct{ n atomic.Int32 }
+
+func (c *countingRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// wipeCache removes every note of the notebook from the local disk, as a
+// fresh machine would have.
+func wipeCache(t *testing.T, srv *Server) {
+	t.Helper()
+	nb, _ := srv.reg.Get("work")
+	ents, _ := os.ReadDir(nb.Layout.Vault())
+	for _, e := range ents {
+		if e.Name() == ".git" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(nb.Layout.Vault(), e.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.RemoveAll(nb.Layout.Trash())
+	// a fresh disk has no completion markers either
+	_ = os.Remove(filepath.Join(nb.Layout.App(), "cache-vault.done"))
+	_ = os.Remove(filepath.Join(nb.Layout.App(), "cache-trash.done"))
+}
+
+func countedServer(t *testing.T) (*Server, *objstoretest.FakeS3, *countingRT) {
+	t.Helper()
+	srv, _ := drillServer(t)
+	rt := &countingRT{}
+	srv.transport = rt
+	f := withFakeS3(t, srv)
+	srv.cfg.S3Notes = true
+	return srv, f, rt
+}
+
+func TestGetNote_aWarmCacheMakesNoStoreRequest(t *testing.T) {
+	srv, _, rt := countedServer(t)
+	if rr := putNoteReq(t, srv, "warm.md", "# warm"); rr.Code >= 300 {
+		t.Fatalf("setup %d %s", rr.Code, rr.Body)
+	}
+	srv.hydrateCold(context.Background()) // a notebook is warm once its cache is marked complete
+	before := rt.n.Load()
+	for _, u := range []string{"/n/work/note?path=warm.md", "/n/work/raw?path=warm.md", "/n/work/tree"} {
+		if rr := httpDo(t, srv, http.MethodGet, u, "", nil); rr.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", u, rr.Code, rr.Body)
+		}
+	}
+	if n := rt.n.Load() - before; n != 0 {
+		t.Fatalf("%d store requests for warm reads", n)
+	}
+}
+
+func TestGetNote_aColdNoteComesFromTheStoreOnceThenFromTheCache(t *testing.T) {
+	srv, _, rt := countedServer(t)
+	putNoteReq(t, srv, "cold.md", "# cold body")
+	wipeCache(t, srv)
+	rr := httpDo(t, srv, http.MethodGet, "/n/work/raw?path=cold.md", "", nil)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "# cold body") {
+		t.Fatalf("%d %s", rr.Code, rr.Body)
+	}
+	after := rt.n.Load()
+	if rr := httpDo(t, srv, http.MethodGet, "/n/work/raw?path=cold.md", "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("second: %d", rr.Code)
+	}
+	if rt.n.Load() != after {
+		t.Fatal("the second read went to the store")
+	}
+}
+
+func TestGetNote_aWarmNoteIsServedWhileTheStoreIsDown(t *testing.T) {
+	srv, f, _ := countedServer(t)
+	putNoteReq(t, srv, "warm.md", "# warm")
+	f.Close()
+	if rr := httpDo(t, srv, http.MethodGet, "/n/work/note?path=warm.md", "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("%d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestGetTree_aColdDiskIsListedFromTheStore(t *testing.T) {
+	srv, _, _ := countedServer(t)
+	putNoteReq(t, srv, "a.md", "# a")
+	putNoteReq(t, srv, "dir/b.md", "# b")
+	wipeCache(t, srv)
+	rr := httpDo(t, srv, http.MethodGet, "/n/work/tree", "", nil)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "dir/b.md") || !strings.Contains(rr.Body.String(), `"a.md"`) {
+		t.Fatalf("%d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestGetTree_aColdDiskWithTheStoreDownIs503NotAnEmptyNotebook(t *testing.T) {
+	srv, f, _ := countedServer(t)
+	putNoteReq(t, srv, "a.md", "# a")
+	wipeCache(t, srv)
+	f.Close()
+	rr := httpDo(t, srv, http.MethodGet, "/n/work/tree", "", nil)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestStartup_aFreshDiskIsRebuiltFromTheStoreAndSearchWorks(t *testing.T) {
+	srv, _, _ := countedServer(t)
+	putNoteReq(t, srv, "findme.md", "# Zebra crossing\n\nuniqueneedle")
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=findme.md", "", map[string]string{"If-Match": `"` + etagFor(t, srv, "findme.md") + `"`})
+	putNoteReq(t, srv, "keep.md", "# Zebra keep\n\nneedletwo")
+	wipeCache(t, srv)
+
+	srv.hydrateCold(context.Background())
+
+	nb, _ := srv.reg.Get("work")
+	if _, err := os.Stat(filepath.Join(nb.Layout.Vault(), "keep.md")); err != nil {
+		t.Fatalf("the note is not back: %v", err)
+	}
+	if entries, _ := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List(); len(entries) != 1 {
+		t.Fatalf("the trash is not back: %v", entries)
+	}
+	rr := httpDo(t, srv, http.MethodGet, "/n/work/search?q=needletwo", "", nil)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "keep.md") {
+		t.Fatalf("search %d %s", rr.Code, rr.Body)
+	}
+}
+
+func etagFor(t *testing.T, srv *Server, rel string) string {
+	t.Helper()
+	nb, _ := srv.reg.Get("work")
+	b, err := os.ReadFile(filepath.Join(nb.Layout.Vault(), rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return etagOf(b)
+}
+
+func TestStartup_hydrationLeavesAWarmDiskAloneAndFailsSoftly(t *testing.T) {
+	srv, f, rt := countedServer(t)
+	putNoteReq(t, srv, "a.md", "# a")
+	srv.hydrateCold(context.Background()) // no marker yet: this one fills it and records that
+	before := rt.n.Load()
+	srv.hydrateCold(context.Background())
+	if rt.n.Load() != before {
+		t.Fatal("a warm notebook asked the store at start")
+	}
+	wipeCache(t, srv)
+	f.Close()
+	srv.hydrateCold(context.Background()) // must log and return, not panic or hang
+	if rr := httpDo(t, srv, http.MethodGet, "/n/work/tree", "", nil); rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestStartup_withoutTheOptInNothingIsHydrated(t *testing.T) {
+	srv, f, rt := countedServer(t)
+	srv.cfg.S3Notes = false
+	_ = f
+	srv.hydrateCold(context.Background())
+	if rt.n.Load() != 0 {
+		t.Fatal("the store was contacted without the opt-in")
+	}
+}
+
+func TestNew_withTheOptInAnEmptyCacheIsFilledInTheBackground(t *testing.T) {
+	srv, _, _ := countedServer(t)
+	putNoteReq(t, srv, "boot.md", "# boot")
+	wipeCache(t, srv)
+	second := New(srv.cfg, newTestLogger(), srv.reg)
+	t.Cleanup(func() { _ = second.Shutdown(context.Background()) })
+	nb, _ := srv.reg.Get("work")
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(nb.Layout.Vault(), "boot.md")); err == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the cache was not filled at start")
+}
+
+func TestListTrash_aColdTrashComesFromTheStoreAndAFailureIsNotAnEmptyTrash(t *testing.T) {
+	srv, f, _ := countedServer(t)
+	putNoteReq(t, srv, "gone.md", "# gone")
+	httpDo(t, srv, http.MethodDelete, "/n/work/note?path=gone.md", "", map[string]string{"If-Match": `"` + etagFor(t, srv, "gone.md") + `"`})
+	wipeCache(t, srv)
+	rr := httpDo(t, srv, http.MethodGet, "/n/work/trash", "", nil)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "gone.md") {
+		t.Fatalf("%d %s", rr.Code, rr.Body)
+	}
+	wipeCache(t, srv)
+	f.Close()
+	if rr := httpDo(t, srv, http.MethodGet, "/n/work/trash", "", nil); rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("store down: %d %s", rr.Code, rr.Body)
+	}
+	if rr := httpDo(t, srv, http.MethodGet, "/n/work/trash/note?name=gone.md", "", nil); rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("trash note, store down: %d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestTree_aReadBeforeTheTreeStillListsTheWholeColdNotebook(t *testing.T) {
+	srv, _, _ := countedServer(t)
+	putNoteReq(t, srv, "a.md", "# a")
+	putNoteReq(t, srv, "b.md", "# b")
+	wipeCache(t, srv)
+	if rr := httpDo(t, srv, http.MethodGet, "/n/work/raw?path=a.md", "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("raw %d", rr.Code)
+	}
+	rr := httpDo(t, srv, http.MethodGet, "/n/work/tree", "", nil)
+	if !strings.Contains(rr.Body.String(), `"b.md"`) {
+		t.Fatalf("the tree hides b.md: %s", rr.Body)
 	}
 }

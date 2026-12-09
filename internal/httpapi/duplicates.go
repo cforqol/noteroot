@@ -51,7 +51,7 @@ func (s *Server) listDuplicates(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad distance or limit"})
 		return
 	}
-	v, _ := s.vaultFor(slug)
+	v, _ := s.vaultFor(ctx, slug)
 	h, err := s.idxc.open(ctx, nb)
 	if err != nil {
 		s.log.ErrorContext(ctx, "duplicates: index open failed", "notebook", slug, "err", err)
