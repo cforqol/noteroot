@@ -160,6 +160,22 @@ Only with `NOTEROOT_S3_NOTES` (`internal/objstore/health.go`, `Health`, `WithHea
 
 Read-only refuses note writes at once, with no store call: HTTP 423 `{"error", "code": "storage_read_only"}`. Reads keep being served from the cache. Creating an empty folder is local only and not gated. Also not gated: the store cleanup list run (at start and before creating a notebook) and POST on the storage reconcile route; they may answer 503, 504 or 502 and their failures count like any call. Conversion jobs keep their own pause and retry. Calls failing before the switch flips still answer 503, 504 or 502 (ERROR log with `request_id`). Logs: WARN on each flip, DEBUG for each refused write, ERROR for a store write that fails with unavailable, timeout or access denied (a cancelled request or a bad path stays WARN); never an endpoint, bucket or credential.
 
+#### Failure-injection test approach (#224)
+
+**Fake S3** (`internal/objstore/objstoretest/fakes3.go`, `FakeS3`): an in-process path-style server (PUT, GET, HEAD, DELETE, ListObjectsV2 with continuation tokens) on `httptest`. It refuses unsigned requests with 403 but does not verify signatures. It has three knobs:
+
+- `Inject func(*http.Request) int`: called for every signed request before it is handled. A non-zero return is sent as that status (503, 403, 400, 404 and so on) and the request does nothing, so a failed PUT stores nothing. The hook can match on method or path (for example fail only PUT, or only keys of one notebook) and can count calls to fail the nth. Returning 0 lets the request through. To simulate a timeout it sleeps before returning 0, and the client's own deadline fires. To simulate an outage, close the server (connection refused).
+- `IfNoneMatch`: `""` ignores `If-None-Match: *` (a PUT overwrites, like clones without conditional writes), `"honor"` answers 412 when the key exists, `"501"` answers 501.
+- `Keys()` and `Object(key)` let a test assert what is, and is not, in the bucket.
+
+In `internal/httpapi`, `withFakeS3(t, srv)` (`offsite_test.go`) starts a fake with bucket `bkt`, points `srv.cfg` S3 settings at it with a known secret, removes the real backoff sleep and closes the fake on cleanup. Tests then set `f.Inject` and assert the HTTP status, the log and that the secret is not in any answer or log.
+
+**Levels:**
+
+- **Unit** (`internal/objstore`, `internal/vault`): `s3_test.go` maps injected statuses to `ErrUnavailable`, access denied and so on with no leaked URL; `TestS3ClientTimeoutIsTimeout` (300 ms sleep against a 50 ms context gives `ErrTimeout`); `TestS3PutMidwayFailureLeavesNothing`; `writethrough_test.go` (failed remote leaves the cache untouched); `health_test.go` for the flip and recovery thresholds; `marker_test.go` for `IfNoneMatch` variants.
+- **Component** (`internal/httpapi`): whole servers over the fake, with `Inject` failing stores mid-operation: read-only switch and recovery (`storage_health_test.go`), probe (`storage_probe_test.go`), notebook move, offsite backup shipping and the restore drills (`offsite_test.go`, `offsite_drill_test.go`, built on `drillServer`), git history and `platform.db` shipping.
+- **Integration**: kill-restart tests cut the store at call n and cancel the run's context (`cutStore`, `internal/notebooks/convert_remote_test.go`, also `internal/vault/convert_remote_test.go`), then run again and assert it finishes with no orphans; for every n up to the full run. Against a real backend, `internal/objstore/minio_integration_test.go` (`TestMinIOContract`, `TestMinIOProbe`) runs the shared contract and capability probe on a prefixed store and sweeps after itself. It skips unless `NOTEROOT_S3_TEST_ENDPOINT` is set. `scripts/minio-test.sh` (`make test-minio`) starts a pinned MinIO container with random throwaway credentials, creates the bucket and runs `go test -run TestMinIO ./internal/objstore/`. `TestIntegrationHarnessAgainstFakeS3` runs the same bodies on the fake so the harness is tested without docker. MinIO has no error injection here; failure modes stay on the fake.
+
 ### Decision for #223
 
 A disabled or failing S3 **gates storage by making the notebook read-only**.
