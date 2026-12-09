@@ -285,6 +285,13 @@ func (v *Vault) Rename(src, dst string) error {
 		return nil
 	}
 
+	if v.remote != nil {
+		// A name taken only in the store must count as taken: fill a cache
+		// that is not yet complete before looking (no request when it is).
+		if err := v.WarmFromRemote(); err != nil {
+			return err
+		}
+	}
 	idx, err := v.index()
 	if err != nil {
 		return err
@@ -297,6 +304,12 @@ func (v *Vault) Rename(src, dst string) error {
 
 	// Resolve src (must exist inside vault).
 	srcAbs, err := v.resolve(cleanSrc)
+	if errors.Is(err, ErrNotFound) && v.remote != nil {
+		// The note may only be in the store: bring it into the cache first.
+		if srcAbs, err = v.refill(cleanSrc, nil, false); err != nil {
+			return err
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -331,9 +344,21 @@ func (v *Vault) Rename(src, dst string) error {
 		return err
 	}
 
+	// With an object store the new object is stored first, the local rename
+	// follows, and the old object goes last: a failure before the rename
+	// leaves the old state, and a failure after it leaves only an orphan.
+	var moved *movedObjects
+	if v.remote != nil {
+		moved = &movedObjects{r: v.remote}
+		if err := moved.copy(srcAbs, cleanSrc, cleanDst); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(srcAbs, dstAbs); err != nil {
+		moved.rollback()
 		return err
 	}
+	moved.retire()
 	// Sync the parent dirs on both sides so the change is visible after a
 	// crash (best-effort, errors are non-fatal).
 	syncDir(dstParent)

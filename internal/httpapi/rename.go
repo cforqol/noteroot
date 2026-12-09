@@ -47,7 +47,11 @@ func (s *Server) moveNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v := vault.Open(nb.Layout.Vault())
+	v, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
 	if err := v.Rename(req.From, req.To); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):

@@ -150,29 +150,39 @@ func (v *Vault) refreshHeaders(idx *NameIndex, paths []string) {
 	}
 }
 
-// resealWithPath rewrites one encrypted file with a new sealed path,
-// keeping content, sealed mtime and mode.
-func resealWithPath(abs string, k crypt.Key, newPath string) error {
+// sealWithPath returns the encrypted file at abs sealed again with a new
+// path, keeping content and sealed mtime, and the mode the file has.
+func sealWithPath(abs string, k crypt.Key, newPath string) ([]byte, os.FileMode, error) {
 	f, err := os.Open(abs)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return err
+		return nil, 0, err
 	}
 	r, err := crypt.NewReader(f, k)
 	if err != nil {
 		_ = f.Close()
-		return err
+		return nil, 0, err
 	}
 	body, err := io.ReadAll(r)
 	_ = f.Close()
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	ct, err := crypt.SealMeta(k, body, crypt.Meta{Path: newPath, MTime: r.Meta().MTime})
+	if err != nil {
+		return nil, 0, err
+	}
+	return ct, fi.Mode().Perm(), nil
+}
+
+// resealWithPath rewrites one encrypted file with a new sealed path,
+// keeping content, sealed mtime and mode.
+func resealWithPath(abs string, k crypt.Key, newPath string) error {
+	ct, mode, err := sealWithPath(abs, k, newPath)
 	if err != nil {
 		return err
 	}
@@ -186,7 +196,7 @@ func resealWithPath(abs string, k crypt.Key, newPath string) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(fi.Mode().Perm()); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -208,10 +218,16 @@ func (v *Vault) renameOpaque(idx *NameIndex, src, dst string) error {
 	if v.legacyExists(dst) {
 		return ErrConflict
 	}
+	undo, err := v.putResealed(idx, [][2]string{{src, dst}})
+	if err != nil {
+		return err
+	}
 	if err := idx.Rename(src, dst); err != nil {
+		undo()
 		return err
 	}
 	if err := idx.Save(); err != nil {
+		undo()
 		return err
 	}
 	v.refreshHeaders(idx, []string{dst})
@@ -360,10 +376,20 @@ func (v *Vault) renameDirOpaque(idx *NameIndex, src, dst string) error {
 		return ErrConflict
 	}
 	moved := notesUnder(idx, src)
+	pairs := make([][2]string, len(moved))
+	for i, p := range moved {
+		pairs[i] = [2]string{p, dst + p[len(src):]}
+	}
+	undo, err := v.putResealed(idx, pairs)
+	if err != nil {
+		return err
+	}
 	if err := idx.RenameDir(src, dst); err != nil {
+		undo()
 		return err
 	}
 	if err := idx.Save(); err != nil {
+		undo()
 		return err
 	}
 	for i, p := range moved {

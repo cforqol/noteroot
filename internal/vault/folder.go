@@ -2,6 +2,7 @@ package vault
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -121,6 +122,12 @@ func (v *Vault) RenameDir(src, dst string) error {
 	}
 	dstAbs := filepath.Join(dstParent, path.Base(cleanDst))
 
+	if v.remote != nil {
+		// Every note of the folder must be in the cache before it moves.
+		if err := v.WarmFromRemote(); err != nil {
+			return err
+		}
+	}
 	defer v.lockPair(cleanSrc, cleanDst)()
 
 	if _, err := os.Lstat(dstAbs); err == nil {
@@ -128,9 +135,36 @@ func (v *Vault) RenameDir(src, dst string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	var moved *movedObjects
+	if v.remote != nil {
+		moved = &movedObjects{r: v.remote}
+		err := filepath.WalkDir(srcAbs, func(abs string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() || !d.Type().IsRegular() {
+				return nil
+			}
+			relOS, err := filepath.Rel(srcAbs, abs)
+			if err != nil {
+				return err
+			}
+			within := filepath.ToSlash(relOS)
+			if Ignored(cleanSrc + "/" + within) {
+				return nil
+			}
+			return moved.copy(abs, cleanSrc+"/"+within, cleanDst+"/"+within)
+		})
+		if err != nil {
+			moved.rollback()
+			return err
+		}
+	}
 	if err := os.Rename(srcAbs, dstAbs); err != nil {
+		moved.rollback()
 		return err
 	}
+	moved.retire()
 	syncDir(dstParent)
 	srcParent := filepath.Dir(srcAbs)
 	if srcParent != dstParent {

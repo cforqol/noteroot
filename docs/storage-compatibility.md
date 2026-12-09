@@ -50,7 +50,7 @@ noteroot uses only these operations (`objstore.Store`):
   the S3 client
 
 Cold-cache reads and rebuild (#248) use GET and ListObjectsV2 (with
-continuation tokens) only.
+continuation tokens) only. Rename (#274) adds PUT and DELETE of the same subset (new key put, old key deleted) and GET for a note present only in the store.
 
 Offsite backup shipping (#267, [architecture.md](architecture.md) §11) uses
 PUT, GET, HEAD, DELETE and ListObjectsV2 of this portable subset only: PUT to

@@ -449,16 +449,20 @@ it. A trash folder delete that fails partway answers the storage error, not
 `200`. Restore (single and folder): vault object put first, local restore next,
 then the trash entry is removed from the store; if that last removal fails the
 note is restored and a stale trash entry stays in the store (logged at WARN)
-until the next purge or the consistency work of #249. Known limit: write and restore hold a per path lock across the store call. The locks are kept per notebook (64 per vault root, #273), so a hung store delays only writes in the same notebook whose path hashes to the same lock, for at most the per call timeout (30 s default), never other notebooks. The retention sweep looks at local entries
+until the next purge or the reconcile of #275. Known limit: write, restore, rename and folder rename hold a per path lock across the store call. The locks are kept per notebook (64 per vault root, #273), so a hung store delays only writes and renames in the same notebook whose path hashes to the same lock, for at most the per call timeout (30 s default), never other notebooks. The retention sweep looks at local entries
 first and does not touch the store when nothing is due. Drafts are not covered:
 no caller exists, and wiring or dropping them is an open owner decision on #227
 and #247.
 
-Not covered yet: rename and move (#249); converting a notebook to or from
+Not covered yet: converting a notebook to or from
 encryption (does not touch the object store: objects written before a
 conversion stay as they were, and the move to opaque id keys leaves the old
-name-keyed objects behind; tracked with the consistency work in #249); state.db content that cannot be derived from notes, the notebook list and
+name-keyed objects behind; tracked with #276); state.db content that cannot be derived from notes, the notebook list and
 platform.db (#230), cache eviction. Without the opt-in none of this applies.
+
+### Rename and move with the object store opt-in (#274)
+
+The note rename (PATCH note, session and bearer) and the folder rename (PATCH folder): a plain notebook rename puts the new object under the new key first, then renames locally, then deletes the old key. A failed put changes nothing; a failed local rename drops the new key; a failed delete of the old key is logged at WARN ("stale object after rename") and not returned (the reconcile of #275 removes it). A folder rename does the same for every note: the cache is warmed first, each file is copied, all new objects are dropped on any failure, and the old ones are removed after the local rename. A single note rename also fills a cache that is not marked complete first (as the folder rename does), so a name taken only in the store is a conflict (409); a cache marked complete is trusted and makes no store request. A note present only in the store is fetched before its rename. Opaque layout: ids do not change so no object moves, but each renamed note's sealed header is re-sealed with the new name and put to the store before the name index saves; a failure restores the previous object. With the opt-in a store failure answers `503`, `504` or `502` and the note or folder stays where it was.
 
 ### Reads with the object store opt-in (#248)
 
