@@ -251,6 +251,16 @@ Built: startup probe (#236), the read-only switch and
 banner (#231, see below). Without the opt-in S3 holds attachments and offsite backups
 only.
 
+### Git bundles (#229)
+
+Built as above, only with `NOTEROOT_S3_NOTES`. The manifest is JSON: `version` 1, `branch`, `bundles[{seq, head, base, size, sha256}]`; `base` is empty for a full bundle. Only HEAD's branch is shipped.
+
+Compaction cadence, decided: a chain holds up to 20 bundles; the next ship uploads one full bundle that replaces the chain, and the replaced and orphan bundles are deleted after the new manifest is written.
+
+Rebase on rewrite, decided: an encryption or decryption replaces the repository, so a marker file `.notebook/git-ship-rebase` is written before the rewrite. The next ship replaces the shipped history with the new one, deletes the old bundles and removes the marker. Without the marker a history that does not continue the shipped one is refused (`diverged`).
+
+Plain notebooks leak vault paths in commit messages and the tree to the bucket operator (accepted; use an encrypted notebook). Encrypted notebooks ship ciphertext, commit messages without a path, and a manifest with only commit ids, sizes and hashes.
+
 ## Sealing key for platform.db snapshots (#230)
 
 `platform.db` holds secrets, so snapshots are never stored in plain text. The server-held key is derived (HKDF-SHA256, label `noteroot platform.db snapshot v1`) from `NOTEROOT_BACKUP_SIGNING_KEY`; no new key to manage, but snapshots need S3 and that key. Rotating the signing key makes old snapshots unreadable: restore logs a hint and reports `no_valid_snapshot`. Keep the old key or accept losing the secrets.
@@ -259,4 +269,4 @@ only.
 
 - Defaults for N, M and the backoff, to be tuned in #231.
 - Cache size and eviction policy (#227): decided as unbounded, no eviction, for #248; revisit if caches grow too large.
-- Bundle compaction cadence (#229).
+- Bundle compaction cadence (#229): decided, chain of 20 (see Git bundles).

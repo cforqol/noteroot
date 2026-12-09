@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"noteroot/internal/crypt"
 	"noteroot/internal/git"
@@ -126,5 +127,50 @@ func TestEncryption_autocommitAfterEnableCommitsCiphertext(t *testing.T) {
 	srv.flushGit() // commits what the write marked dirty
 	if out, err := exec.Command("git", "-C", vaultDir, "log", "--all", "-p").CombinedOutput(); err != nil || bytes.Contains(out, []byte("TOP-SECRET")) {
 		t.Fatalf("autocommit leaked plaintext into history: %v", err)
+	}
+}
+
+// Encrypting replaces the repository; the shipped plaintext history must not
+// stay in the store, and the new one replaces it.
+func TestEncryption_shippedPlaintextHistoryIsReplacedInTheStore(t *testing.T) {
+	srv := encServer(t, map[string]string{"a.md": "alpha TOP-SECRET"})
+	vaultDir := vaultWithHistory(t, srv)
+	nb, _ := srv.reg.Get("work")
+	if err := os.MkdirAll(nb.Layout.App(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := withFakeS3(t, srv)
+	srv.cfg.S3Notes = true
+	srv.gitShip.delay = time.Hour
+	readyGit(srv)
+	if err := srv.shipGit(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	old := gitObjects(f)
+	if len(old) != 2 {
+		t.Fatalf("setup: objects = %v", old)
+	}
+
+	enableEnc(t, srv)
+	if err := srv.shipGit(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	newHead, _ := exec.Command("git", "-C", vaultDir, "rev-parse", "HEAD").Output()
+	m, _ := f.Object(manifestKey(f))
+	if !strings.Contains(string(m), strings.TrimSpace(string(newHead))) {
+		t.Fatalf("manifest does not name the new history: %s", m)
+	}
+	for _, k := range gitObjects(f) {
+		raw, _ := f.Object(k)
+		if bytes.Contains(raw, []byte("TOP-SECRET")) {
+			t.Errorf("plaintext history still in the store: %s", k)
+		}
+	}
+	for _, k := range old {
+		if !strings.HasSuffix(k, "/manifest") {
+			if _, ok := f.Object(k); ok {
+				t.Errorf("old bundle still in the store: %s", k)
+			}
+		}
 	}
 }

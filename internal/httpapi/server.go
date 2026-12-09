@@ -89,6 +89,7 @@ type Server struct {
 	// snapshot (#230); platSnap is its bookkeeping.
 	stopPlatSnap func(context.Context)
 	platSnap     platSnapState
+	gitShip      gitShipState
 	drills       drillStore
 	offsite      offsiteStore
 	// reconcileGrace is the age an object needs before the store reconcile
@@ -452,6 +453,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 			defer s.encWG.Done()
 			_ = s.runStoreCleanup(s.encCtx) // logged; kept for the next try
 			s.hydrateCold(s.encCtx)
+			s.restoreGitHistories(s.encCtx)
 			s.reconcileStore(s.encCtx)
 		}()
 	}
@@ -552,6 +554,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.encCancel()
 	s.encWG.Wait()
 	s.flushGit()
+	// The last commits are in: ship them within the shutdown context.
+	s.stopGitShip(ctx)
 	s.idxc.closeAll()
 	if s.stopGC != nil {
 		s.stopGC()
@@ -617,6 +621,14 @@ func (s *Server) markGitDirty(nb *notebooks.Notebook, op git.Op) {
 	f, ok := s.git[nb.Manifest.Slug]
 	if !ok {
 		f = git.New(nb.Layout.Vault(), s.log)
+		if s.gitShipEnabled() {
+			slug := nb.Manifest.Slug
+			f.SetGate(func() bool { return s.gitCommitAllowed(nb) })
+			f.SetOnCommit(func() { s.kickGitShip(slug) })
+			// An empty repository's first commit waits for the check against
+			// the store, which this starts.
+			s.kickGitShip(slug)
+		}
 		s.git[nb.Manifest.Slug] = f
 	}
 	f.MarkDirty(op)

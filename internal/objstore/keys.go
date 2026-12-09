@@ -149,6 +149,9 @@ func (k Keyspace) PlatformSnapshot(name string) (string, error) {
 	return k.PlatformPrefix() + name, nil
 }
 
+// GitPrefix is the prefix every git bundle and the manifest have.
+func (k Keyspace) GitPrefix() string { return k.Prefix() + "git/" }
+
 // GitBundle returns the key of the seq-th git bundle ending at head.
 func (k Keyspace) GitBundle(seq int, head string) string {
 	return fmt.Sprintf("%sgit/%06d-%s.bundle", k.Prefix(), seq, head)

@@ -43,11 +43,36 @@ type Flusher struct {
 	timer   *time.Timer
 	window  time.Duration
 	closed  bool
+	// gate, when set, must say true for a commit to be made; while it says
+	// false the marks stay queued and the window timer keeps coming back.
+	gate func() bool
+	// onCommit is told after every commit that was made (never for a clean
+	// tree). It runs outside mu and must return quickly.
+	onCommit func()
 }
 
 // New returns a Flusher for the git repo rooted at dir.
 func New(dir string, log *slog.Logger) *Flusher {
 	return &Flusher{dir: dir, log: log, window: defaultWindow}
+}
+
+// SetOnCommit registers fn to be called after each commit the Flusher makes,
+// the point where history has something new to ship.
+func (f *Flusher) SetOnCommit(fn func()) {
+	f.mu.Lock()
+	f.onCommit = fn
+	f.mu.Unlock()
+}
+
+// SetGate holds back every commit while fn returns false. It guards the
+// first commit of a repository whose history is still to be restored from
+// the object store: a local root commit made before would make the restore
+// refuse (it never replaces local history). fn runs outside the Flusher's
+// locks and may take time.
+func (f *Flusher) SetGate(fn func() bool) {
+	f.mu.Lock()
+	f.gate = fn
+	f.mu.Unlock()
 }
 
 // Init creates a git repository in dir when one does not exist yet.
@@ -72,13 +97,19 @@ func (f *Flusher) MarkDirty(op Op) {
 		return
 	}
 	f.pending = append(f.pending, op)
-	if f.timer == nil {
-		f.timer = time.AfterFunc(f.window, func() {
-			if err := f.Flush(); err != nil {
-				f.log.Error("git autocommit failed", "dir", f.dir, "err", err)
-			}
-		})
+	f.armLocked()
+}
+
+// armLocked starts the window timer when none runs and the Flusher is open.
+func (f *Flusher) armLocked() {
+	if f.timer != nil || f.closed {
+		return
 	}
+	f.timer = time.AfterFunc(f.window, func() {
+		if err := f.Flush(); err != nil {
+			f.log.Error("git autocommit failed", "dir", f.dir, "err", err)
+		}
+	})
 }
 
 // Flush commits pending mutations now. Empty pending is a no-op — git must
@@ -95,6 +126,28 @@ func (f *Flusher) flushLocked() error {
 	if len(f.pending) == 0 {
 		f.mu.Unlock()
 		return nil
+	}
+	if gate := f.gate; gate != nil {
+		f.mu.Unlock()
+		open := gate()
+		f.mu.Lock()
+		if !open {
+			if f.closed {
+				f.log.Warn("git autocommit held at close: the repository waits for its history to be restored; the next start commits it", "dir", f.dir)
+			}
+			// Keep the marks and come back after the next window.
+			if f.timer != nil {
+				f.timer.Stop()
+				f.timer = nil
+			}
+			f.armLocked()
+			f.mu.Unlock()
+			return nil
+		}
+		if len(f.pending) == 0 {
+			f.mu.Unlock()
+			return nil
+		}
 	}
 	ops := f.pending
 	f.pending = nil
@@ -120,6 +173,12 @@ func (f *Flusher) flushLocked() error {
 		return err
 	}
 	f.log.Debug("git autocommit", "dir", f.dir, "ops", len(ops))
+	f.mu.Lock()
+	notify := f.onCommit
+	f.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	return nil
 }
 
@@ -130,13 +189,7 @@ func (f *Flusher) restore(ops []Op) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pending = append(ops, f.pending...)
-	if f.timer == nil && !f.closed {
-		f.timer = time.AfterFunc(f.window, func() {
-			if err := f.Flush(); err != nil {
-				f.log.Error("git autocommit failed", "dir", f.dir, "err", err)
-			}
-		})
-	}
+	f.armLocked()
 }
 
 // clean reports whether the tree has nothing to commit. Marks made obsolete

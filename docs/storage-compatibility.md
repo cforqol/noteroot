@@ -63,6 +63,23 @@ Additionally, one optional capability: **conditional writes**
 (`PutIfAbsent`, `If-None-Match: *`). It is used only if the probe says it
 works (see below).
 
+## Git history objects (#229)
+
+With `NOTEROOT_S3_NOTES`, each notebook keeps its git history under its prefix (PUT, GET, DELETE and ListObjectsV2 only):
+
+- `STORE/NOTEBOOK/git/<seq 6 digits>-<head>.bundle`: incremental git bundle.
+- `STORE/NOTEBOOK/git/manifest`: JSON chain of the bundles, written last.
+
+## Git history stuck in the store
+
+When a notebook logs `git history ship failed` with reason `diverged`, `bad_manifest` or `corrupt`, shipping of that notebook stops until restart (one error, no repeat). Examples: the repository was rebuilt outside noteroot (`diverged`); the manifest or a bundle was damaged or deleted in the bucket (`bad_manifest`, `corrupt`). Local history and notes are untouched and remain the source of truth.
+
+Recovery, bucket side bad: stop the server, delete every object under `STORE/NOTEBOOK/git/` in the bucket, start the server. The next ship uploads the local history as a new full bundle.
+
+Recovery, local history bad and bucket good: stop the server, remove the notebook's `vault/.git`, start the server. The history is restored from the bucket. Commits made since the last ship are not in the bucket and are lost with the removed `.git`; the notes themselves are unaffected.
+
+Known limits: a notebook rename or move races with a ship in flight (the last delta may sit under the old prefix until the next ship). While the store is unreachable at start, a fresh notebook's first commit stays held, and a shutdown in that time drops the held marks (the next start commits the tree).
+
 ## Deliberately not used
 
 - **Versioning.** No feature reads or relies on object versions.

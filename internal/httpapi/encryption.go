@@ -729,16 +729,21 @@ func (s *Server) finishHistory(ctx context.Context, nb *notebooks.Notebook, encr
 	defer key.Zero()
 	// Stop autocommit first: it must not touch a repository being replaced.
 	s.pauseGit(slug)
+	// Before the repository changes, so the mark survives a crash after it:
+	// the next ship then replaces the shipped plaintext history.
+	s.markGitRewritten(nb)
 	if !encrypt {
 		restored, err := notebooks.RestoreHistory(nb.Layout, key)
 		if err == nil && restored {
 			s.log.Info("git history archive restored", "notebook", slug)
+			s.kickGitShip(slug)
 		}
 		return err
 	}
 	archived, err := notebooks.ArchiveHistory(ctx, nb.Layout, key)
 	if err == nil && archived {
 		s.log.Info("git history archived and repository reset", "notebook", slug)
+		s.kickGitShip(slug)
 	}
 	return err
 }

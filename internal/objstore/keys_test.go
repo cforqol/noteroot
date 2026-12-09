@@ -19,6 +19,7 @@ func TestKeyspaceScheme(t *testing.T) {
 		ks.Trash("abcd"):            "store1/nb1/trash/abcd",
 		ks.GitBundle(3, "deadbeef"): "store1/nb1/git/000003-deadbeef.bundle",
 		ks.GitManifest():            "store1/nb1/git/manifest",
+		ks.GitPrefix():              "store1/nb1/git/",
 		ks.Prefix():                 "store1/nb1/",
 		ks.BlobPrefix():             "store1/nb1/blobs/",
 		LegacyBlobKey(sha64):        sha64,
