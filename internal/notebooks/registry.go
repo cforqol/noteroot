@@ -232,6 +232,9 @@ func (r *Registry) Create(slug, name string) (*Notebook, error) {
 	return nb, nil
 }
 
+// ValidSlug reports whether s is acceptable as a notebook slug.
+func ValidSlug(s string) bool { return slugRe.MatchString(s) }
+
 // Rename moves a notebook to a new slug: directory, manifest key and
 // in-memory entry all follow. Pending runtime state keyed by the old
 // slug is the caller's to drop — see httpapi's notebook handlers.
@@ -285,6 +288,13 @@ func (r *Registry) Rename(oldSlug, newSlug string) (*Notebook, error) {
 // notebooks/.archive/ dir, which Open skips, so nothing is erased —
 // recovery is a rename back. Returns the archive path.
 func (r *Registry) Delete(slug string) (string, error) {
+	return r.DeleteAt(slug, time.Now().Unix())
+}
+
+// DeleteAt is Delete with the archive time given: the archive directory is
+// named slug-stamp, so a caller that needs the name beforehand (the object
+// store archive of #280) can use the same one.
+func (r *Registry) DeleteAt(slug string, stamp int64) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	nb, ok := r.byS[slug]
@@ -295,7 +305,7 @@ func (r *Registry) Delete(slug string) (string, error) {
 	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
 		return "", err
 	}
-	dst := filepath.Join(archiveDir, slug+"-"+strconv.FormatInt(time.Now().Unix(), 10))
+	dst := filepath.Join(archiveDir, slug+"-"+strconv.FormatInt(stamp, 10))
 	if err := os.Rename(nb.Layout.Root(), dst); err != nil {
 		return "", err
 	}

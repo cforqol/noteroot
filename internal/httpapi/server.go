@@ -91,6 +91,8 @@ type Server struct {
 	reconcileGrace time.Duration
 	// notesRemote is the object store of the S3-primary note mode (#251).
 	notesRemote notesRemote
+	// cleanup is the list of store prefixes to empty later (#279, #280).
+	cleanup storeCleanup
 
 	// Encryption at rest (#93): conversion jobs, and the KDF parameter
 	// source (swapped for a cheap one in tests).
@@ -424,6 +426,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		s.encWG.Add(1)
 		go func() {
 			defer s.encWG.Done()
+			_ = s.runStoreCleanup(s.encCtx) // logged; kept for the next try
 			s.hydrateCold(s.encCtx)
 			s.reconcileStore(s.encCtx)
 		}()

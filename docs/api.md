@@ -314,6 +314,17 @@ Logging: INFO `collection created`, `collection updated`, `collection deleted`
 and `collection evaluated` with the notebook slug, the collection id and
 counts only. Names and queries are never logged.
 
+## Notebook rename and delete with the object store (browser API)
+
+`PATCH /api/v1/notebooks/{slug}` (rename) and `DELETE /api/v1/notebooks/{slug}` are session routes, not on the bearer table above. With the S3 notes opt-in (`NOTEROOT_S3_NOTES`, #279, #280) they also move the notebook's objects; without it they make no store call and answer as before.
+
+| Route | Extra answers with the opt-in |
+|---|---|
+| `PATCH /api/v1/notebooks/{slug}` | `409` the object store already holds data under the new name; `503`, `504`, `502` store unavailable, timed out or failing (also when the retry of leftovers from an earlier rename or delete fails); `423` the usual store refusal. On any of them the notebook keeps its old slug. |
+| `DELETE /api/v1/notebooks/{slug}` | `409` the archive prefix is not empty (a second delete of the same slug in the same second; retry a second later); `503`, `504`, `502`, `423` as above; the notebook stays. On success the objects are under `archived_notebooks/<slug>-<unixtime>`; `archived` names the local archive. |
+
+A failed removal of old objects after a successful rename or delete is not an error answer; it is logged at WARN and the old prefix is recorded in `store-cleanup.json` (data directory). The cleanup is retried at server start and before any notebook is created, renamed or deleted; if it fails, that operation answers 503, 504 or 502, so a slug is never reused over leftovers. A prefix whose notebook is registered again is dropped untouched. Accepted limits: no lock covers a move, so a note deleted during the copy comes back at the new prefix (the reconcile pass removes it), and a request that resolved the old slug just before the rename may leave one orphan object under the old prefix. Details: [ADR 0007](adr/0007-s3-durable-store-local-cache.md).
+
 ## Locked notebooks
 
 A content lock (notebook, folder or note password) is a person's gate and
@@ -450,7 +461,7 @@ it. A trash folder delete that fails partway answers the storage error, not
 `200`. Restore (single and folder): vault object put first, local restore next,
 then the trash entry is removed from the store; if that last removal fails the
 note is restored and a stale trash entry stays in the store (logged at WARN)
-until the next purge or the reconcile pass (#275). Known limit: write, restore, rename and folder rename hold a per path lock across the store call. The locks are kept per notebook (64 per vault root, #273), so a hung store delays only writes and renames in the same notebook whose path hashes to the same lock, for at most the per call timeout (30 s default), never other notebooks. The retention sweep looks at local entries
+until the next purge or the reconcile pass (#275). Known limit: writes and renames hold a per path lock across the store call. The locks are kept per notebook (64 per vault root, #273), so a hung store delays only writes and renames in the same notebook whose path hashes to the same lock, for at most the per call timeout (30 s default), never other notebooks. The retention sweep looks at local entries
 first and does not touch the store when nothing is due. Drafts are not covered:
 no caller exists, and wiring or dropping them is an open owner decision on #227
 and #247.

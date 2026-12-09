@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"noteroot/internal/git"
 	"noteroot/internal/notebooks"
+	"noteroot/internal/objstore"
 )
 
 // Notebook CRUD. Create/Rename/Delete are session-surface only (no
@@ -22,6 +24,14 @@ func (s *Server) createNotebook(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
+	}
+	// A slug that was renamed or deleted may still have objects in the store
+	// that could not be removed then; they go before the slug is used again.
+	if _, exists := s.reg.Get(body.Slug); !exists && notebooks.ValidSlug(body.Slug) {
+		if err := s.runStoreCleanup(r.Context()); err != nil {
+			s.notebookStoreError(w, r, "create", body.Slug, err)
+			return
+		}
 	}
 	nb, err := s.reg.Create(body.Slug, body.Name)
 	if err != nil {
@@ -56,11 +66,24 @@ func (s *Server) renameNotebook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
+	// With the object store opt-in the notebook's objects follow its slug
+	// (#279): copied first, so a store failure changes nothing.
+	var mv *objstore.Move
+	if body.Slug != oldSlug && notebooks.ValidSlug(body.Slug) {
+		if _, taken := s.reg.Get(body.Slug); !taken {
+			var err error
+			if mv, err = s.startNotebookMove(r.Context(), oldSlug, renamedPrefix(body.Slug), false); err != nil {
+				s.notebookStoreError(w, r, "rename", oldSlug, err)
+				return
+			}
+		}
+	}
 	// Flush and drop the old runtime while its directory still exists,
 	// so pending autocommits land in the right place.
 	s.dropNotebookRuntime(oldSlug)
 	nb, err := s.reg.Rename(oldSlug, body.Slug)
 	if err != nil {
+		s.abortNotebookMove(r.Context(), mv, "rename", oldSlug)
 		// The notebook is still on disk under the old slug (rename
 		// rolled back or never happened); restore the runtime.
 		if old, ok := s.reg.Get(oldSlug); ok {
@@ -72,6 +95,7 @@ func (s *Server) renameNotebook(w http.ResponseWriter, r *http.Request) {
 	if nb.Manifest.Slug != oldSlug {
 		s.ensureRuntime(nb)
 	}
+	s.finishNotebookMove(r.Context(), mv, "rename", oldSlug)
 	writeJSON(w, http.StatusOK, notebookJSON(nb))
 }
 
@@ -81,15 +105,25 @@ func (s *Server) deleteNotebook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
-	s.dropNotebookRuntime(slug)
-	archived, err := s.reg.Delete(slug)
+	// With the object store opt-in the notebook's objects move under the
+	// archive prefix first (#280): a store failure keeps the notebook.
+	stamp := time.Now().Unix()
+	mv, err := s.startNotebookMove(r.Context(), slug, archivedPrefix(slug, stamp), true)
 	if err != nil {
+		s.notebookStoreError(w, r, "delete", slug, err)
+		return
+	}
+	s.dropNotebookRuntime(slug)
+	archived, err := s.reg.DeleteAt(slug, stamp)
+	if err != nil {
+		s.abortNotebookMove(r.Context(), mv, "delete", slug)
 		if nb0, ok0 := s.reg.Get(slug); ok0 {
 			s.ensureRuntime(nb0)
 		}
 		s.notebookError(w, "delete", slug, err)
 		return
 	}
+	s.finishNotebookMove(r.Context(), mv, "delete", slug)
 	writeJSON(w, http.StatusOK, map[string]string{
 		"deleted":  slug,
 		"archived": archived,
@@ -141,6 +175,20 @@ func (s *Server) notebookError(w http.ResponseWriter, op, slug string, err error
 		writeJSON(w, http.StatusInternalServerError,
 			map[string]string{"error": "could not " + op + " the notebook"})
 	}
+}
+
+// notebookStoreError answers a failed object store step of a notebook
+// operation: a name taken in the store is a conflict, anything else is the
+// usual typed storage answer (503, 504, 502 or the refusal).
+func (s *Server) notebookStoreError(w http.ResponseWriter, r *http.Request, op, slug string, err error) {
+	if errors.Is(err, objstore.ErrTargetNotEmpty) {
+		writeJSON(w, http.StatusConflict,
+			map[string]string{"error": "the object store already holds data under that name"})
+		return
+	}
+	s.log.Warn("notebook "+op+" refused by the object store", "notebook", slug,
+		"reason", offsiteReason(err), "request_id", requestIDFrom(r.Context()))
+	s.vaultError(w, r, err)
 }
 
 func notebookJSON(nb *notebooks.Notebook) map[string]string {

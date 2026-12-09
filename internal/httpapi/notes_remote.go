@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"sync"
 
 	"noteroot/internal/notebooks"
@@ -175,5 +176,113 @@ func (s *Server) conversionRemote(nb *notebooks.Notebook) *vault.Remote {
 		},
 		VaultMarker: filepath.Join(nb.Layout.App(), "cache-vault.done"),
 		TrashMarker: filepath.Join(nb.Layout.App(), "cache-trash.done"),
+	}
+}
+
+// startNotebookMove copies the notebook's objects to the prefix dst names
+// (#279 rename, #280 archive); dst gets the store id. Without the opt-in it
+// makes no store call and returns nil. The copies are made before the local
+// step, so a failure here changes nothing; the old objects are removed by
+// finishNotebookMove afterwards.
+func (s *Server) startNotebookMove(ctx context.Context, from string, dst func(id string) (string, error), requireEmpty bool) (*objstore.Move, error) {
+	if !s.noteRemoteEnabled() {
+		return nil, nil
+	}
+	// leftovers of an earlier move must not meet the objects of this one
+	if err := s.runStoreCleanup(ctx); err != nil {
+		return nil, err
+	}
+	st, id, err := s.remoteStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	src, err := objstore.NewKeyspace(id, from)
+	if err != nil {
+		return nil, err
+	}
+	to, err := dst(id)
+	if err != nil {
+		return nil, err
+	}
+	mv, err := objstore.StartMove(ctx, st, src.Prefix(), to, 0, requireEmpty)
+	if err != nil {
+		err = storeClass(err)
+		s.log.Warn("notebook move: the objects could not be copied", "notebook", from,
+			"reason", offsiteReason(err), "request_id", requestIDFrom(ctx))
+		return nil, err
+	}
+	return mv, nil
+}
+
+// renamedPrefix is the prefix of a notebook under its new slug.
+func renamedPrefix(slug string) func(string) (string, error) {
+	return func(id string) (string, error) {
+		ks, err := objstore.NewKeyspace(id, slug)
+		return ks.Prefix(), err
+	}
+}
+
+// archivedNotebooks is the reserved segment that holds deleted notebooks in
+// the store (#280). A slug has no underscore, so it never names a notebook.
+const archivedNotebooks = "archived_notebooks"
+
+// archivedPrefix is where a deleted notebook goes: the store id, the
+// reserved segment, then the name of its local archive (slug and unix time).
+func archivedPrefix(slug string, stamp int64) func(string) (string, error) {
+	return func(id string) (string, error) {
+		// id and slug are validated by the caller (NewKeyspace of the source)
+		name := slug + "-" + strconv.FormatInt(stamp, 10)
+		return id + "/" + archivedNotebooks + "/" + name + "/", nil
+	}
+}
+
+// storeClass reduces a store error to its class so no endpoint, bucket or
+// key reaches a response or a log; ErrTargetNotEmpty is kept as it is.
+func storeClass(err error) error {
+	if errors.Is(err, objstore.ErrTargetNotEmpty) {
+		return objstore.ErrTargetNotEmpty
+	}
+	return objstore.Typed(err)
+}
+
+// abortNotebookMove removes the copies after the local step failed.
+func (s *Server) abortNotebookMove(ctx context.Context, mv *objstore.Move, op, slug string) {
+	if mv == nil {
+		return
+	}
+	// the request may be the reason it failed: clean up on a fresh context
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*objstore.DefaultWriteTimeout)
+	defer cancel()
+	if err := mv.Abort(cctx); err != nil {
+		s.log.Warn("notebook "+op+": copies remain in the object store", "notebook", slug,
+			"reason", offsiteReason(objstore.Typed(err)), "request_id", requestIDFrom(ctx))
+	}
+}
+
+// finishNotebookMove removes the originals after the local step worked. A
+// failure is logged, never returned: the notebook already moved. Originals
+// that could not be removed (their copies are good) are recorded for a later
+// cleanup, so a notebook created under the old slug never reads them back.
+// An original that could not be carried over is kept and logged at ERROR:
+// it may be the only copy in the store.
+func (s *Server) finishNotebookMove(ctx context.Context, mv *objstore.Move, op, slug string) {
+	if mv == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*objstore.DefaultWriteTimeout)
+	defer cancel()
+	res, err := mv.Finish(cctx)
+	switch {
+	case err != nil:
+		s.log.Warn("notebook "+op+": old objects remain in the object store", "notebook", slug,
+			"reason", offsiteReason(storeClass(err)), "request_id", requestIDFrom(ctx))
+		s.noteCleanupAdd(mv.From())
+	case res.CopyFailed > 0:
+		s.log.Error("notebook "+op+": objects could not be carried over and stay under the old prefix",
+			"notebook", slug, "objects", res.CopyFailed, "request_id", requestIDFrom(ctx))
+	case res.DeleteFailed > 0:
+		s.log.Warn("notebook "+op+": old objects remain in the object store", "notebook", slug,
+			"left", res.DeleteFailed, "reason", "delete failed", "request_id", requestIDFrom(ctx))
+		s.noteCleanupAdd(mv.From())
 	}
 }

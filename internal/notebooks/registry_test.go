@@ -386,6 +386,28 @@ func TestRename(t *testing.T) {
 	}
 }
 
+func TestDeleteAtNamesTheArchiveWithTheGivenStamp(t *testing.T) {
+	reg, _ := Open(t.TempDir())
+	if _, err := reg.Create("gone", "Bye"); err != nil {
+		t.Fatal(err)
+	}
+	archived, err := reg.DeleteAt("gone", 1234)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(archived) != "gone-1234" {
+		t.Fatalf("archive named %q", filepath.Base(archived))
+	}
+}
+
+func TestValidSlug(t *testing.T) {
+	for s, want := range map[string]bool{"work": true, "a-b2": true, "Bad_Slug": false, "": false, "-a": false} {
+		if ValidSlug(s) != want {
+			t.Errorf("ValidSlug(%q) != %v", s, want)
+		}
+	}
+}
+
 func TestDelete(t *testing.T) {
 	root := t.TempDir()
 	reg, _ := Open(root)
