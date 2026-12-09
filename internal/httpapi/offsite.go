@@ -55,13 +55,27 @@ type offsiteStore struct {
 	last map[string]OffsiteStatus
 
 	now func() time.Time
+	// gate keeps a shipment and an offsite drill apart (one at a time).
+	gate chan struct{}
 	// sleep waits between tries (nil: a timer); a test removes the wait.
 	sleep func(context.Context, time.Duration) error
 }
 
 func newOffsiteStore() offsiteStore {
-	return offsiteStore{last: map[string]OffsiteStatus{}, now: time.Now}
+	return offsiteStore{last: map[string]OffsiteStatus{}, now: time.Now, gate: make(chan struct{}, 1)}
 }
+
+// acquire waits for the gate or for ctx.
+func (o *offsiteStore) acquire(ctx context.Context) error {
+	select {
+	case o.gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (o *offsiteStore) release() { <-o.gate }
 
 func (o *offsiteStore) set(slug string, st OffsiteStatus) {
 	o.mu.Lock()
@@ -107,13 +121,23 @@ func (s *Server) openOffsiteStore() (objstore.Store, error) {
 // new store. A refusal is reported by reason on every notebook and nothing
 // is written.
 func (s *Server) openOffsite(ctx context.Context) *offsiteBackend {
+	return s.openOffsiteOpt(ctx, objstore.ResolveOptions{})
+}
+
+// openOffsiteReadOnly is openOffsite for a reader: a store without a marker
+// is reported as such and never initialized.
+func (s *Server) openOffsiteReadOnly(ctx context.Context) *offsiteBackend {
+	return s.openOffsiteOpt(ctx, objstore.ResolveOptions{ReadOnly: true})
+}
+
+func (s *Server) openOffsiteOpt(ctx context.Context, opt objstore.ResolveOptions) *offsiteBackend {
 	store, err := s.openOffsiteStore()
 	if err != nil {
 		s.log.Error("offsite backup: the object store could not be opened", "reason", offsiteReason(err))
 		return &offsiteBackend{err: err}
 	}
 	id := objstore.FileIdentity(filepath.Join(s.cfg.DataDir, storeIDFile))
-	m, err := objstore.Resolve(ctx, store, id, objstore.ResolveOptions{})
+	m, err := objstore.Resolve(ctx, store, id, opt)
 	if err != nil {
 		s.log.Error("offsite backup: the object store was refused", "reason", offsiteReason(err))
 		return &offsiteBackend{err: err}
@@ -176,6 +200,14 @@ func (s *Server) shipSealed(ctx context.Context, ob *offsiteBackend, nb *noteboo
 		st.Status, st.Reason = offsiteFailed, "bad_key"
 		return st
 	}
+	// An offsite restore drill waits for a shipment and a shipment for a
+	// drill: the manifest is written last, so a drill in between would see a
+	// backup that is merely not finished.
+	if err := s.offsite.acquire(ctx); err != nil {
+		st.Status, st.Reason = offsiteFailed, "canceled"
+		return st
+	}
+	defer s.offsite.release()
 	res, err := backup.ShipOffsite(ctx, backup.OffsiteOptions{
 		Store: ob.store,
 		Keys:  ks,

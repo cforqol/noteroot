@@ -928,6 +928,46 @@ schedule is set; it reports the worst status across notebooks and names no
 notebook. Logs carry the notebook slug, status, reason, counts and timings
 only.
 
+*Offsite drill* (`internal/backup/offsite_drill.go`, #272). `POST
+/n/{slug}/backup/drill?source=offsite` (and the bearer route, scope
+`backup:write`) drills the copy in the object store; `source=local` is the
+default. Errors: `400` bad source, `409` S3 not configured or a drill already
+running, `423` locked encrypted notebook. The result is kept as the notebook's
+last drill and carries `source` (`local` or `offsite`). With S3 configured the
+scheduled sweep alternates per notebook: local, offsite, local, so both copies
+get exercised (the ticket's open question 1, not yet answered by the owner);
+without S3 it is always local. The drill is read only (list, head, get): the
+store is opened with `objstore.ResolveOptions.ReadOnly` (`openOffsiteReadOnly`),
+so it never creates the store marker nor remembers a store id. No remembered
+store id and no marker: `no_backup` / `no_offsite_backup`; a remembered store id
+whose marker is gone, a changed store or a refused check: `fail` with the usual
+code (`marker_missing`, `store_mismatch`, ...). A gate (one at a time) keeps a
+shipment and an offsite drill from overlapping: the drill waits for a running
+shipment (the manifest is written last, so a drill in between would see an
+unfinished backup) and the shipment waits for a running drill. A drill waiting
+longer than its timeout (15 minutes by default) ends as `fail` / `timeout`; a
+shipment is reported failed with `canceled` only if the sweep is cancelled. On
+demand, the response write deadline is extended to the drill timeout plus one
+minute (the drill runs synchronously); a client that disconnects cancels the
+drill and its result is not recorded; for large backups prefer the scheduled
+variant, since proxies may time out. It takes the newest backup under the notebook's own prefix, complete or not,
+fetches manifest, bundle and state into a new temporary directory (removed on
+every path, including failure and cancel), checks the manifest signature and
+hashes, then runs the local checks (bundle verify, clone, fsck, state
+integrity, recovered names for an encrypted notebook with the unlocked key; the
+copy stays ciphertext as stored). Manifest names must be files of the same
+backup stamp under that prefix; a manifest over 1 MiB is refused. The byte
+limit (fixed at 2 GiB, not configurable) is enforced while
+downloading, by bytes written across bundle and state together, whatever size
+the remote reports; a backup over it is `skipped` / `too_large` and the
+temporary files are removed.
+Added reasons: `no_offsite_backup` (`no_backup`), `offsite_manifest_missing`
+(incomplete shipment, never a pass; a shipment in progress looks the same until
+its manifest, written last, appears), `offsite_object_missing`, `remote_error`,
+`access_denied`; a refused store start check keeps its own code
+(`store_mismatch` and so on). Output and logs hold reason classes, counts and
+timings only, never keys, URLs, endpoints, bucket names or credentials.
+
 *Notes in the object store* (`internal/httpapi/notes_remote.go`, #251). Opt-in
 by `NOTEROOT_S3_NOTES` (server config `S3Notes`, off by default; refused at
 start without the `NOTEROOT_S3_*` settings; owner proposal on #251,
@@ -1040,8 +1080,8 @@ current code; an operator who wants them gone removes them by hand.
 - *Logs.* Reason classes only: never the remote error text, URL, signature,
   credential, bucket or key.
 
-Not done: restoring a backup from S3 (the restore drill reads local files
-only), a status in `/readyz`, and shipping of manual backups.
+Not done: restoring a backup from S3 into a notebook (the drill can check the
+offsite copy, see below), a status in `/readyz`, and shipping of manual backups.
 
 ## 12. Import/export
 

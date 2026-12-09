@@ -145,6 +145,26 @@ func TestResolve_freshStoreWritesMarkerOnceAndRemembersId(t *testing.T) {
 	}
 }
 
+func TestResolve_readOnlyNeverInitializesAStore(t *testing.T) {
+	st, id := newSpy(), &memID{}
+	o := opts()
+	o.ReadOnly = true
+	_, err := objstore.Resolve(context.Background(), st, id, o)
+	if !errors.Is(err, objstore.ErrMarkerMissing) {
+		t.Fatalf("want ErrMarkerMissing, got %v", err)
+	}
+	if w := st.writes(); len(w) != 0 || id.saves != 0 {
+		t.Fatalf("a read only resolve wrote %v, saved %d ids", w, id.saves)
+	}
+	// an existing, matching store resolves as usual
+	if _, err := objstore.Resolve(context.Background(), st, id, opts()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := objstore.Resolve(context.Background(), st, id, o); err != nil {
+		t.Fatalf("read only on an existing store: %v", err)
+	}
+}
+
 func TestResolve_raceLoserUsesWinnersMarker(t *testing.T) {
 	st, id := newSpy(), &memID{}
 	winner := `{"store_id":"` + strings.Repeat("ab", 16) + `","format_version":1,"created_at":"2026-12-07T09:00:00Z"}`

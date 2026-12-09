@@ -116,6 +116,7 @@ value the scope's qualifier is matched against.
 | `POST` | `/api/v1/n/{slug}/backup` | `backup:write` | — |
 | `POST` | `/api/v1/n/{slug}/storage/reconcile` | `backup:write` | — |
 | `GET` | `/api/v1/n/{slug}/backup/drill` | `backup:read` | — |
+| `POST` | `/api/v1/n/{slug}/backup/drill` | `backup:write` | — |
 | `GET` | `/api/v1/n/{slug}/backup/offsite` | `backup:read` | — |
 | `GET` | `/api/v1/n/{slug}/collections` | `collections:read` | — |
 | `GET` | `/api/v1/n/{slug}/collections/{id}/notes` | `search:read` | — |
@@ -426,6 +427,63 @@ When the schedule is set, `GET /readyz` also carries a `restore_drill` object
 with `status`, `reason` and `at`: the worst status across notebooks, without
 notebook names. Without the schedule the field is absent.
 
+### Drill on demand and the offsite copy (#272)
+
+`POST /n/{slug}/backup/drill` (signed-in session, CSRF protected like other
+session POSTs) and `POST /api/v1/n/{slug}/backup/drill` (bearer scope
+`backup:write`) run a drill now and answer the `DrillResult` JSON (`200`).
+Query `source=local` (default) drills the saved local backup; `source=offsite`
+drills the copy in the object store. The result is kept as the notebook's last
+drill, so `GET backup/drill` shows it. `DrillResult` gains `source` (`local` or
+`offsite`); the statuses are unchanged (`pass`, `fail`, `skipped`, `no_backup`,
+`not_run`). Errors: `400` bad `source`; `409` when S3 is not configured for
+`source=offsite`, or when another drill is running; `423` for a locked
+encrypted notebook.
+
+With S3 configured the scheduled sweep alternates the copy per notebook: local
+first, then offsite, then local again, so both are exercised over time.
+Without S3 it always drills local.
+
+The offsite drill is read only (list, head and get; nothing is written to the
+store). It opens the store read only (`objstore.ResolveOptions.ReadOnly`): it
+never creates the store marker and never remembers a store id. A server that
+never set up a store (no remembered store id) with a bucket without marker
+ends as `no_backup` with reason `no_offsite_backup`; a remembered store id
+whose marker is gone, a changed store or a refused check ends as `fail` with
+the usual reason code (`marker_missing`, `store_mismatch`, ...). It lists the notebook's own backup prefix, takes the newest backup
+(complete or not), downloads manifest, bundle and state into a new temporary
+directory and checks the manifest signature (`auth`: `signed`,
+`unauthenticated`, `unverified`, `mismatch`) and the hashes. It then runs the
+same checks as the local drill. For an encrypted notebook the copy is
+ciphertext as stored and names are checked with the unlocked key. Temporary
+files are removed on every path, including failure and cancel. Manifest names
+must belong to the same backup group (stamp) and the notebook's prefix, and a
+manifest over 1 MiB is refused. The drill byte limit
+(fixed at 2 GiB, not configurable) is enforced while downloading, by
+bytes written across bundle and state together, whatever size the remote
+reports; a backup over it ends as `skipped` with `too_large` and the temporary
+files are removed.
+
+A shipment and an offsite drill never overlap: a gate (one at a time) makes the
+drill wait for a running shipment (the manifest is written last, so a drill in
+between would see an unfinished backup) and the shipment wait for a running
+drill. A drill that waits longer than its timeout (15 minutes by default) ends
+as `fail` with reason `timeout`. A shipment waiting for a drill is reported as
+failed with reason `canceled` only if the sweep itself is cancelled.
+
+On demand the response write deadline is extended to the drill timeout plus one
+minute, because the drill runs synchronously. A client that disconnects cancels
+the drill and its result is not recorded. For large backups prefer the
+scheduled variant: proxies in front may time out.
+
+Extra reasons: `no_offsite_backup` (status `no_backup`), `offsite_manifest_missing`
+(an incomplete shipment, never a pass; a shipment in progress looks the same
+until its manifest, written last, appears), `offsite_object_missing`,
+`remote_error`, `access_denied`. A refused store start check is reported by its
+usual reason code (`store_mismatch` and so on). Results, logs and responses
+carry reason classes, counts and timings only, never keys, URLs, endpoints,
+bucket names or credentials.
+
 ### Note writes with the object store opt-in
 
 With `NOTEROOT_S3_NOTES` (#251) every note write (PUT note, plugin note write,
@@ -539,8 +597,8 @@ Fields that are empty or zero (`reason`, `retries`, `kept`, `pruned`,
 
 The response holds no bucket, endpoint, key, URL or remote error text. See
 [architecture.md](architecture.md) §11 for retention and the key layout. Not
-done: restoring a backup from S3 (the restore drill reads local files only), a
-status in `/readyz`, and shipping of manual backups.
+done: restoring a backup from S3 (the drill can check the offsite copy, see
+above, but nothing is restored into the notebook), a status in `/readyz`, and shipping of manual backups.
 
 ## Credentials at rest
 

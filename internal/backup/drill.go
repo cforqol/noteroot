@@ -48,6 +48,8 @@ type Check struct {
 type Report struct {
 	Checks []Check
 	Auth   string // signed, unauthenticated, unverified or mismatch (see Auth constants)
+	Source string // which copy was checked: SourceLocal or SourceOffsite
+	Backup string // the manifest file of an offsite backup that was drilled
 	Files  int    // files in the restored vault
 	Names  int    // note names recovered from an encrypted vault
 	Millis int64
@@ -99,7 +101,7 @@ func Drill(ctx context.Context, opts DrillOptions) (Report, error) {
 		return Report{}, fmt.Errorf("restore drill: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	d := &drill{ctx: ctx, opts: opts, tmp: tmp, log: log}
+	d := &drill{ctx: ctx, opts: opts, tmp: tmp, log: log, report: Report{Source: SourceLocal}}
 	log.DebugContext(ctx, "restore drill started", "sealed", opts.Key != nil)
 
 	if ok, err := d.signature(); !ok || err != nil {

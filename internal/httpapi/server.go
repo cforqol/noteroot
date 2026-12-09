@@ -263,6 +263,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /n/{slug}/backup", nbMutating(s.createBackup))
 	mux.Handle("POST /n/{slug}/storage/reconcile", nbMutating(s.reconcile))
 	mux.Handle("GET /n/{slug}/backup/drill", nbAuth(s.drillStatus))
+	mux.Handle("POST /n/{slug}/backup/drill", nbMutating(s.runDrillNow))
 	mux.Handle("GET /n/{slug}/backup/offsite", nbAuth(s.offsiteStatus))
 	mux.Handle("GET /n/{slug}/export", nbAuth(s.exportNotebook))
 	mux.Handle("GET /n/{slug}/note/export", nbAuth(s.exportNoteHTML))
@@ -366,6 +367,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /api/v1/n/{slug}/backup", s.bearer("backup", "write", qnone, s.createBackup))
 	mux.Handle("POST /api/v1/n/{slug}/storage/reconcile", s.bearer("backup", "write", qnone, s.reconcile))
 	mux.Handle("GET /api/v1/n/{slug}/backup/drill", s.bearer("backup", "read", qnone, s.drillStatus))
+	mux.Handle("POST /api/v1/n/{slug}/backup/drill", s.bearer("backup", "write", qnone, s.runDrillNow))
 	mux.Handle("GET /api/v1/n/{slug}/backup/offsite", s.bearer("backup", "read", qnone, s.offsiteStatus))
 
 	// External integration proxies — no per-notebook scope, auth only.

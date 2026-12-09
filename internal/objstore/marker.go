@@ -122,6 +122,9 @@ type ResolveOptions struct {
 	// it the marker is created with HEAD, PUT and a read-back, which relies
 	// on the single-instance rule (#233).
 	Conditional bool
+	// ReadOnly never writes: where Resolve would create the marker of a new
+	// store it answers ErrMarkerMissing instead (a restore drill only reads).
+	ReadOnly bool
 	// Now and Rand are for tests; nil means the clock and crypto/rand.
 	Now  func() time.Time
 	Rand io.Reader
@@ -174,6 +177,8 @@ func Resolve(ctx context.Context, st Store, local Identity, opt ResolveOptions) 
 	}
 	m, err := ReadMarker(ctx, st)
 	switch {
+	case errors.Is(err, ErrMarkerMissing) && have == "" && opt.ReadOnly:
+		return Marker{}, refuse(ctx, err)
 	case errors.Is(err, ErrMarkerMissing) && have == "":
 		if m, err = createMarker(ctx, st, opt); err != nil {
 			return Marker{}, refuse(ctx, err)
