@@ -86,6 +86,9 @@ type Server struct {
 	stopDrill  func()
 	drills     drillStore
 	offsite    offsiteStore
+	// reconcileGrace is the age an object needs before the store reconcile
+	// may remove it (#275).
+	reconcileGrace time.Duration
 	// notesRemote is the object store of the S3-primary note mode (#251).
 	notesRemote notesRemote
 
@@ -126,6 +129,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.clientErrs = &windowLimiter{now: time.Now}
 	s.drills = newDrillStore()
 	s.offsite = newOffsiteStore()
+	s.reconcileGrace = vault.DefaultReconcileGrace
 	if cfg.AuthMode == config.AuthLogin {
 		s.sessions = login.NewStore(cfg.SessionIdle, cfg.SessionMax)
 		s.throttle = login.NewThrottle(loginFailuresPerIP, loginFailuresTotal, time.Minute)
@@ -255,6 +259,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 
 	// Stage 8: backup, import/export.
 	mux.Handle("POST /n/{slug}/backup", nbMutating(s.createBackup))
+	mux.Handle("POST /n/{slug}/storage/reconcile", nbMutating(s.reconcile))
 	mux.Handle("GET /n/{slug}/backup/drill", nbAuth(s.drillStatus))
 	mux.Handle("GET /n/{slug}/backup/offsite", nbAuth(s.offsiteStatus))
 	mux.Handle("GET /n/{slug}/export", nbAuth(s.exportNotebook))
@@ -357,6 +362,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/n/{slug}/export/jobs/{id}/download", s.bearer("export", "read", qnone, s.downloadExportJob))
 	mux.Handle("DELETE /api/v1/n/{slug}/export/jobs/{id}", s.bearer("export", "read", qnone, s.deleteExportJob))
 	mux.Handle("POST /api/v1/n/{slug}/backup", s.bearer("backup", "write", qnone, s.createBackup))
+	mux.Handle("POST /api/v1/n/{slug}/storage/reconcile", s.bearer("backup", "write", qnone, s.reconcile))
 	mux.Handle("GET /api/v1/n/{slug}/backup/drill", s.bearer("backup", "read", qnone, s.drillStatus))
 	mux.Handle("GET /api/v1/n/{slug}/backup/offsite", s.bearer("backup", "read", qnone, s.offsiteStatus))
 
@@ -419,6 +425,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		go func() {
 			defer s.encWG.Done()
 			s.hydrateCold(s.encCtx)
+			s.reconcileStore(s.encCtx)
 		}()
 	}
 	s.stopGC = s.startGC()
