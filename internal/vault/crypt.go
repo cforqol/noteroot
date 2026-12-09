@@ -93,7 +93,18 @@ func (v *Vault) Convert(rel string, encrypt bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return crypt.ConvertFile(abs, k, encrypt)
+	if v.remote == nil {
+		return crypt.ConvertFile(abs, k, encrypt)
+	}
+	// The converted bytes reach the store before the local file changes, at
+	// the same key (a plain or visibly named note keeps its name).
+	key, err := v.remote.noteKey(clean, "")
+	if err != nil {
+		return false, err
+	}
+	return crypt.ConvertFileHook(abs, k, encrypt, func(tmp string) error {
+		return v.remote.putFile(key, tmp)
+	})
 }
 
 // ConvertFiles lists every vault-relative file Convert applies to: all
@@ -140,7 +151,20 @@ func (t *Trash) Convert(name string, encrypt bool) (bool, error) {
 	defer k.Zero()
 	trashMoveMu.Lock()
 	defer trashMoveMu.Unlock()
-	return crypt.ConvertFile(filepath.Join(t.dir, name), k, encrypt)
+	rm := t.vault.remote
+	if rm == nil {
+		return crypt.ConvertFile(filepath.Join(t.dir, name), k, encrypt)
+	}
+	if err := rm.use(); err != nil {
+		return false, err
+	}
+	key, err := rm.Keys.TrashObject(name)
+	if err != nil {
+		return false, err
+	}
+	return crypt.ConvertFileHook(filepath.Join(t.dir, name), k, encrypt, func(tmp string) error {
+		return rm.putFile(key, tmp)
+	})
 }
 
 // ConvertNames lists the trashed note files Convert applies to.

@@ -3,7 +3,9 @@ package notebooks
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"noteroot/internal/backup"
 	"noteroot/internal/crypt"
+	"noteroot/internal/objstore"
 	"noteroot/internal/resources"
 	"noteroot/internal/state"
 	"noteroot/internal/vault"
@@ -20,6 +23,9 @@ import (
 type Progress struct {
 	Done  int
 	Total int
+	// Paused is set while the run waits for the object store to come back;
+	// the next report without it means the run resumed.
+	Paused bool
 }
 
 // ConvertResult summarises a conversion run.
@@ -50,7 +56,7 @@ type convUnit struct {
 // trashed notes and resource blobs. The notebook's key must already be
 // unlocked in the keyring. Blobs on a remote (S3) store are not local
 // files and are out of scope.
-func conversionUnits(l Layout, encrypt bool, signer *backup.Signer) ([]convUnit, error) {
+func conversionUnits(ctx context.Context, l Layout, encrypt bool, signer *backup.Signer, remote *vault.Remote) ([]convUnit, error) {
 	var units []convUnit
 	// state.db first: its sealed paths are looked up in both forms until
 	// the pass reaches them, so no content lock is missed meanwhile.
@@ -88,7 +94,7 @@ func conversionUnits(l Layout, encrypt bool, signer *backup.Signer) ([]convUnit,
 			return crypt.ConvertFile(l.Collections(), k, enc)
 		}})
 	}
-	v := vault.Open(l.Vault())
+	v := vault.Open(l.Vault()).WithRemote(ctx, remote)
 	// Notes. Encrypting moves each plain-named note to an opaque id; a
 	// decrypt moves the indexed notes back to their names. Both batch the
 	// manifest save, and the last unit finishes the run. A plain-named file
@@ -138,15 +144,25 @@ func conversionUnits(l Layout, encrypt bool, signer *backup.Signer) ([]convUnit,
 		for _, rel := range files {
 			plain[rel] = true
 		}
+		seen := map[string]bool{}
 		for _, rel := range idx {
 			rel := rel
-			if plain[rel] {
-				continue
+			if seen[rel] || (plain[rel] && !oc.Owns(rel)) {
+				continue // listed twice, or a plain file the index does not own
 			}
+			seen[rel] = true
+			// A note both indexed and plain is a decrypt a killed run did not
+			// finish: the sealed copy is still the source, so it is run again.
+			decrypted, changed := false, false
 			units = append(units, convUnit{"vault/" + rel, func(bool) (bool, error) {
-				changed, err := oc.Decrypt(rel)
-				if err != nil {
-					return false, err
+				// A retry after a failed flush must not decrypt twice: the index
+				// entry is gone by then.
+				if !decrypted {
+					var err error
+					if changed, err = oc.Decrypt(rel); err != nil {
+						return false, err
+					}
+					decrypted = true
 				}
 				return changed, flush(false)
 			}})
@@ -232,6 +248,58 @@ func ConvertNotebook(ctx context.Context, l Layout, encrypt bool, onProgress fun
 // manifests that name them are signed again with signer. With a nil signer
 // (or another key) those signatures are dropped, not left to fail.
 func ConvertNotebookSigned(ctx context.Context, l Layout, encrypt bool, signer *backup.Signer, onProgress func(Progress)) (ConvertResult, error) {
+	return ConvertNotebookWith(ctx, l, encrypt, ConvertOptions{Signer: signer}, onProgress)
+}
+
+// ConvertOptions are the optional parts of a conversion run.
+type ConvertOptions struct {
+	// Signer signs the backup manifests again (see ConvertNotebookSigned).
+	Signer *backup.Signer
+	// Remote, when set, makes the conversion keep the object store in step:
+	// every converted note is put under its new key before the local file
+	// changes, and the replaced keys go after (#276).
+	Remote *vault.Remote
+	// Wait pauses between attempts while the store is away; attempt counts
+	// from 1. It returns the context's error to stop the run. Nil waits with
+	// an increasing delay of at most 30 seconds.
+	Wait func(ctx context.Context, attempt int) error
+	// Notebook names the notebook in the pause logs (a slug, never a path).
+	Notebook string
+	// MaxTimeouts is how many timeouts in a row one unit may see before the
+	// run stops with that error (a store that accepts but never answers in
+	// time must not hold the notebook for ever); <= 0 means 10. An outage
+	// (unavailable) has no ceiling: it ends with the store or the server.
+	MaxTimeouts int
+}
+
+// storeAway reports a failure that waiting can cure: the store is
+// unreachable or slow. A refusal (access denied, bad key) is not one.
+func storeAway(err error) bool {
+	return errors.Is(err, objstore.ErrUnavailable) || errors.Is(err, objstore.ErrTimeout)
+}
+
+// defaultWait sleeps 1, 2, 4 ... 30 seconds, or until ctx ends.
+func defaultWait(ctx context.Context, attempt int) error {
+	d := time.Second << min(attempt-1, 5)
+	if d > 30*time.Second {
+		d = 30 * time.Second
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// ConvertNotebookWith is ConvertNotebook with options. With a Remote, a
+// unit that fails because the store is away is retried after a pause, with
+// progress reported as paused, until it works or ctx ends; every unit is
+// idempotent, so a retry never loses or duplicates a note.
+func ConvertNotebookWith(ctx context.Context, l Layout, encrypt bool, opts ConvertOptions, onProgress func(Progress)) (ConvertResult, error) {
+	signer := opts.Signer
 	if st := crypt.Keys.Lookup(l.Vault()); st.Key == nil {
 		return ConvertResult{}, crypt.ErrLocked
 	}
@@ -242,7 +310,24 @@ func ConvertNotebookSigned(ctx context.Context, l Layout, encrypt bool, signer *
 			return ConvertResult{}, err
 		}
 	}
-	units, err := conversionUnits(l, encrypt, signer)
+	if opts.Remote != nil {
+		// A note that only the store holds must be in the cache before the
+		// run lists what to convert, or its object would stay as it was.
+		warm := convUnit{"storage cache", func(bool) (bool, error) {
+			v := vault.Open(l.Vault()).WithRemote(ctx, opts.Remote)
+			if err := v.WarmFromRemote(); err != nil {
+				return false, err
+			}
+			return false, vault.OpenTrash(v, l.Trash()).WarmFromRemote()
+		}}
+		if _, err := runUnit(ctx, warm, encrypt, opts, 0, 0, onProgress); err != nil {
+			if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+				return ConvertResult{}, cerr
+			}
+			return ConvertResult{}, &ConvertError{Path: warm.display, Err: err}
+		}
+	}
+	units, err := conversionUnits(ctx, l, encrypt, signer, opts.Remote)
 	if err != nil {
 		return ConvertResult{}, err
 	}
@@ -252,8 +337,11 @@ func ConvertNotebookSigned(ctx context.Context, l Layout, encrypt bool, signer *
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		changed, err := u.run(encrypt)
+		changed, err := runUnit(ctx, u, encrypt, opts, done, len(units), onProgress)
 		if err != nil {
+			if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+				return res, cerr
+			}
 			return res, &ConvertError{Path: u.display, Err: err}
 		}
 		done++
@@ -265,6 +353,73 @@ func ConvertNotebookSigned(ctx context.Context, l Layout, encrypt bool, signer *
 		}
 	}
 	return res, nil
+}
+
+// runUnit runs one unit; with a store it waits out an outage and tries again.
+func runUnit(ctx context.Context, u convUnit, encrypt bool, opts ConvertOptions, done, total int, onProgress func(Progress)) (bool, error) {
+	wait := opts.Wait
+	if wait == nil {
+		wait = defaultWait
+	}
+	maxTimeouts := opts.MaxTimeouts
+	if maxTimeouts <= 0 {
+		maxTimeouts = 10
+	}
+	dir := "decrypt"
+	if encrypt {
+		dir = "encrypt"
+	}
+	var since time.Time
+	timeouts := 0
+	for attempt := 1; ; attempt++ {
+		changed, err := u.run(encrypt)
+		if err == nil || opts.Remote == nil || !storeAway(err) {
+			if !since.IsZero() {
+				logPause(slog.LevelInfo, "conversion resumed", opts.Notebook, dir, "attempts", attempt-1, "paused_ms", time.Since(since).Milliseconds())
+			}
+			return changed, err
+		}
+		if errors.Is(err, objstore.ErrTimeout) {
+			timeouts++
+		} else {
+			timeouts = 0
+		}
+		if timeouts >= maxTimeouts {
+			logPause(slog.LevelError, "conversion stopped: the object store keeps timing out", opts.Notebook, dir, "attempts", attempt)
+			return false, err
+		}
+		if since.IsZero() {
+			since = time.Now()
+			if onProgress != nil {
+				onProgress(Progress{Done: done, Total: total, Paused: true})
+			}
+		}
+		logPause(slog.LevelWarn, "conversion paused: the object store is away", opts.Notebook, dir, "attempt", attempt, "reason", pauseReason(err))
+		if werr := wait(ctx, attempt); werr != nil {
+			logPause(slog.LevelInfo, "conversion stopped while paused", opts.Notebook, dir, "paused_ms", time.Since(since).Milliseconds())
+			return false, werr
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			logPause(slog.LevelInfo, "conversion stopped while paused", opts.Notebook, dir, "paused_ms", time.Since(since).Milliseconds())
+			return false, cerr
+		}
+	}
+}
+
+// logPause logs a pause event through the package logger: the notebook slug,
+// the direction and counts, never a path, a key or the store's own text.
+func logPause(level slog.Level, msg, notebook, dir string, attrs ...any) {
+	if lg := pkgLog.Load(); lg != nil {
+		lg.Log(context.Background(), level, msg, append([]any{"notebook", notebook, "direction", dir}, attrs...)...)
+	}
+}
+
+// pauseReason names the outage in a word, never the store's own text.
+func pauseReason(err error) string {
+	if errors.Is(err, objstore.ErrTimeout) {
+		return "timeout"
+	}
+	return "unavailable"
 }
 
 // Estimate is what a conversion would touch, shown before the user

@@ -480,6 +480,15 @@ func (p Params) Unlock(password []byte) (Key, error) {
 // or the new file, never a mix. Mode is preserved; the real mtime moves into the header and back. A failed
 // authentication leaves the original untouched.
 func ConvertFile(path string, k Key, encrypt bool) (changed bool, err error) {
+	return ConvertFileHook(path, k, encrypt, nil)
+}
+
+// ConvertFileHook is ConvertFile that calls before with the finished temp
+// file just ahead of the rename over the original. An error from before
+// stops the conversion and leaves the original untouched: the caller can put
+// the new bytes somewhere durable first (the object store, #276). It is not
+// called when the file is already in the requested form.
+func ConvertFileHook(path string, k Key, encrypt bool, before func(tmp string) error) (changed bool, err error) {
 	src, err := os.Open(path)
 	if err != nil {
 		return false, err
@@ -550,6 +559,11 @@ func ConvertFile(path string, k Key, encrypt bool) (changed bool, err error) {
 	}
 	if err := os.Chtimes(tmpName, mtime, mtime); err != nil {
 		return false, err
+	}
+	if before != nil {
+		if err := before(tmpName); err != nil {
+			return false, err
+		}
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return false, err

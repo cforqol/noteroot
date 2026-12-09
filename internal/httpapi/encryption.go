@@ -41,7 +41,9 @@ type encJob struct {
 	Direction string `json:"direction"`
 	Done      int    `json:"done"`
 	Total     int    `json:"total"`
-	Error     string `json:"error,omitempty"`
+	// Paused is true while the run waits for the object store to return.
+	Paused bool   `json:"paused,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // encManager tracks conversion jobs and failed unlock attempts per
@@ -98,7 +100,7 @@ func (m *encManager) progress(slug string, p notebooks.Progress) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if j := m.jobs[slug]; j != nil {
-		j.Done, j.Total = p.Done, p.Total
+		j.Done, j.Total, j.Paused = p.Done, p.Total, p.Paused
 	}
 }
 
@@ -106,10 +108,11 @@ func (m *encManager) finish(slug, errMsg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if j := m.jobs[slug]; j != nil {
+		j.Paused = false
 		if errMsg != "" {
 			j.State, j.Error = jobFailed, errMsg
 		} else {
-			j.State = jobDone
+			j.State, j.Paused = jobDone, false
 			j.Done = j.Total
 		}
 	}
@@ -542,7 +545,9 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 	signer := s.backupSigner()
 	defer signer.Zero()
 	for pass := 0; pass < 5; pass++ {
-		res, err := notebooks.ConvertNotebookSigned(ctx, nb.Layout, encrypt, signer, func(p notebooks.Progress) { s.enc.progress(slug, p) })
+		res, err := notebooks.ConvertNotebookWith(ctx, nb.Layout, encrypt,
+			notebooks.ConvertOptions{Signer: signer, Remote: s.conversionRemote(nb), Notebook: slug},
+			func(p notebooks.Progress) { s.enc.progress(slug, p) })
 		changed += res.Changed
 		if err != nil {
 			s.log.Error("encryption conversion failed", "notebook", slug, "direction", dir,

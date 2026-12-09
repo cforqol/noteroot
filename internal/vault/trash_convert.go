@@ -129,6 +129,14 @@ func (t *Trash) EncryptEntry(name string) (bool, error) {
 		e = TrashEntry{DeletedAt: mtime}
 	}
 	if twin, ok := t.twin(e, true); ok && twin != "" {
+		// A crash left both forms: make sure the new one is in the store, then
+		// drop the old one there before it goes locally.
+		if err := t.storeEntry(twin); err != nil {
+			return false, err
+		}
+		if err := t.dropEntry(name); err != nil {
+			return false, err
+		}
 		removeSidecar(src + ".json")
 		return true, os.Remove(src)
 	}
@@ -153,6 +161,15 @@ func (t *Trash) EncryptEntry(name string) (bool, error) {
 	e.Name = id
 	if err := writeSidecarSealed(dst+".json", e, k); err != nil {
 		_ = os.Remove(dst)
+		return false, err
+	}
+	// A failure of either store step keeps both local forms: the retry finds
+	// the twin and finishes with the same new name, so no store object is
+	// left behind under a name nothing refers to.
+	if err := t.storeEntry(id); err != nil {
+		return false, err
+	}
+	if err := t.dropEntry(name); err != nil {
 		return false, err
 	}
 	removeSidecar(src + ".json")
@@ -180,6 +197,12 @@ func (t *Trash) DecryptEntry(name string) (bool, error) {
 		}
 	}
 	if twin, ok := t.twin(e, false); ok && twin != "" {
+		if err := t.storeEntry(twin); err != nil {
+			return false, err
+		}
+		if err := t.dropEntry(name); err != nil {
+			return false, err
+		}
 		removeSidecar(src + ".json")
 		return true, os.Remove(src)
 	}
@@ -220,6 +243,41 @@ func (t *Trash) DecryptEntry(name string) (bool, error) {
 		_ = os.Remove(dst)
 		return false, err
 	}
+	// A failure of either store step keeps both local forms: the retry finds
+	// the twin and finishes with the same new name, so no store object is
+	// left behind under a name nothing refers to.
+	if err := t.storeEntry(plain); err != nil {
+		return false, err
+	}
+	if err := t.dropEntry(name); err != nil {
+		return false, err
+	}
 	removeSidecar(src + ".json")
 	return true, os.Remove(src)
+}
+
+// storeEntry puts a local trash entry (object and record, as they are on
+// disk) into the store. Without a remote it does nothing.
+func (t *Trash) storeEntry(name string) error {
+	rm := t.vault.remote
+	if rm == nil {
+		return nil
+	}
+	obj, err := os.ReadFile(filepath.Join(t.dir, name))
+	if err != nil {
+		return err
+	}
+	rec, err := os.ReadFile(filepath.Join(t.dir, name+".json"))
+	if err != nil {
+		return err
+	}
+	return rm.putTrash(name, obj, rec)
+}
+
+// dropEntry removes a trash entry from the store.
+func (t *Trash) dropEntry(name string) error {
+	if rm := t.vault.remote; rm != nil {
+		return rm.delTrash(name)
+	}
+	return nil
 }

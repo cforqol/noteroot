@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"noteroot/internal/crypt"
+	"noteroot/internal/objstore"
 )
 
 // OpaqueConverter moves a vault's notes into the opaque layout (Encrypt)
@@ -27,6 +28,9 @@ type OpaqueConverter struct {
 
 	legacy []string // plain files to remove once the manifest is saved
 	ids    []string // opaque files to remove once the manifest is saved
+	// stale are the store keys of the forms the conversion replaced; they go
+	// after the manifest is saved and the local files are removed.
+	stale []string
 }
 
 // NewOpaqueConverter returns a converter for an unlocked vault that is in
@@ -46,6 +50,16 @@ func (v *Vault) NewOpaqueConverter() (*OpaqueConverter, error) {
 	return &OpaqueConverter{v: v, idx: idx, key: *st.Key}, nil
 }
 
+// Owns reports whether the name index holds the note at rel.
+func (c *OpaqueConverter) Owns(rel string) bool {
+	clean, err := Rel(rel)
+	if err != nil {
+		return false
+	}
+	_, ok := c.idx.Lookup(clean)
+	return ok
+}
+
 // Close wipes the converter's copy of the key.
 func (c *OpaqueConverter) Close() { c.key.Zero() }
 
@@ -57,6 +71,18 @@ func (c *OpaqueConverter) Encrypt(rel string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// A note the index already knows (a retry after the manifest was saved)
+	// only has its plain copy removed, and that copy may be gone already.
+	if id, ok := c.idx.Lookup(clean); ok {
+		if _, err := os.Stat(filepath.Join(c.v.root, FileFor(id))); err == nil {
+			if abs, err := c.v.resolve(clean); err == nil {
+				c.legacy = append(c.legacy, abs)
+			}
+			c.stale = c.v.remote.staleKey(c.stale, clean, "")
+			return true, nil
+		}
+		c.idx.Remove(clean) // an entry without its file: convert afresh
+	}
 	abs, err := c.v.resolve(clean)
 	if err != nil {
 		return false, err
@@ -67,13 +93,6 @@ func (c *OpaqueConverter) Encrypt(rel string) (bool, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return false, fmt.Errorf("vault: %s is not a regular file", filepath.Base(abs))
-	}
-	if id, ok := c.idx.Lookup(clean); ok {
-		if _, err := os.Stat(filepath.Join(c.v.root, FileFor(id))); err == nil {
-			c.legacy = append(c.legacy, abs)
-			return true, nil
-		}
-		c.idx.Remove(clean) // an entry without its file: convert afresh
 	}
 
 	src, err := os.Open(abs)
@@ -138,6 +157,16 @@ func (c *OpaqueConverter) Encrypt(rel string) (bool, error) {
 	if err := os.Chtimes(tmpName, crypt.NormalizedTime, crypt.NormalizedTime); err != nil {
 		return false, err
 	}
+	// The sealed object reaches the store before the local file appears.
+	if rm := c.v.remote; rm != nil {
+		key, err := rm.noteKey("", id)
+		if err != nil {
+			return false, err
+		}
+		if err := rm.putFile(key, tmpName); err != nil {
+			return false, err
+		}
+	}
 	if err := os.Rename(tmpName, filepath.Join(parent, id)); err != nil {
 		return false, err
 	}
@@ -147,6 +176,7 @@ func (c *OpaqueConverter) Encrypt(rel string) (bool, error) {
 		return false, err
 	}
 	c.legacy = append(c.legacy, abs)
+	c.stale = c.v.remote.staleKey(c.stale, clean, "")
 	return true, nil
 }
 
@@ -206,19 +236,30 @@ func (c *OpaqueConverter) Decrypt(rel string) (bool, error) {
 	if err := os.Chtimes(tmpName, mtime, mtime); err != nil {
 		return false, err
 	}
+	// The plain object reaches the store before the plain file appears.
+	if rm := c.v.remote; rm != nil {
+		key, err := rm.noteKey(clean, "")
+		if err != nil {
+			return false, err
+		}
+		if err := rm.putFile(key, tmpName); err != nil {
+			return false, err
+		}
+	}
 	if err := os.Rename(tmpName, dest); err != nil {
 		return false, err
 	}
 	syncDir(parent)
 	c.idx.Remove(clean)
 	c.ids = append(c.ids, src)
+	c.stale = c.v.remote.staleKey(c.stale, "", id)
 	return true, nil
 }
 
 // Flush saves the manifest and only then removes the files the converted
 // notes replaced.
 func (c *OpaqueConverter) Flush() error {
-	if len(c.legacy) == 0 && len(c.ids) == 0 {
+	if len(c.legacy) == 0 && len(c.ids) == 0 && len(c.stale) == 0 {
 		return nil
 	}
 	if err := c.idx.Save(); err != nil {
@@ -235,7 +276,17 @@ func (c *OpaqueConverter) Flush() error {
 			return err
 		}
 	}
-	c.legacy, c.ids = nil, nil
+	// Last, the store objects of the replaced forms: a failure keeps them
+	// listed, so the next flush (or a resumed run) removes them.
+	if rm := c.v.remote; rm != nil {
+		for len(c.stale) > 0 {
+			if err := rm.del(c.stale[0]); err != nil {
+				return err
+			}
+			c.stale = c.stale[1:]
+		}
+	}
+	c.legacy, c.ids, c.stale = nil, nil, nil
 	return nil
 }
 
@@ -252,7 +303,13 @@ func (c *OpaqueConverter) Finish(encrypt bool) error {
 		if err := c.idx.Save(); err != nil {
 			return err
 		}
-		return c.sweepOrphans()
+		if err := c.sweepOrphans(); err != nil {
+			return err
+		}
+		return c.sweepStore(true)
+	}
+	if err := c.sweepStore(false); err != nil {
+		return err
 	}
 	for _, d := range c.idx.Dirs() {
 		if err := os.MkdirAll(filepath.Join(c.v.root, filepath.FromSlash(d)), 0o755); err != nil {
@@ -301,6 +358,13 @@ func (c *OpaqueConverter) sweepOrphans() error {
 		if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		if rm := c.v.remote; rm != nil {
+			key, err := rm.noteKey("", id)
+			if err != nil {
+				return err
+			}
+			return rm.del(key)
+		}
 		return nil
 	})
 }
@@ -336,4 +400,61 @@ func (c *OpaqueConverter) pruneEmptyParents(dir string) {
 		}
 		dir = filepath.Dir(dir)
 	}
+}
+
+// sweepStore removes what a conversion left in the store that the run in
+// memory no longer knows about: a run that was killed after the local files
+// changed but before the store keys of the replaced forms were removed (the
+// list is not persisted), or after an object was put but before its file
+// appeared. It lists the vault prefix once.
+//
+//   - Encrypt: an id keyed object the index does not know is an object put
+//     for a file that never arrived; a name keyed object whose note the index
+//     knows, with no plain file left, is the plaintext of a converted note.
+//   - Decrypt: an id keyed object with no file and no index entry belongs to
+//     a note that is plain again.
+//
+// Objects of notes still to convert are never touched.
+func (c *OpaqueConverter) sweepStore(encrypt bool) error {
+	rm := c.v.remote
+	if rm == nil {
+		return nil
+	}
+	if err := rm.use(); err != nil {
+		return err
+	}
+	prefix := rm.Keys.VaultPrefix()
+	var del []string
+	err := rm.list(prefix, func(it objstore.Info) error {
+		rel, ok := localRel(strings.TrimPrefix(it.Key, prefix))
+		if !ok {
+			return nil
+		}
+		m := opaqueObject.FindStringSubmatch(rel)
+		if m != nil && strings.HasPrefix(m[2], m[1]) {
+			id := m[2]
+			_, indexed := c.idx.PathOf(id)
+			_, onDisk := os.Stat(filepath.Join(c.v.root, FileFor(id)))
+			if !indexed && (encrypt || onDisk != nil) {
+				del = append(del, it.Key)
+			}
+			return nil
+		}
+		if !encrypt {
+			return nil
+		}
+		if _, known := c.idx.Lookup(rel); known && !c.v.legacyExists(rel) {
+			del = append(del, it.Key)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, key := range del {
+		if err := rm.del(key); err != nil {
+			return err
+		}
+	}
+	return nil
 }

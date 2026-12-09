@@ -106,6 +106,29 @@ func (r *boundRemote) put(key string, b []byte) error {
 	return nil
 }
 
+// putFile stores the file at abs under key.
+func (r *boundRemote) putFile(key, abs string) error {
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		return err
+	}
+	return r.put(key, b)
+}
+
+// staleKey appends the store key of a replaced form of a note (by name, or by
+// id) to keys. A nil remote or a key that cannot be built adds nothing: no
+// object was ever written under it.
+func (r *boundRemote) staleKey(keys []string, clean, id string) []string {
+	if r == nil {
+		return keys
+	}
+	k, err := r.noteKey(clean, id)
+	if err != nil {
+		return keys
+	}
+	return append(keys, k)
+}
+
 // drop removes an object the vault wrote but could not use, best effort: a
 // failure leaves an orphan the reconcile of #249 removes.
 func (r *boundRemote) drop(key string) {

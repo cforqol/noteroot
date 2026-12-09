@@ -352,7 +352,7 @@ notebook circuit breaker):
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, namesHidden, job}`; `namesHidden` is `true` once the notebook uses the opaque layout (ADR 0006); every encryption action returns the same shape; `job` is `{state: running\|done\|failed, direction, done, total, error}` |
+| `GET` | `/n/{slug}/encryption` | — | `{enabled, locked, pending, namesHidden, job}`; `namesHidden` is `true` once the notebook uses the opaque layout (ADR 0006); every encryption action returns the same shape; `job` is `{state: running\|done\|failed, direction, done, total, paused, error}`; `paused` is `true` while the run waits for the object store to return (S3 notes opt-in, #276), cleared when the job ends in any state, absent otherwise |
 | `GET` | `/n/{slug}/encryption/estimate` | — | `{noteFiles, notesBytes, resourceFiles, resourcesBytes, estimatedSeconds}` |
 | `POST` | `/n/{slug}/encryption/enable` | `{password}` | `202`, runs as a background job; password >= 8 chars; `409` if already encrypted or busy |
 | `POST` | `/n/{slug}/encryption/unlock` | `{password}` | `403` wrong password; `429` + `Retry-After: 60` after 5 failures in a minute |
@@ -455,10 +455,7 @@ first and does not touch the store when nothing is due. Drafts are not covered:
 no caller exists, and wiring or dropping them is an open owner decision on #227
 and #247.
 
-Not covered yet: converting a notebook to or from
-encryption (does not touch the object store: objects written before a
-conversion stay as they were, and the move to opaque id keys leaves the old
-name-keyed objects behind; tracked with #276); state.db content that cannot be derived from notes, the notebook list and
+Not covered yet: state.db content that cannot be derived from notes, the notebook list and
 platform.db (#230), cache eviction. Without the opt-in none of this applies.
 
 ### Rename and move with the object store opt-in (#274)

@@ -155,3 +155,25 @@ func (s *Server) vaultForWrite(ctx context.Context, nb *notebooks.Notebook) (*va
 	}
 	return v.WithRemote(ctx, &vault.Remote{Store: st, Keys: ks}), nil
 }
+
+// conversionRemote is the store a conversion keeps in step (#276): with the
+// opt-in, the notebook's keyspace in the object store, resolved lazily; nil
+// otherwise.
+func (s *Server) conversionRemote(nb *notebooks.Notebook) *vault.Remote {
+	if !s.noteRemoteEnabled() {
+		return nil
+	}
+	slug := nb.Manifest.Slug
+	return &vault.Remote{
+		Lazy: func(ctx context.Context) (objstore.Store, objstore.Keyspace, error) {
+			st, id, err := s.remoteStore(ctx)
+			if err != nil {
+				return nil, objstore.Keyspace{}, err
+			}
+			ks, err := objstore.NewKeyspace(id, slug)
+			return st, ks, err
+		},
+		VaultMarker: filepath.Join(nb.Layout.App(), "cache-vault.done"),
+		TrashMarker: filepath.Join(nb.Layout.App(), "cache-trash.done"),
+	}
+}

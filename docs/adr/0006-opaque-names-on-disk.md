@@ -82,7 +82,16 @@ until the owner converts it on request (#218, `POST
    request (#218): the password is always required (it unlocks the notebook
    and is throttled like unlock), the status gains `namesHidden` once the
    layout is opaque, and an interrupted run is finished with the ordinary
-   resume.
+   resume. With the S3 notes opt-in (ADR 0007, #276) the conversion keeps
+   the object store in step: converted bytes are put before the local file
+   is replaced, old keys are removed after the flush, a final listing removes
+   leftovers of a killed run, and a cache not marked complete is filled first
+   so a note only the store holds is converted. A store call that fails
+   pauses and retries (progress reports `paused`): an outage waits without a
+   ceiling until the store returns or the server stops, ten timeouts in a row
+   on one step fail the run (resume continues, no cancel route yet), and a
+   refusal fails the run. A decrypt resumed after a kill finishes the notes
+   it had already decrypted, so no sealed object stays.
 9. **Recovery.** `noteroot decrypt` restores original names from the sealed
    headers even without the manifest. Notes that end up with the same path
    keep the later one as `<name>.conflict-<id8>`.
