@@ -1,4 +1,4 @@
-import { htmlToMarkdown, looksLikeRichText, getPlainText, getHtml } from '../../lib/paste.js';
+import { htmlToMarkdown, looksLikeRichText, getPlainText, getHtml, decidePaste } from '../../lib/paste.js';
 
 describe('htmlToMarkdown', () => {
   test('converts headings, lists and emphasis to clean markdown', () => {
@@ -47,5 +47,29 @@ describe('clipboard accessors', () => {
     expect(getHtml(undefined)).toBe('');
     expect(getPlainText({ getData: () => '' })).toBe('');
     expect(getHtml({ getData: () => undefined })).toBe('');
+  });
+});
+
+describe('decidePaste (#286)', () => {
+  const img = { name: 'a.png' };
+  test('images win over everything else', () => {
+    expect(decidePaste({ files: [img], html: '<b>x</b>', plain: 'x' })).toEqual({ kind: 'images', files: [img] });
+  });
+  test('rich html becomes markdown', () => {
+    const d = decidePaste({ html: '<h1>Title</h1><p><strong>b</strong></p>', plain: 'Title b' });
+    expect(d.kind).toBe('markdown');
+    expect(d.text).toContain('# Title');
+    expect(d.text).toContain('**b**');
+  });
+  test('plain text is inserted as it is', () => {
+    expect(decidePaste({ plain: '<b>not html</b> **x**' })).toEqual({ kind: 'text', text: '<b>not html</b> **x**' });
+  });
+  test('html that is not rich, or converts to nothing, falls back to the plain text', () => {
+    expect(decidePaste({ html: 'just text', plain: 'just text' })).toEqual({ kind: 'text', text: 'just text' });
+    expect(decidePaste({ html: '<script>x</script><span></span>', plain: 'keep' })).toEqual({ kind: 'text', text: 'keep' });
+  });
+  test('an empty clipboard is nothing', () => {
+    expect(decidePaste({})).toEqual({ kind: 'none' });
+    expect(decidePaste({ html: '', plain: '' })).toEqual({ kind: 'none' });
   });
 });

@@ -2374,6 +2374,81 @@ describe('edit toolbar Copy and Paste (#11)', () => {
     expect(ta.value).toBe('<b>bold</b> **x**');
   });
 
+  // #286: the button reads typed clipboard items, like the paste event.
+  const clipItem = (parts) => ({
+    types: Object.keys(parts),
+    // jsdom's Blob has no text(); real browsers do.
+    getType: async (t) => Object.assign(new Blob([parts[t]], { type: t }), { text: async () => parts[t] }),
+  });
+
+  test('Paste converts rich text on the clipboard to Markdown', async () => {
+    setClipboard({
+      read: async () => [clipItem({ 'text/html': '<h2>Heading</h2><p><strong>bold</strong></p>', 'text/plain': 'Heading bold' })],
+      readText: async () => 'Heading bold',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value !== '', 'pasted');
+    expect(ta.value).toContain('## Heading');
+    expect(ta.value).toContain('**bold**');
+    expect(ta.value).not.toContain('<h2>');
+  });
+
+  test('Paste uploads a clipboard image and embeds it', async () => {
+    setClipboard({
+      read: async () => [clipItem({ 'image/png': '\x89PNG' })],
+      readText: async () => '',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    const link = `![image.png](/n/nb/resources/${'a'.repeat(64)})`;
+    await until(() => ta.value.includes(link), 'image embedded');
+    expect(requests.filter((r) => r.startsWith('POST /n/nb/resources?filename=image.png'))).not.toHaveLength(0);
+    await until(() => !$('edit-pastebtn').disabled, 'button re-enabled');
+  });
+
+  test('Paste inserts plain text from a typed clipboard as it is', async () => {
+    setClipboard({
+      read: async () => [clipItem({ 'text/plain': 'just <b>text</b>' })],
+      readText: async () => 'unused',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value !== '', 'pasted');
+    expect(ta.value).toBe('just <b>text</b>');
+  });
+
+  test('Paste falls back to readText when typed reading is refused', async () => {
+    setClipboard({
+      read: async () => { throw new Error('refused'); },
+      readText: async () => 'plain fallback',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value === 'plain fallback', 'fallback pasted');
+  });
+
+  test('a paste event with rich text and no image is converted to Markdown (#286)', async () => {
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    const data = { 'text/html': '<h2>Event</h2><ul><li>one</li></ul>', 'text/plain': 'Event one' };
+    e.clipboardData = { items: [], getData: (t) => data[t] || '' };
+    ta.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true); // decided synchronously, or the browser pastes it too
+    await until(() => ta.value.includes('## Event'), 'converted');
+    expect(ta.value).toMatch(/-\s+one/);
+  });
+
   test('an empty clipboard reports it and changes nothing', async () => {
     clip = '';
     const ta = $('editbody');

@@ -45,6 +45,9 @@ export function vimFilePath(notePath) {
 /** Where the user's vimrc is placed in Vim's virtual file system. */
 export const VIMRC_PATH = '/tmp/noteroot.vimrc';
 
+// Ex commands that write and quit: :wq :x :xit :exit :wqa :wqall :xa :xall, with an optional !.
+const QUIT_COMMAND = /^:\s*(wq|x|xit|exit|wqa|wqall|xa|xall)!?\s*$/;
+
 /**
  * Vim command-line arguments for editing `file`. With `rc`, the user's
  * vimrc is sourced after the built-in settings (so it can override
@@ -91,6 +94,15 @@ export class VimEditor {
     this.dirtyCb = null;
     this.saveCb = null;
     this.closeCb = null;
+    // What the user is typing, to tell `:wq` / `:x` / ZZ from a plain `:w`
+    // (#285): the save that follows a write triggers a restart of Vim,
+    // which would kill a Vim that is already quitting. vim.wasm stops its
+    // keydown events, so this listens in the capture phase.
+    this.cmd = null; // the Ex command line being typed, null outside one
+    this.lastKey = '';
+    this.wrote = false; // a write (`:w`, `:wq`) since the last keystroke
+    this.quitIntent = false; // the last Enter ended a quit command
+    this.onKeyCapture = (e) => this.trackQuit(e);
     this.onKey = () => this.dirtyCb?.();
     // A bare modifier keydown must never reach Vim. vim.wasm only drops
     // Shift when its own shiftKey flag is set; a synthetic Shift event (or
@@ -133,6 +145,7 @@ export class VimEditor {
     // Capture phase, registered before vim.wasm attaches its own handler
     // (in onVimInit during boot), so a bare modifier is swallowed first.
     this.input?.addEventListener('keydown', this.onModifierOnly, { capture: true });
+    this.input?.addEventListener('keydown', this.onKeyCapture, { capture: true });
     try {
       await this.boot(content);
     } catch (err) {
@@ -271,6 +284,7 @@ export class VimEditor {
       r.resolve(text);
       return;
     }
+    this.wrote = true;
     this.saveCb?.(text);
   }
 
@@ -315,8 +329,38 @@ export class VimEditor {
     r.reject(err);
   }
 
+  /** Keystroke bookkeeping for quitIntent; every key also ends the "just wrote" state. */
+  trackQuit(e) {
+    if (this.MODIFIER_KEYS.has(e?.key)) return; // a bare Shift is no typing
+    this.wrote = false;
+    this.quitIntent = false;
+    const key = e?.key ?? '';
+    if (e?.ctrlKey || e?.metaKey || e?.altKey) { this.cmd = null; this.lastKey = ''; return; }
+    if (key === 'Enter') {
+      this.quitIntent = this.cmd !== null && QUIT_COMMAND.test(this.cmd);
+      this.cmd = null;
+    } else if (key === 'Escape') {
+      this.cmd = null;
+    } else if (key === 'Backspace') {
+      if (this.cmd !== null) this.cmd = this.cmd.length > 1 ? this.cmd.slice(0, -1) : null;
+    } else if (key === ':' && this.cmd === null) {
+      this.cmd = ':';
+    } else if (key.length === 1 && this.cmd !== null) {
+      this.cmd += key;
+    }
+    // ZZ in normal mode
+    if (key === 'Z' && this.lastKey === 'Z' && this.cmd === null) this.quitIntent = true;
+    this.lastKey = key;
+  }
+
   /** Replace the whole buffer (draft restore, conflict reload) by restarting Vim on it. */
   async replace(content) {
+    // Right after a write that was a quit command Vim is leaving: a restart
+    // would kill it before it exits, and the editor would stay open (#285).
+    if (this.wrote && this.quitIntent) {
+      this.content = content;
+      return;
+    }
     this.abortRead(new Error('buffer replaced'));
     this.stop();
     this.content = content;
@@ -372,6 +416,7 @@ export class VimEditor {
     this.closed = true;
     this.input?.removeEventListener('keydown', this.onKey);
     this.input?.removeEventListener('keydown', this.onModifierOnly, { capture: true });
+    this.input?.removeEventListener('keydown', this.onKeyCapture, { capture: true });
     this.unwatchSize();
     this.abortRead(new Error('editor closed'));
     this.stop();

@@ -322,3 +322,66 @@ test.describe('Circuit breaker fallback', () => {
     await expect(page.locator('#editbody')).toBeVisible();
   });
 });
+
+test.describe('Vim :wq and :w (#285)', () => {
+  async function openVim(page, path) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(BASE);
+    await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+    await page.selectOption('#notebooks', 'e2enote');
+    await page.waitForSelector('.node');
+    await page.click(`.node[data-path="${path}"]`);
+    await page.click('#editbtn');
+    await expect(page.locator('#vim-container')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+  }
+
+  test(':wq saves and closes the editor like Done, showing the new text', async ({ page }) => {
+    await fetch(`${BASE}/n/e2enote/note?path=wq.md`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: 'Before the edit.\n',
+    });
+    await openVim(page, 'wq.md');
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type('ggOAfter the edit.');
+    await page.keyboard.press('Escape');
+    await page.keyboard.type(':wq');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#editor')).toBeHidden({ timeout: 10000 });
+    await expect(page.locator('#note')).toContainText('After the edit.');
+    await expect(page.locator('#tree [data-path="wq.md"] .cache-dot')).toHaveClass(/cache-fresh/);
+  });
+
+  test(':x closes the editor too', async ({ page }) => {
+    await fetch(`${BASE}/n/e2enote/note?path=x.md`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: 'Before the edit.\n',
+    });
+    await openVim(page, 'x.md');
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type('ggOExit saved.');
+    await page.keyboard.press('Escape');
+    await page.keyboard.type(':x');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#editor')).toBeHidden({ timeout: 10000 });
+    await expect(page.locator('#note')).toContainText('Exit saved.');
+  });
+
+  test(':w saves but keeps the editor open', async ({ page }) => {
+    await fetch(`${BASE}/n/e2enote/note?path=w.md`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: 'Before the edit.\n',
+    });
+    await openVim(page, 'w.md');
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type('ggOSaved only.');
+    await page.keyboard.press('Escape');
+    await page.keyboard.type(':w');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#savestate')).toContainText('Saved', { timeout: 10000 });
+    await expect(page.locator('#editor')).toBeVisible();
+  });
+});

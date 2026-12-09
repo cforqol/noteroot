@@ -443,10 +443,14 @@ in Settings → Editor, the button is disabled with a tooltip pointing there.
 - **Copy** copies the selection, or the whole note when nothing is selected,
   and shows a toast. In Vim mode it copies the whole buffer (the button is
   disabled while the buffer is being read).
-- **Paste** reads the system clipboard (`navigator.clipboard.readText`) and
-  inserts it as plain text, verbatim, at the cursor (or the Vim insert point).
-  An empty clipboard shows *Clipboard is empty.*; denied clipboard access
-  shows an error toast.
+- **Paste** reads the system clipboard (`navigator.clipboard.read`, falling
+  back to `readText`) and inserts at the cursor (or the Vim insert point). It
+  decides like the paste event (`lib/paste.js` `decidePaste`, #286): images are
+  uploaded and embedded, rich HTML is converted to Markdown, plain text is
+  inserted as it is. The split pane paste uses the same decision. An empty
+  clipboard shows *Clipboard is empty.*; denied clipboard access shows an
+  error toast. Unlike the paste event, the button does not archive URLs via
+  Karakeep. The browser may show its own clipboard-read prompt.
 - **▦ Table** (visible while editing). In the plain editor it opens a menu
   with add row above/below, add column before/after, delete row, delete
   column and delete table, enabled only while the cursor is inside a pipe

@@ -9,6 +9,7 @@ import {
   setEditorPreference,
 } from '/lib/vim-mode.js';
 import { fetchPanels, renderPanelChips } from '/lib/panels.js';
+import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
 import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins } from '/lib/ui-plugins.js';
 import { htmlRendererPlugin } from '/lib/plugins/html-renderer.js';
 import { calendarPlugin } from '/lib/plugins/calendar.js';
@@ -3460,7 +3461,8 @@ async function openVimEditor(content, { draft = true } = {}) {
       openTextareaEditor(editor.content || content, { draft: false });
       setBanner(`<div class="warn">Vim stopped unexpectedly — your text is here in the plain editor.</div>`);
     } else {
-      closeEditor();
+      // :wq / :x / ZZ: like the Done button, save, close, show the note.
+      saveAndCloseEditor();
     }
   });
   try {
@@ -3680,6 +3682,10 @@ async function flushEditor(checkRename = false) {
   if (!editing) return true;
   if (editing.scratch) return flushScratch();
   clearTimeout(editing.saveTimer);
+  // A save already in flight (Vim's :w, an autosave) finishes first, so
+  // the comparison below is against what it stored, header fix included.
+  await saveChain;
+  if (!editing) return true;
   let content;
   try {
     content = await readEditorContent();
@@ -4478,25 +4484,21 @@ function clipboardImages(e) {
 /** Handle paste events: images + rich text (HTML → Markdown) + URL archiving. */
 async function handlePaste(e, editorEl) {
   if (!editing) return;
-  const files = clipboardImages(e);
-  if (files.length) {
-    e.preventDefault();
-    for (const file of files) handleFileUpload(file);
-    return;
-  }
-  // Handle rich text (HTML from Word, Google Docs, web)
-  const { htmlToMarkdown, looksLikeRichText, getHtml, getPlainText } = await import('/lib/paste.js');
-  const html = getHtml(e);
-  if (html && looksLikeRichText(html)) {
-    e.preventDefault();
-    const md = htmlToMarkdown(html);
-    if (md) {
-      await insertIntoEditor(md);
-    }
-    return;
-  }
-  // Karakeep: archive plain-text HTTP URLs in the background.
+  // Decided before the first await: a paste the browser is left to do
+  // cannot be cancelled afterwards.
   const plain = getPlainText(e.clipboardData);
+  const decision = decidePaste({ files: clipboardImages(e), html: getHtml(e.clipboardData), plain });
+  if (decision.kind === "images") {
+    e.preventDefault();
+    for (const file of decision.files) handleFileUpload(file);
+    return;
+  }
+  if (decision.kind === "markdown") {
+    e.preventDefault();
+    await insertIntoEditor(decision.text);
+    return;
+  }
+  // Plain text: the browser inserts it. Karakeep: archive plain-text HTTP URLs in the background.
   if (isHttpUrl(plain)) {
     const integ = await fetchIntegrationStatus();
     if (useIntegration(integ, 'karakeep', wantsKarakeepForUrls(), 'URL archiving')) {
@@ -4543,25 +4545,19 @@ function setupSplitPasteZone() {
     if (!splitSession) return;
     // Only the split textarea, not the main editor that may also be open.
     if (e.target !== $("split-body")) return;
-    const files = clipboardImages(e);
-    if (files.length) {
-      e.preventDefault();
-      for (const file of files) handleSplitFileUpload(file);
-      return;
-    }
-    // Handle rich text (HTML from Word, Google Docs, web)
-    const { htmlToMarkdown, looksLikeRichText, getHtml, getPlainText } = await import('/lib/paste.js');
-    const html = getHtml(e);
-    if (html && looksLikeRichText(html)) {
-      e.preventDefault();
-      const md = htmlToMarkdown(html);
-      if (md) {
-        await insertIntoSplitEditor(md);
-      }
-      return;
-    }
-    // Karakeep: archive plain-text HTTP URLs in the background.
     const plain = getPlainText(e.clipboardData);
+    const decision = decidePaste({ files: clipboardImages(e), html: getHtml(e.clipboardData), plain });
+    if (decision.kind === "images") {
+      e.preventDefault();
+      for (const file of decision.files) handleSplitFileUpload(file);
+      return;
+    }
+    if (decision.kind === "markdown") {
+      e.preventDefault();
+      await insertIntoSplitEditor(decision.text);
+      return;
+    }
+    // Plain text: the browser inserts it. Karakeep: archive plain-text HTTP URLs in the background.
     if (isHttpUrl(plain)) {
       const integ = await fetchIntegrationStatus();
       if (useIntegration(integ, 'karakeep', wantsKarakeepForUrls(), 'URL archiving')) {
@@ -4769,15 +4765,48 @@ $("edit-copybtn")?.addEventListener("click", async () => {
   }
 });
 
-// Paste: read the clipboard and insert at the cursor via insertIntoEditor.
+/**
+ * The clipboard as the paste event would see it: {files, html, plain}.
+ * Typed reading (images, HTML) first; where the browser lacks or refuses
+ * it, plain text only.
+ */
+async function readClipboardForPaste() {
+  if (navigator.clipboard?.read) {
+    try {
+      const out = { files: [], html: "", plain: "" };
+      for (const item of await navigator.clipboard.read()) {
+        for (const type of item.types) {
+          if (type === "text/html") out.html = await (await item.getType(type)).text();
+          else if (type === "text/plain") out.plain = await (await item.getType(type)).text();
+          else if (type.startsWith("image/")) {
+            const blob = await item.getType(type);
+            out.files.push(new File([blob], `image.${type.slice(6).replace(/\+.*/, "")}`, { type }));
+          }
+        }
+      }
+      out.files = out.files.map((f) => withResolvedName(f, out.html));
+      if (out.files.length || out.html || out.plain) return out;
+    } catch (e) {
+      console.debug("[paste] typed clipboard read failed; using plain text", e);
+    }
+  }
+  return { files: [], html: "", plain: await navigator.clipboard.readText() };
+}
+
+// Paste: like the paste event: images are uploaded, rich text becomes
+// Markdown, plain text goes in as it is (#286).
 $("edit-pastebtn")?.addEventListener("click", async () => {
   if (!editing) return;
   const btn = $("edit-pastebtn");
   btn.disabled = true;
   try {
-    const text = await navigator.clipboard.readText();
-    if (!text) { toast("Clipboard is empty."); return; }
-    await insertIntoEditor(text);
+    const decision = decidePaste(await readClipboardForPaste());
+    if (decision.kind === "none") { toast("Clipboard is empty."); return; }
+    if (decision.kind === "images") {
+      for (const file of decision.files) await handleFileUpload(file);
+    } else {
+      await insertIntoEditor(decision.text);
+    }
   } catch (e) {
     toast(e.message, true);
   } finally {

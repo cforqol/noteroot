@@ -30,7 +30,7 @@ i          Enter INSERT mode (type text)
 ESC        Return to NORMAL mode
 :w         Save the file
 :q         Close the editor (only if saved)
-:wq        Save and close
+:wq        Save and close (also :x, :xit, :exit, :wqa, :wqall, :xa, :xall, with an optional !, and ZZ)
 :q!        Close without saving
 ```
 
@@ -39,6 +39,8 @@ ESC        Return to NORMAL mode
 - **In Vim**: Type `:w` in NORMAL mode
 - **Save Button**: Works in textarea mode; shows "Use :w in Vim" in vim mode
 - **Close Button**: Type `:q` or `:wq` in Vim; or use the button
+- **Save-and-quit** (`:wq`, `:x`, `:xit`, `:exit`, `:wqa`, `:wqall`, `:xa`, `:xall`, each with an optional `!`, and `ZZ`) acts like the Done button: the note is saved, the editor closes and the refreshed note is shown, with its offline-cache dot updated (#285, #284). `:w` only saves and keeps the editor open; a plain `:q` of a changed buffer stays open, as in Vim; `:q!` discards.
+- **Limits**: the editor recognises the quit by the Ex line you type. A quit through a mapped key, soft-keyboard/IME input, or a second Enter before the write behaves as before: the editor stays open and the text is saved. Text typed within about half a second after `:w` can be lost, because the header fix restarts Vim (pre-existing).
 
 ### Settings
 
@@ -74,7 +76,7 @@ If Vim crashes 3 times consecutively, it's automatically disabled:
 - **Draft Autosave**: Only saves on `:w` command (not real-time like textarea)
 - **Attach menu**: File uploads and links go through the 📎 Attach menu in the toolbar — the insert lands in the Vim buffer once Vim is ready; save with `:w` (or Save/Done) to store it on the server
 - **Table tools**: the toolbar's ▦ Table menu has only **Edit table…** in Vim (no cursor access, so you always pick the table). Applying replaces the buffer and restarts Vim on the note, which resets the cursor and undo history
-- **Toolbar Copy/Paste**: Copy takes the whole buffer; Paste inserts the clipboard as plain text at the Vim insert point
+- **Toolbar Copy/Paste**: Copy takes the whole buffer; Paste inserts the clipboard at the Vim insert point: images are uploaded and embedded, rich HTML becomes Markdown, plain text goes in as it is (#286)
 - **Startup Time**: Vim takes 1-2 seconds to load (larger binary than textarea)
 
 ## Troubleshooting

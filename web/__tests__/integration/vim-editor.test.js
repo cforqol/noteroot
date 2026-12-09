@@ -425,6 +425,120 @@ describe('replace, insert, focus, close', () => {
     expect(ed.running).toBe(true);
   });
 
+  // :wq writes, and the save's header fix then asks for a restart while
+  // Vim is already leaving. The restart must not kill it before its exit (#285).
+  const key = (k, opts = {}) => els.input.dispatchEvent(new KeyboardEvent('keydown', { key: k, ...opts }));
+  const typeKeys = (s) => { for (const k of s) key(k); };
+
+  test.each([':wq', ':x', ':wq!', ':xit', ':wqa', ':x!'])('a write after %s is not restarted: Vim is leaving', async (cmd) => {
+    const ed = editor();
+    const closed = [];
+    ed.onClose((c) => closed.push(c));
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(cmd);
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1);
+    expect(first.cmds).not.toContain('qall!');
+    expect(ed.content).toBe('fixed');
+    first.onVimExit(0);
+    expect(closed).toEqual([{ crashed: false }]);
+  });
+
+  test('the keys are seen even though vim.wasm stops them (capture phase)', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    // vim.wasm's own listener: capture phase, stops propagation.
+    els.input.addEventListener('keydown', (e) => e.stopPropagation(), { capture: true });
+    typeKeys(':wq');
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1);
+  });
+
+  test('close removes the key listener', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    ed.close();
+    typeKeys(':wq');
+    key('Enter');
+    expect(ed.quitIntent).toBe(false);
+  });
+
+  test('ZZ is a quit too', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys('ZZ');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1);
+  });
+
+  test.each([':w', ':write', ':w newname', ':q', ':wqx', ':wq foo'])('a write after %s still restarts Vim', async (cmd) => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(cmd);
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(last()).not.toBe(first);
+    expect(first.cmds).toContain('qall!');
+  });
+
+  test('editing the command line is followed: backspace, escape, ctrl keys', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(':wqq');
+    key('Backspace');
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1); // :wq after the backspace
+    typeKeys(':wq');
+    key('Escape'); // abandoned
+    typeKeys(':w');
+    key('Enter');
+    first.export('written');
+    await ed.replace('again');
+    expect(instances).toHaveLength(2);
+    const second = last();
+    typeKeys(':wq');
+    key('c', { ctrlKey: true }); // Ctrl-C abandons the line
+    key('Enter');
+    second.export('written');
+    await ed.replace('third');
+    expect(instances).toHaveLength(3);
+  });
+
+  test('typing after the quit command ends the intent', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(':wq');
+    key('Enter');
+    first.export('written');
+    key('i'); // Vim did not quit after all
+    await ed.replace('fixed');
+    expect(last()).not.toBe(first);
+  });
+
+  test('a quit command without a write is not a skipped restart', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(':q');
+    key('Enter');
+    await ed.replace('fixed'); // e.g. a draft restore: no write seen
+    expect(last()).not.toBe(first);
+  });
+
   test('a failed replace closes the session', async () => {
     const ed = editor();
     await ed.open('a.md', 'old');
