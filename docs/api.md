@@ -316,6 +316,50 @@ Logging: INFO `collection created`, `collection updated`, `collection deleted`
 and `collection evaluated` with the notebook slug, the collection id and
 counts only. Names and queries are never logged.
 
+## Hidden sidebar sections (browser API)
+
+The owner can hide sidebar sections (#277). The choice is per user and is
+kept on the server, so it follows the user to other devices. These are
+session routes only (forward-auth header or, in login mode, a session
+cookie; `PUT` also needs the CSRF check like any mutation). They are not on
+the bearer-token table and have no scope: a request with an API token is
+refused with `401`.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| `GET` | `/api/v1/user/sidebar` | — | `200` `{"hidden":[ids, sorted]}`; empty list when nothing is hidden |
+| `PUT` | `/api/v1/user/sidebar` | `{"hidden":[ids]}` | `200` `{"hidden":[ids]}`; replaces the whole list |
+
+The list is a deny list: a section is shown unless its id is in `hidden`, so
+a section added to the web registry later is shown by default. Hiding only
+removes the sidebar entry; the section's data, routes, search and links keep
+working. Ids the web does not know are stored as given and ignored when
+drawing.
+
+`400` when:
+
+- the body is not `{"hidden":[...]}` (a missing `hidden` counts);
+- an id is not 1 to 32 characters of lowercase letters, digits and hyphens,
+  starting with a letter;
+- there are more than 32 ids;
+- the list names `trash`; the error says the trash section is always visible
+  and cannot be hidden.
+
+`500` when the file cannot be read or written; the message is generic and
+holds no path.
+
+**Storage.** The file `user-prefs.json` in the data directory
+(`internal/userprefs`), keyed by user. Each user sees only their own entry.
+With no authentication (`AuthNone`) there is no user, so everyone shares one
+entry. Writes to the file are serialized, so concurrent saves do not lose each
+other. A file that no longer parses is moved to `user-prefs.json.damaged-<time>` before
+the next save and a WARN `user preferences file was unreadable and was set
+aside` is logged (file name only). Ids the web does not know are kept as stored
+and ignored when drawing.
+
+Logging: INFO `sidebar sections updated` with the count of hidden sections
+only; no user name and no ids.
+
 ## Notebook rename and delete with the object store (browser API)
 
 `PATCH /api/v1/notebooks/{slug}` (rename) and `DELETE /api/v1/notebooks/{slug}` are session routes, not on the bearer table above. With the S3 notes opt-in (`NOTEROOT_S3_NOTES`, #279, #280) they also move the notebook's objects; without it they make no store call and answer as before.

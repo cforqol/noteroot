@@ -11,6 +11,7 @@ import {
   createExportJob, exportJobStatus, exportJobDownloadUrl, cancelExportJob, exportNotebookReady,
   createImportJob, importJobStatus, cancelImportJob, importNotebookResumable,
   uploadImportArchive, completeImportJob,
+  getSidebarHidden, putSidebarHidden,
 } from '../../lib/notes-api.js';
 import { setOnline, isOnline, OFFLINE_CACHE_NAME } from '../../lib/offline.js';
 
@@ -968,5 +969,27 @@ describe('offline-cache mirroring on a first, uncontrolled load (#125)', () => {
     } finally {
       globalThis.caches = realCaches;
     }
+  });
+});
+
+describe('sidebar preference (#277)', () => {
+  test('getSidebarHidden reads the list and tolerates a missing one', async () => {
+    const f = mockFetch([{ status: 200, body: { hidden: ['tags'] } }, { status: 200, body: {} }]);
+    expect(await getSidebarHidden(f)).toEqual(['tags']);
+    expect(f.calls[0].url).toBe('/api/v1/user/sidebar');
+    expect(await getSidebarHidden(f)).toEqual([]);
+  });
+
+  test('putSidebarHidden PUTs the list as JSON and returns what was stored', async () => {
+    const f = mockFetch([{ status: 200, body: { hidden: ['tags'] } }]);
+    expect(await putSidebarHidden(['tags'], f)).toEqual(['tags']);
+    expect(f.calls[0].init.method).toBe('PUT');
+    expect(f.calls[0].init.headers['Content-Type']).toBe('application/json');
+    expect(JSON.parse(f.calls[0].init.body)).toEqual({ hidden: ['tags'] });
+  });
+
+  test('putSidebarHidden surfaces the refusal to hide the trash', async () => {
+    const f = mockFetch([{ status: 400, body: { error: 'the trash section is always visible and cannot be hidden' } }]);
+    await expect(putSidebarHidden(['trash'], f)).rejects.toMatchObject({ status: 400 });
   });
 });

@@ -193,6 +193,8 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// /healthz, /readyz and the static shell are open (see route_audit_test.go).
 	mux.Handle("GET /api/v1/notebooks", auth(s.listNotebooks))
 	mux.Handle("POST /api/v1/client-errors", mutating(s.clientError))
+	mux.Handle("GET /api/v1/user/sidebar", auth(s.getUserSidebar))
+	mux.Handle("PUT /api/v1/user/sidebar", mutating(s.putUserSidebar))
 	mux.Handle("POST /api/v1/notebooks", mutating(s.createNotebook))
 	mux.Handle("PATCH /api/v1/notebooks/{slug}", mutating(s.renameNotebook))
 	mux.Handle("DELETE /api/v1/notebooks/{slug}", mutating(s.deleteNotebook))

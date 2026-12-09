@@ -49,6 +49,7 @@ import {
 import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib/table-tools.js';
 import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
+import { applySidebarVisibility, renderSidebarVisibility } from '/lib/sidebar-visibility.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -86,7 +87,7 @@ import {
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getKeybindings, setKeybinding, resetKeybindings, DEFAULT_KEYBINDINGS,
   KEYBINDING_LABELS, matchesBinding,
-  SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
+  SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder, getSidebarHidden, setSidebarHidden,
   getLastNotebook, setLastNotebook, getTopbarLayout,
 } from '/lib/prefs.js';
 
@@ -2836,8 +2837,66 @@ function effectiveTimezone() {
   return getSetting("timezone") || serverTimezone;
 }
 
+// Hidden sidebar sections (#277). The server holds the list per user; the
+// browser copy only avoids a flash of sections at load. Hiding removes the
+// sidebar entry and nothing else: the section's data keeps loading.
+// sidebarHidden is the list as the server holds it, ids this build does not
+// know included, so saving never drops a newer build's choice; drawing and
+// the browser copy only look at the ids in the registry.
+let sidebarHidden = getSidebarHidden();
+let sidebarConfirmed = sidebarHidden; // the last list the server accepted
+let sidebarSaving = Promise.resolve();
+let sidebarGen = 0; // bumped by every change: only the newest list is worth saving
+
+function applySidebarHidden() {
+  applySidebarVisibility(document, sidebarHidden);
+}
+
+async function loadSidebarHidden() {
+  try {
+    const list = await notesApi.getSidebarHidden();
+    if (sidebarGen !== 0) return; // the user changed it meanwhile: theirs is newer
+    sidebarHidden = sidebarConfirmed = list;
+    setSidebarHidden(list);
+    applySidebarHidden();
+    syncSidebarSectionsSettings();
+  } catch {
+    /* offline or an older server: keep the browser copy */
+  }
+}
+
+// Saves run one after another, so two quick toggles cannot reach the
+// server out of order; a failure goes back to what the server last accepted.
+function changeSidebarHidden(next) {
+  const gen = ++sidebarGen;
+  sidebarHidden = next;
+  setSidebarHidden(next);
+  applySidebarHidden();
+  sidebarSaving = sidebarSaving.then(async () => {
+    if (gen !== sidebarGen) return; // a newer change carries the whole list
+    try {
+      sidebarConfirmed = await notesApi.putSidebarHidden(next);
+    } catch (e) {
+      if (gen !== sidebarGen) return;
+      sidebarHidden = sidebarConfirmed;
+      setSidebarHidden(sidebarHidden);
+      applySidebarHidden();
+      syncSidebarSectionsSettings();
+      toast(`Could not save the sidebar sections: ${e.message}`, true);
+    }
+  });
+  return sidebarSaving;
+}
+
+function syncSidebarSectionsSettings() {
+  const box = $("sidebar-sections-settings");
+  if (box) renderSidebarVisibility(box, { hidden: sidebarHidden, onChange: changeSidebarHidden });
+}
+
 async function boot() {
   applySidebarSectionOrder(); // #115: browser-local, independent of notebook
+  applySidebarHidden();
+  loadSidebarHidden(); // not awaited: never delay the first notebook load
   fetchVersion(); // not awaited: never delay the first notebook load
   const { notebooks } = await api("/api/v1/notebooks");
   fillNotebookOptions(notebooks);
@@ -7213,6 +7272,7 @@ function syncSettingsForm() {
   }
   syncThemeUI();
   syncPlacementUI();
+  syncSidebarSectionsSettings();
   updateVimStatus();
   syncVimrcInfo();
   updateServerInfo();

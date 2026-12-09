@@ -104,6 +104,21 @@ checked) and in the help dialog.
   redraws. The note pane (`#note`) is programmatically focusable
   (`tabindex="-1"`).
 
+### Hiding sections
+
+Settings → Sidebar has a **Sidebar sections shown** group of checkboxes
+(#277), one per section: Daily Notes, Tags, Collections, and any section added
+later. Each is a labelled checkbox you can reach with the keyboard; clear it
+to remove that section's entry from the sidebar. **Trash** is always shown:
+its checkbox is checked, disabled and described as *Always shown*. Hiding only
+removes the sidebar entry; the notes, routes, search and links keep working.
+
+The choice is stored per user on the server (`user-prefs.json` in the data
+directory; `GET`/`PUT /api/v1/user/sidebar`, see [api.md](api.md)), so it
+follows you to other devices. The browser keeps a copy (`nr.sidebarHidden`)
+only to avoid a flash at load. A new section appears in Settings shown by
+default; stored ids the app does not know are ignored when drawing.
+
 ## Collections
 
 The **Collections** sidebar section lists saved searches (#260, parent #40).
@@ -796,6 +811,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `noteroot_uipluginprefs` | per-user front-end plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
 | `noteroot_upload_<slug>_<sha>` | id of an unfinished chunked upload of the file with that SHA-256 (see Attachments → Large files), so picking the file again resumes it; removed once the file is stored. Not a preference: never exported, imported or reset |
 | `nr.trashRetention` | **server-side**: notebook‑level auto‑delete after N days (default 30) or never; stored in `notebook.toml`, not in localStorage |
+| `nr.sidebarHidden` | copy of the sidebar sections you hid (#277), kept only to avoid a flash at load; the truth is server-side per user (`user-prefs.json`) |
 | `nr.collectionsCollapsed` | fold state of the sidebar Collections section |
 | `nr.trashCollapsed` | fold state of the sidebar Trash section |
 | `nr.trashSortBy`, `nr.trashSortDir` | Trash section sort field (`title` / `expires`) and direction (`asc` / `desc`); defaults to title, ascending |

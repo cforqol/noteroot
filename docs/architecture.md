@@ -548,7 +548,10 @@ is held to 100 % Jest coverage:
 | `lib/table-dialog.js` | `editTableAid` (#171): grid dialog for a pipe table — cell editing, per-column alignment, + Row / + Column, delete row/column. Targets the table under the cursor, or a picker when the note has several (Vim exposes no cursor, so it always shows the picker). **Apply** writes the formatted table back; in Vim that goes through `editor.replace`, which restarts Vim on the edited note (cursor and undo history reset). **Cancel** changes nothing |
 
 Most preferences are per browser (`localStorage`), never server state — the
-exception is per-folder emoji/color, which lives in `.notebook/folder-prefs.json`
+exceptions are the hidden sidebar sections (#277), kept per user in the data
+directory file `user-prefs.json` (`internal/userprefs`, `GET`/`PUT
+/api/v1/user/sidebar`, session routes only; the browser keeps a copy under
+`nr.sidebarHidden` only to avoid a flash at load), and per-folder emoji/color, which lives in `.notebook/folder-prefs.json`
 (notebook-scoped, not `state.db` — see ADR 0002), so it's consistent across
 browsers. Saved-search collections (#259) are likewise notebook-scoped in
 `.notebook/collections.json` (`internal/collections`): `{"version":1,...}`,

@@ -467,9 +467,45 @@ export function setTrashCollapsed(collapsed, storage = defaultStorage()) {
 
 /** The reorderable sidebar sections. Pins and the notebook tree are
  * fixed above/around these and excluded from reordering entirely. */
-export const SIDEBAR_SECTIONS = ['daily-notes', 'tags', 'collections', 'trash'];
+export const SIDEBAR_SECTION_INFO = [
+  { id: 'daily-notes', label: 'Daily Notes' },
+  { id: 'tags', label: 'Tags' },
+  { id: 'collections', label: 'Collections' },
+  { id: 'trash', label: 'Trash', pinned: true }, // always visible (#277)
+];
+
+export const SIDEBAR_SECTIONS = SIDEBAR_SECTION_INFO.map((s) => s.id);
 
 const K_SIDEBAR_ORDER = 'nr.sidebarSectionOrder';
+const K_SIDEBAR_HIDDEN = 'nr.sidebarHidden';
+
+function sanitizeSidebarHidden(list) {
+  const pinned = new Set(SIDEBAR_SECTION_INFO.filter((s) => s.pinned).map((s) => s.id));
+  const out = [];
+  for (const id of Array.isArray(list) ? list : []) {
+    if (SIDEBAR_SECTIONS.includes(id) && !pinned.has(id) && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Browser-side copy of the hidden sidebar sections (#277). The server holds
+ * the truth per user; this copy only avoids a flash of sections at load.
+ */
+export function getSidebarHidden(storage = defaultStorage()) {
+  try {
+    const v = storage?.getItem(K_SIDEBAR_HIDDEN);
+    return sanitizeSidebarHidden(v ? JSON.parse(v) : []);
+  } catch {
+    return [];
+  }
+}
+
+export function setSidebarHidden(list, storage = defaultStorage()) {
+  const clean = sanitizeSidebarHidden(list);
+  writeJSON(K_SIDEBAR_HIDDEN, clean, storage);
+  return clean;
+}
 
 /**
  * Order to render the movable sidebar sections in. Unknown or duplicate

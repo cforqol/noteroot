@@ -262,6 +262,21 @@ export function setFolderPref(slug, path, { emoji = '', color = '' } = {}, f) {
   }, f);
 }
 
+/** The sidebar sections this user hid, stored on the server (#277). */
+export async function getSidebarHidden(f) {
+  const data = await request('GET', '/api/v1/user/sidebar', {}, f);
+  return Array.isArray(data.hidden) ? data.hidden : [];
+}
+
+/** Replace the hidden list; the server refuses to hide the trash. */
+export async function putSidebarHidden(hidden, f) {
+  const data = await request('PUT', '/api/v1/user/sidebar', {
+    headers: JSON_TYPE,
+    body: JSON.stringify({ hidden }),
+  }, f);
+  return Array.isArray(data.hidden) ? data.hidden : [];
+}
+
 /**
  * The trash: `{entries, retentionDays}`. `retentionDays` is 0 when the
  * notebook never purges automatically; each entry then has no
