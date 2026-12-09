@@ -32,6 +32,10 @@ type Op struct {
 
 // Flusher coalesces dirty marks into periodic commits of dir.
 type Flusher struct {
+	// flushMu serializes the git work of Flush: two commits of one repo
+	// would fight over its index lock, and Close waits on it for a commit
+	// the timer already started.
+	flushMu sync.Mutex
 	mu      sync.Mutex
 	dir     string
 	log     *slog.Logger
@@ -80,6 +84,13 @@ func (f *Flusher) MarkDirty(op Op) {
 // Flush commits pending mutations now. Empty pending is a no-op — git must
 // never record empty commits.
 func (f *Flusher) Flush() error {
+	f.flushMu.Lock()
+	defer f.flushMu.Unlock()
+	return f.flushLocked()
+}
+
+// flushLocked is Flush with flushMu already held.
+func (f *Flusher) flushLocked() error {
 	f.mu.Lock()
 	if len(f.pending) == 0 {
 		f.mu.Unlock()
@@ -141,12 +152,18 @@ func (f *Flusher) clean() (bool, error) {
 	return len(out) == 0, nil
 }
 
-// Close stops the timer and flushes anything pending.
+// Close stops the timer, flushes anything pending and waits for a commit
+// the timer had already started, so nothing touches the directory once it
+// returns. It can therefore block for as long as one git command may run
+// (commandTimeout); callers that hold a lock across Close, as the HTTP layer
+// does, already waited for the flush itself.
 func (f *Flusher) Close() error {
 	f.mu.Lock()
 	f.closed = true
 	f.mu.Unlock()
-	return f.Flush()
+	f.flushMu.Lock() // waits for a flush in flight
+	defer f.flushMu.Unlock()
+	return f.flushLocked()
 }
 
 func commitMessage(ops []Op) string {
