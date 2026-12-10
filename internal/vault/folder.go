@@ -116,10 +116,17 @@ func (v *Vault) RenameDir(src, dst string) error {
 		return ErrNotFile
 	}
 
-	dstParent, err := v.resolveParent(cleanDst)
+	dstParent, made, err := v.resolveParentMade(cleanDst)
 	if err != nil {
+		unmake(made)
 		return err
 	}
+	renamed := false
+	defer func() {
+		if !renamed { // a failed move leaves no empty folders of its own
+			unmake(made)
+		}
+	}()
 	dstAbs := filepath.Join(dstParent, path.Base(cleanDst))
 
 	if v.remote != nil {
@@ -164,6 +171,7 @@ func (v *Vault) RenameDir(src, dst string) error {
 		moved.rollback()
 		return err
 	}
+	renamed = true
 	moved.retire()
 	syncDir(dstParent)
 	srcParent := filepath.Dir(srcAbs)

@@ -326,10 +326,17 @@ func (v *Vault) Rename(src, dst string) error {
 
 	// Dst parent directory (creates missing levels; stays inside vault
 	// because cleanDst has no ".." components after Rel validation).
-	dstParent, err := v.resolveParent(cleanDst)
+	dstParent, made, err := v.resolveParentMade(cleanDst)
 	if err != nil {
+		unmake(made)
 		return err
 	}
+	renamed := false
+	defer func() {
+		if !renamed { // a failed rename leaves no empty folders of its own
+			unmake(made)
+		}
+	}()
 	dstAbs := filepath.Join(dstParent, path.Base(cleanDst))
 
 	// Lock both stripes in one global order so the dst-exists check
@@ -358,6 +365,7 @@ func (v *Vault) Rename(src, dst string) error {
 		moved.rollback()
 		return err
 	}
+	renamed = true
 	moved.retire()
 	// Sync the parent dirs on both sides so the change is visible after a
 	// crash (best-effort, errors are non-fatal).

@@ -112,7 +112,11 @@ stores base sha; cleared only on HTTP 200/201. Restorable from any tab.
 
 **Bulk ops** — rename/move (`PATCH /n/{slug}/note`) is an atomic per-path
 `vault.Rename` with a matching identity-map update; with ULIDs no link
-rewriting is needed. Imports use staged validation with per-item isolation
+rewriting is needed. A failed `Rename` or `RenameDir` removes the empty
+destination folders it had just created (deepest first, non-recursive, so a
+pre-existing or non-empty folder is never removed). With an object store the
+order is: new object put, local rename, old object retired last (ADR 0007,
+failure-injection tests). Imports use staged validation with per-item isolation
 and batched writes.
 
 **Folders** — folders are real directories, so `Tree()` lists empty ones
