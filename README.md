@@ -369,6 +369,16 @@ services:
 
 CI (`.github/workflows/ci.yml`) runs the Go and web suites, lints the Dockerfile, smoke-tests the image — anonymous calls must 401 under `forward`, `/healthz`, `/readyz` and the shell must answer under `forward` and `none` alike, and `/api/v1/notebooks` must answer under `none` — then publishes to `ghcr.io/cforqol/noteroot`, tagged by branch, semver and sha.
 
+### Install as an app and offline use
+
+noteroot is an installable web app; it must be served over HTTPS or `localhost`.
+
+- **Desktop Chrome/Edge**: Settings → Offline → **Install…** (appears when the browser offers it) or the browser's install icon.
+- **Android Chrome**: the same button, or browser menu → *Install app*.
+- **iOS Safari**: Share → *Add to Home Screen* (the app shows a hint, with **Dismiss**). The service worker needs HTTPS or `localhost` on iOS too.
+- **Works offline now**: the app shell loads, and notes, folder trees, tags and resized images you already opened are readable **read-only**. Writing needs a connection. Settings → Offline → **Clear cache** removes the saved copies. Details: [Offline mode](docs/ui-guide.md#offline-mode).
+- **Planned, not yet available**: offline editing and sync ([ADR 0009](docs/adr/0009-offline-editing-and-sync.md), epic #148).
+
 ## Development
 
 Development uses [direnv](https://direnv.net/). `.envrc` is committed; `.envrc.local` is not. Dev data lives in `./.devdata` and is gitignored, so a dev run can never scribble on your real notes — `make guard` requires `NOTEROOT_DATA_DIR` to be set and warns if you point at production.

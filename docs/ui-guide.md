@@ -794,13 +794,22 @@ a write can land (today; offline editing is designed, not built: ADR 0009).
   itself if the connection drops or you switch notebook. It is safe to
   re-run — that refreshes the copies. The resulting size shows under
   Settings → Offline.
-- **Install app** (Settings → *Offline*, #292): the **Install…** button
-  appears only once the browser fires `beforeinstallprompt`. On iPhone/iPad
-  Safari, which never fires it, a hint says to use Share → Add to Home
-  Screen; **Dismiss** is remembered in `localStorage`
-  (`noteroot.installHintDismissed`). Nothing is offered when the app already
-  runs standalone, minimal-ui or fullscreen. Offline, an installed app
-  opened on a route the cache lacks shows the cached shell (#293).
+- **Install app** (#292, #293): needs HTTPS or `localhost`.
+  - **Desktop Chrome/Edge**: Settings → *Offline* → **Install…** (shown only
+    when the browser offers installation), or the browser's own install icon
+    in the address bar.
+  - **Android Chrome**: the same **Install…** button, or the browser menu →
+    *Install app*.
+  - **iOS Safari**: Share → *Add to Home Screen*. Safari never offers the
+    button, so the app shows a hint saying so; **Dismiss** is remembered in
+    `localStorage` (`noteroot.installHintDismissed`). iOS also needs HTTPS or
+    `localhost` for the service worker.
+  - Nothing is offered when the app already runs standalone, minimal-ui or
+    fullscreen. Offline, an installed app opened on a route the cache lacks
+    shows the cached shell.
+- **Planned, not yet available**: editing and syncing offline
+  ([ADR 0009](adr/0009-offline-editing-and-sync.md), epic #148). Today writing
+  needs a connection.
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),
