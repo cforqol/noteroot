@@ -587,8 +587,7 @@ then the trash entry is removed from the store; if that last removal fails the
 note is restored and a stale trash entry stays in the store (logged at WARN)
 until the next purge or the reconcile pass (#275). Known limit: writes and renames hold a per path lock across the store call. The locks are kept per notebook (64 per vault root, #273), so a hung store delays only writes and renames in the same notebook whose path hashes to the same lock, for at most the per call timeout (30 s default), never other notebooks. The retention sweep looks at local entries
 first and does not touch the store when nothing is due. Drafts are not covered:
-no caller exists, and wiring or dropping them is an open owner decision on #227
-and #247.
+they stay local by owner decision on #227 and #247 (may be revisited).
 
 Not covered yet: state.db content that cannot be derived from notes, the notebook list and
 platform.db (#230), cache eviction. Without the opt-in none of this applies.

@@ -11,7 +11,6 @@ import (
 //
 //	<store>/<notebook>/vault/<ab>/<id>
 //	<store>/<notebook>/trash/<id>
-//	<store>/<notebook>/drafts/<id>
 //	<store>/<notebook>/blobs/<sha>
 //	<store>/<notebook>/git/<seq>-<head>.bundle and git/manifest
 //	<store>/<notebook>/backups/<stamp>-{manifest.json,vault.bundle,state.db}
@@ -88,12 +87,6 @@ func (k Keyspace) VaultPrefix() string { return k.Prefix() + "vault/" }
 
 // TrashPrefix is the prefix every trash entry of the notebook has.
 func (k Keyspace) TrashPrefix() string { return k.Prefix() + "trash/" }
-
-// DraftPrefix is the prefix every draft of the notebook has.
-func (k Keyspace) DraftPrefix() string { return k.Prefix() + "drafts/" }
-
-// Draft returns the key of a draft.
-func (k Keyspace) Draft(id string) string { return k.DraftPrefix() + id }
 
 // Trash returns the key of a trash entry.
 func (k Keyspace) Trash(id string) string { return k.TrashPrefix() + id }

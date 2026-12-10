@@ -387,10 +387,10 @@ func TestNewDurableWithoutRemoteIsTheLocalStore(t *testing.T) {
 	}
 }
 
-func TestKeyspaceVaultTrashDraftsPrefixes(t *testing.T) {
+func TestKeyspaceVaultTrashPrefixes(t *testing.T) {
 	a, _ := objstore.NewKeyspace("s", "nb")
 	b, _ := objstore.NewKeyspace("s", "nb2")
-	for _, k := range []string{a.Vault("ab", "abcd"), a.Trash("t1"), a.Draft("d1")} {
+	for _, k := range []string{a.Vault("ab", "abcd"), a.Trash("t1")} {
 		if err := a.Owns(k); err != nil {
 			t.Fatalf("%s: %v", k, err)
 		}
@@ -398,12 +398,11 @@ func TestKeyspaceVaultTrashDraftsPrefixes(t *testing.T) {
 			t.Fatalf("%s must be foreign to nb2: %v", k, err)
 		}
 	}
-	if a.Draft("d1") != "s/nb/drafts/d1" || a.VaultPrefix() != "s/nb/vault/" ||
-		a.TrashPrefix() != "s/nb/trash/" || a.DraftPrefix() != "s/nb/drafts/" {
-		t.Fatalf("scheme: %s %s %s %s", a.Draft("d1"), a.VaultPrefix(), a.TrashPrefix(), a.DraftPrefix())
+	if a.VaultPrefix() != "s/nb/vault/" || a.TrashPrefix() != "s/nb/trash/" {
+		t.Fatalf("scheme: %s %s", a.VaultPrefix(), a.TrashPrefix())
 	}
 	st := objstore.Scoped(objstore.NewMem(), a)
-	if err := st.Put(context.Background(), b.Draft("d1"), strings.NewReader("x"), 1); !errors.Is(err, objstore.ErrBadKey) {
+	if err := st.Put(context.Background(), b.Trash("t1"), strings.NewReader("x"), 1); !errors.Is(err, objstore.ErrBadKey) {
 		t.Fatalf("scoped must refuse nb2: %v", err)
 	}
 }
