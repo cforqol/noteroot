@@ -648,6 +648,12 @@
         <section class="settings-section" id="set-offline">
           <h3>Offline</h3>
           <p class="help-text">A note, its folder tree and the resized images it shows (never the original file) are kept in this browser the first time you open them while online, so they still open read-only without a connection. Writing anything — editing, moving, trashing, locking — needs to be online.</p>
+          <div class="setting" id="install-row" hidden>
+            <div class="setting-label">Install app<small>Use noteroot as its own app, with an icon and a window of its own.</small></div>
+            <button id="install-app" class="btn" aria-label="Install noteroot as an app" hidden>Install…</button>
+            <div id="install-ios-hint" role="status" hidden>On iPhone or iPad, tap Share, then Add to Home Screen.
+              <button type="button" id="install-ios-dismiss" class="btn" aria-label="Dismiss the install hint">Dismiss</button></div>
+          </div>
           <div class="setting">
             <div class="setting-label">Offline copies<small>Notes and images saved in this browser for reading without a connection.</small></div>
             <button id="clear-offline-cache" class="btn">Clear cache</button>

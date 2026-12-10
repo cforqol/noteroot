@@ -75,6 +75,7 @@ import {
 } from '/lib/trash.js';
 import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/lib/auth.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
+import { createInstaller } from '/lib/install.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
   getPlacement, setPlacement, togglePlacement, applyPlacement,
@@ -8778,6 +8779,30 @@ $("notereloadbtn")?.addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
+
+// --- install entry (#292) ---
+{
+  const row = $("install-row");
+  const btn = $("install-app");
+  const hint = $("install-ios-hint");
+  if (row && btn && hint) {
+    const installer = createInstaller({
+      win: window,
+      storage: window.localStorage,
+      log: (msg, fields) => console.info(`[install] ${msg}`, fields ?? ""),
+      onChange: ({ canInstall, showIosHint }) => {
+        btn.hidden = !canInstall;
+        hint.hidden = !showIosHint;
+        row.hidden = !canInstall && !showIosHint;
+      },
+    });
+    btn.addEventListener("click", () => installer.prompt());
+    $("install-ios-dismiss")?.addEventListener("click", () => {
+      installer.dismissIosHint();
+      $("clear-offline-cache")?.focus(); // the hint holding focus just disappeared
+    });
+  }
+}
 
 $("clear-offline-cache")?.addEventListener("click", async () => {
   if (!("caches" in window)) {

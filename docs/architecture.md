@@ -571,10 +571,14 @@ API, so Vim mode shows the last synced buffer (open and each save) and no
 row:col. See [ui-guide.md](ui-guide.md).
 
 **Service worker and offline mode** — `web/sw.js` (#118) handles same-origin
-GETs only and keeps two Cache Storage buckets. `noteroot-static-v1` is the
-app shell, cache-first: `index.html`, `style.css` and the whole static
-`import` graph of `app.js` are precached at install (`cache.addAll` is
-all-or-nothing, so the list must name every statically imported module).
+GETs only and keeps two Cache Storage buckets. `noteroot-static-v2` is the
+app shell, cache-first: the root page, `style.css`, the whole static
+`import` graph of `app.js`, the manifest and the four icons under `/icons`
+are precached at install (`cache.addAll` is all-or-nothing, so the list
+must name every statically imported module; `/index.html` is left out
+because the server redirects it). An offline navigation that is not cached
+(deep link, unknown route) gets the cached shell with HTTP 200; an uncached
+sub-resource fails as a network error (#293).
 `noteroot-offline-v1` is the read-only note cache, network-first: a
 successful `GET` of `/n/{slug}/{note,raw,tree,tags,folder-prefs}`,
 `/n/{slug}/resources/{sha}/{thumb,poster}` or `/api/v1/notebooks` is stored

@@ -794,6 +794,13 @@ a write can land (today; offline editing is designed, not built: ADR 0009).
   itself if the connection drops or you switch notebook. It is safe to
   re-run — that refreshes the copies. The resulting size shows under
   Settings → Offline.
+- **Install app** (Settings → *Offline*, #292): the **Install…** button
+  appears only once the browser fires `beforeinstallprompt`. On iPhone/iPad
+  Safari, which never fires it, a hint says to use Share → Add to Home
+  Screen; **Dismiss** is remembered in `localStorage`
+  (`noteroot.installHintDismissed`). Nothing is offered when the app already
+  runs standalone, minimal-ui or fullscreen. Offline, an installed app
+  opened on a route the cache lacks shows the cached shell (#293).
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),
@@ -850,7 +857,7 @@ keys in the current browser.
 
 The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v1` for the app itself). Exporting, importing or
+images, `noteroot-static-v2` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 
