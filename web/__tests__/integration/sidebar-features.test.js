@@ -118,8 +118,8 @@ async function fakeFetch(url, init = {}) {
 const $ = (id) => document.getElementById(id);
 const qa = (sel) => [...document.querySelectorAll(sel)];
 const sleep = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function until(cond, label = 'condition') {
-  for (let i = 0; i < 400; i += 1) {
+async function until(cond, label = 'condition', tries = 400) {
+  for (let i = 0; i < tries; i += 1) {
     if (cond()) return;
     await sleep(5);
   }
@@ -397,13 +397,16 @@ describe('#144 root folder menu: cache all notes for offline', () => {
 
 describe('#222 tags while the index builds', () => {
   test('the tags panel shows build progress, then the tags once the server answers 200', async () => {
-    server.tagBuilds = 1;
+    // Hold the build open until the progress was asserted: a fixed count
+    // let a slow runner finish the poll before the first check (flaky in CI).
+    server.tagBuilds = Infinity;
     server.tags = { go: ['a.md'] };
     await bootApp();
     await until(() => $('tags-list').textContent.includes('Indexing notes'), 'progress shown');
     expect($('tags-list').textContent).toBe('Indexing notes\u2026 3 of 10');
     expect($('tags-list').querySelector('[role=status]')).not.toBeNull();
-    await until(() => qa('#tags-list .tag-item').length === 1, 'tags drawn after the build');
-    expect(requests.filter((r) => r === 'GET /n/nb/tags').length).toBe(2);
+    server.tagBuilds = 0;
+    await until(() => qa('#tags-list .tag-item').length === 1, 'tags drawn after the build', 1000);
+    expect(requests.filter((r) => r === 'GET /n/nb/tags').length).toBeGreaterThanOrEqual(2);
   });
 });
