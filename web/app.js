@@ -2440,11 +2440,14 @@ async function saveAndCloseSplit() {
   if (!splitSession) return;
   const path = splitSession.path;
   const ok = await flushSplit();
-  closeSplitEditor();
+  // A failed save (read-only storage, a conflict, the network) keeps the
+  // editor and what was typed (#301); the save state says why.
   if (!ok) {
     toast("Could not save the second-pane note; your text is still there.", true);
     return;
   }
+  if (splitSession?.path !== path) return; // the pane moved on during the save
+  closeSplitEditor();
   try {
     const n = await notesApi.getNote(slug, path);
     if (splitPath === path) renderSplitRead(n);
