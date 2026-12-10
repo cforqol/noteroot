@@ -450,8 +450,8 @@ func TestTrash_putCollisionWithDir(t *testing.T) {
 	for _, e := range entries {
 		names[e.Name] = true
 	}
-	if !names["d_a.md"] || !names["d_b.md-1"] {
-		t.Errorf("names = %v, want d_a.md and d_b.md-1", names)
+	if !names["d_a.md"] || !names["d_b-1.md"] {
+		t.Errorf("names = %v, want d_a.md and d_b-1.md", names)
 	}
 }
 

@@ -85,7 +85,17 @@ func TestRequestID_reachesIndexGitS3AndPluginTraces(t *testing.T) {
 	})
 	t.Run("git", func(t *testing.T) {
 		id := call(http.MethodGet, "/n/work/note/history?path=a.md", "")
-		wantRequestID(t, "git", logLines(t, buf, "git"), id)
+		// The git logger is process-wide: a flusher left running by an
+		// earlier test can trace into this buffer, so keep only the
+		// commands run in this server's own notebook.
+		nb, _ := srv.reg.Get("work")
+		var own []map[string]any
+		for _, l := range logLines(t, buf, "git") {
+			if dir, _ := l["dir"].(string); strings.HasPrefix(dir, nb.Layout.Root()) {
+				own = append(own, l)
+			}
+		}
+		wantRequestID(t, "git", own, id)
 	})
 	t.Run("s3 ping", func(t *testing.T) {
 		id := call(http.MethodGet, "/api/v1/integrations/s3/test", "")
@@ -131,7 +141,7 @@ func TestRequestID_absentFromBackgroundWork(t *testing.T) {
 	srv, buf := tracedServer(t, notesFixture(t, map[string]string{"a.md": "hello\n"}))
 	nb, _ := srv.reg.Get("work")
 	srv.markGitDirty(nb, git.Op{Action: "write", Path: "a.md"})
-	buf.Reset()
+	resetCapturedLog(buf)
 	srv.flushGit()
 	lines := logLines(t, buf, "git")
 	if len(lines) == 0 {
@@ -143,7 +153,7 @@ func TestRequestID_absentFromBackgroundWork(t *testing.T) {
 		}
 	}
 
-	buf.Reset()
+	resetCapturedLog(buf)
 	srv.plat.Bus("work").Publish(platformEvent("note.write", "a.md"))
 	srv.plat.Bus("work").Flush()
 	time.Sleep(50 * time.Millisecond)

@@ -6,10 +6,14 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-ARG VERSION=dev
+ARG VERSION=
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/version.V=${VERSION}" -o /out/noteroot ./cmd/noteroot
 
 FROM alpine:3.22
+
+# Same string the binary reports: X.Y.Z+N (empty = VERSION file).
+ARG VERSION=
+LABEL org.opencontainers.image.version="${VERSION}"
 
 # git        - vault autocommits and backup bundles shell out to it.
 # ffmpeg     - ffprobe/ffmpeg for image, video and audio transforms.
@@ -48,6 +52,11 @@ ENV PUID=1000 \
     NOTEROOT_LOG_LEVEL=info \
     NOTEROOT_AUTH_MODE=forward \
     NOTEROOT_PUBLIC_ORIGIN= \
+    NOTEROOT_LOGIN_USER= \
+    NOTEROOT_LOGIN_PASSWORD_HASH= \
+    NOTEROOT_LOGIN_PASSWORD_HASH_FILE= \
+    NOTEROOT_SESSION_IDLE= \
+    NOTEROOT_SESSION_MAX= \
     NOTEROOT_S3_ENDPOINT= \
     NOTEROOT_S3_BUCKET= \
     NOTEROOT_S3_REGION= \
@@ -55,6 +64,11 @@ ENV PUID=1000 \
     NOTEROOT_S3_SECRET_KEY= \
     NOTEROOT_S3_PATH_STYLE=false \
     NOTEROOT_S3_PRESIGN_TTL= \
+    NOTEROOT_S3_NOTES=false \
+    NOTEROOT_BACKUP_SCHEDULE= \
+    NOTEROOT_DRILL_SCHEDULE= \
+    NOTEROOT_BACKUP_SIGNING_KEY= \
+    NOTEROOT_BACKUP_SIGNING_KEY_FILE= \
     NOTEROOT_QUOTA_BYTES=0 \
     NOTEROOT_GC_INTERVAL=24h \
     NOTEROOT_READ_TIMEOUT=10s \

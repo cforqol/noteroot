@@ -10,7 +10,7 @@ state, not a browser preference.
 Shared vocabulary for the layout regions referenced elsewhere in this guide
 and in code comments:
 
-- **Sidebar** (`#sidebar`) — the notebook tree, Daily Notes, Tags and Trash;
+- **Sidebar** (`#sidebar`) — the notebook tree, Daily Notes, Tags, Collections and Trash;
   see Sidebar, below.
 - **Note panel** (`#note` in the main view, `#split-note` in the split
   pane) — the pane that renders one open note's content in read mode. A
@@ -59,13 +59,145 @@ and in code comments:
   the notebook root.
 - Each **note** row (not folders) carries a small offline-cache status dot to
   the left of its title — see [Offline mode](#offline-mode), below.
+- The **`/ root`** row at the top of the tree has its own ⋯ button and
+  right-click menu with **Cache all notes for offline** — see
+  [Offline mode](#offline-mode), below.
+- **Daily Notes** entries behave like tree notes: the same cache-status dot,
+  plus a ⋯ button and right-click menu that is the regular note menu (Open,
+  Open in split pane (not on phones), Pin, Rename, Move, Set source URL, Download, the lock
+  items, *Delete note…*). Deleting moves the note to the trash with the
+  usual confirmation, and the Daily Notes list, its count and the Trash
+  section update.
+
+### Keyboard navigation
+
+Shortcuts are listed in **Settings → Shortcuts** (rebindable, conflicts
+checked) and in the help dialog.
+
+- **Switch focus** (`switch-focus`, default `Tab`; #10): while *reading* it
+  moves focus from the note pane (or an unfocused page) to the sidebar, and
+  from a sidebar row back to the note pane (only when a note is open). The
+  target row is the last focused row, else the open note's row, else the
+  first row; the sidebar is shown first if hidden or if the phone drawer is
+  closed. In the editor, with a dialog, menu or search popup open, in an
+  input, or on top bar buttons, `Tab` behaves as usual. `Ctrl+B` ("Focus
+  sidebar") is unchanged.
+- **Arrow keys in the sidebar** (`web/lib/sidebar-nav.js`; #185): the sidebar
+  is one tab stop (roving `tabindex` over pins, tree notes and folders, the
+  Daily Notes / Tags / Collections / Trash headers, tags, collection names, daily notes and trash entries).
+  Inline buttons such as the row menu stay reachable with `Tab`.
+
+  | Key | Action |
+  |---|---|
+  | `↑` / `↓` | previous / next visible row, across sections |
+  | `Home` / `End` | first / last row |
+  | `→` | expand a folder or section header, or step into it if open |
+  | `←` | collapse a folder or section header, or go to the parent folder |
+  | `Enter` / `Space` | activate rows that are not native buttons or links |
+
+  `Esc` is not handled by the sidebar: on a focused row it keeps its global
+  *Close or back* meaning (e.g. back to the startpage). Press `Tab` to return
+  to the note pane.
+
+  Keys with `Ctrl`/`Cmd`/`Alt`/`Shift` are ignored, so multi-select and
+  shortcuts are unchanged. Focus returns to the same row after the tree
+  redraws. The note pane (`#note`) is programmatically focusable
+  (`tabindex="-1"`).
+
+### Hiding sections
+
+Settings → Sidebar has a **Sidebar sections shown** group of checkboxes
+(#277), one per section: Daily Notes, Tags, Collections, and any section added
+later. Each is a labelled checkbox you can reach with the keyboard; clear it
+to remove that section's entry from the sidebar. **Trash** is always shown:
+its checkbox is checked, disabled and described as *Always shown*. Hiding only
+removes the sidebar entry; the notes, routes, search and links keep working.
+
+The choice is stored per user on the server (`user-prefs.json` in the data
+directory; `GET`/`PUT /api/v1/user/sidebar`, see [api.md](api.md)), so it
+follows you to other devices. The browser keeps a copy (`nr.sidebarHidden`)
+only to avoid a flash at load. A new section appears in Settings shown by
+default; stored ids the app does not know are ignored when drawing.
+
+## Collections
+
+The **Collections** sidebar section lists saved searches (#260, parent #40).
+By default it sits between Tags and Trash. You can rearrange the sidebar
+sections; an order saved before this section existed gets Collections
+appended at the end.
+
+- The header button folds and unfolds the section. The fold is remembered in
+  this browser (`nr.collectionsCollapsed`).
+- The plus button in the header opens a form for a new collection: a name (up
+  to 80 characters) and a search query (up to 500 characters). The query
+  field is prefilled from the top search box.
+- With no collections, the section shows an empty state and a **Create a
+  collection** button.
+- Each row has three buttons. The name opens the collection, edit renames it
+  and/or changes its query, and delete removes it after a confirmation.
+  Deleting a collection never deletes any notes.
+- Opening a collection fills the note pane with the notes its query matches
+  right now, laid out like search results: the match count, the query and a
+  snippet per hit. Click a hit to open the note.
+- The open list refreshes after a note is saved, renamed, moved or deleted,
+  and after the collection itself is edited. Deleting the open collection
+  clears its list.
+- A failed save keeps the form open with what you typed and shows the
+  server's message (for example, a name already in use). A failed load shows
+  an error line in the section. A failed delete keeps the collection and
+  shows a message.
+- A locked notebook (content lock or encryption) shows no Collections section
+  and no collection names, and nothing is requested from the server until the
+  notebook is unlocked.
+- Keyboard: the header and each collection name are rows of the sidebar arrow
+  key navigation (see Keyboard navigation, above). The edit and delete
+  buttons are reached with `Tab` and have labels. The list has the `list`
+  role and a label.
+
+The section uses the session routes described under Collections in
+[api.md](api.md#collections-saved-searches).
+
+## Near-duplicate notes
+
+The sidebar **Tags** section has a **Find near-duplicate notes** button
+(`#dup-open`). It is part of the Tags section, so it is hidden together with
+it for a locked encrypted notebook. Nothing is requested from the server
+until the button is clicked (#263, parent #43).
+
+The button opens a dialog titled **Near-duplicate notes**. It asks the
+duplicates endpoint (see `docs/api.md`, "Notebook duplicates") and shows one
+of these states:
+
+- **Loading**: a status line while the request is running.
+- **Indexing**: `Indexing notes... X of Y` while the server answers 202 with
+  progress while the first index build runs. The request is repeated every
+  second. Polling stops when the dialog closes or the notebook changes.
+- **Error**: an alert with the server's message. The rest of the app stays
+  usable.
+- **Empty**: `No near-duplicate notes were found.`
+- **Report**: one labelled group per set of similar notes (aria-label
+  `Group N of M, K notes`). Each note is a button showing its title (the
+  path when it has no title), its path, and its similarity: `identical text`
+  when the fingerprints are equal, otherwise `NN% similar`, computed from the
+  64-bit Hamming distance. When a group has more notes than the 20 listed,
+  the group ends with `and N more`.
+
+Choosing a note closes the dialog and opens that note. The dialog states that
+notes are only reported and that nothing is merged or deleted, and it offers
+no merge or delete action. All text from the server (titles, paths,
+messages) is inserted as text, never as HTML.
+
+The code is in `web/lib/duplicates.js` (`similarityLabel`, `renderReport`,
+`renderStatus`), `listDuplicates` in `web/lib/notes-api.js`, and
+`showDuplicates` in `web/app.js`. Tests: `web/__tests__/unit/duplicates.test.js`
+and `web/__tests__/integration/duplicates-report.test.js`.
 
 ## Trash
 
 A **Trash** section sits in the sidebar alongside Daily Notes and Tags —
 outside the notebook tree, always visible, and collapsible the same way
 (fold state remembered per browser). Its header shows a count and, right
-aligned: a sort button, a direction toggle (▲/▼), and a red **Empty
+aligned: a sort button, a direction toggle (↑/↓), and a red **Empty
 trash** button.
 
 - Each trashed note is a flat row: a `(#)` days-left-until-delete prefix
@@ -81,15 +213,35 @@ trash** button.
 - `Ctrl`/`Cmd+Shift+T` ("Reveal trash section" in Settings → Shortcuts)
   unfolds the section and focuses it.
 
+### Viewing a trashed note
+
+Click a trashed note's title (or focus it and press `Enter`/`Space`) to open
+it **for viewing only**, without restoring it. It is rendered from the
+server's `GET /n/{slug}/trash/note` preview, so wikilinks appear as plain
+text. A banner above it reads *In the trash — read-only. `<path>` · deletes
+in N days* and carries **Restore** and **Delete permanently** buttons.
+
+- The note is not the current note: the **Edit** button and edit shortcut,
+  the note menu, history, copy and reload, and saving are all unavailable;
+  task-list checkboxes stay disabled; no write request can be made from
+  this view.
+- **Restore** puts the note back and reopens it as a normal, editable note.
+  **Delete permanently** asks for confirmation first.
+- The row stays highlighted while its note is open. Opening any other note,
+  or pressing `Esc`, leaves the trash view. If you were editing, that
+  session is saved first, exactly as when opening another note.
+
 ## Create, rename, move, delete
 
 | Action | How | Notes |
 |---|---|---|
-| New note | **+ Note**, or ⋯ → *New note here* | `ideas/todo` creates `ideas/todo.md` and any missing folders; opens in the editor. Fails if the note exists. |
+| New note | **+ Note**, shortcut `N` (`new-note`), ⋯ → *New note here*, or the empty-state **New note** button | Opens a **scratchpad** (#22): a plain-text editor session (no Vim) holding `# `. It exists only in the browser: no file, no git commit, no tree entry, no autosave, no edit lock. Its text is kept in a local crash pad (key `.scratchpad`) and offered back on the next scratchpad after a reload or crash. **Save** (button, Ctrl/Cmd+S, or via the leave prompt) opens *Save as a note* with **Name** (prefilled from the first H1, empty if none) and **Folder** (the folder it was started from). The name becomes the file name (`ideas/todo` creates any missing folders) and, without an H1, the first heading; frontmatter `title` is set to it. An existing name is refused with a toast and the scratchpad stays open; cancelling keeps it open; after saving, the editor continues on the new note. Leaving it (Done, opening another note, switching notebook) drops an empty scratchpad silently, otherwise asks *Save this scratchpad?* with **Save…** / **Discard** (Discard clears the crash pad). Optional auto-offer (#189): Settings → Writing → Editor → *Offer to save a scratchpad* (`data-setting="scratchMinWords"`, per device) is **Never** (default), 25, 50, 100, 200 or 500 words; once the body (frontmatter excluded) reaches that count, *Save as a note* opens by itself, once per scratchpad. Cancelling keeps the scratchpad and it is not offered again for that scratchpad. |
+| New note with a name | `Shift+N` (`new-note-named`), or **+** caret menu → *New note with name…* | The original name-and-folder dialog: creates the file immediately and opens it in the editor. Fails if the note exists. |
+| Rebind | Settings → Shortcuts | *New note (scratchpad)* and *New note with a name* are both configurable. |
 | New folder | **+ Folder**, or ⋯ → *New folder here* | Empty folders are real and show in the sidebar. |
 | Rename / move | ⋯ → *Rename / move…* | Type the new full path; slashes move between folders. Folders move with all contents; note ids (and so wikilinks) are preserved. |
 | Delete | ⋯ → *Delete…* | Notes go to the trash. A folder's notes are trashed individually and the folder is removed. |
-| Restore | Trash section (sidebar) → restore icon | Puts the note back at its original path, recreating folders as needed. |
+| Restore | Trash section (sidebar) → restore icon, or the banner's *Restore* while viewing a trashed note | Puts the note back at its original path, recreating folders as needed. |
 | Retention | ⚙ Settings → *Trash* | Choose how long trashed notes are kept: **Never** (retain forever), a fixed number of **days** (default 30), or **After 3650 days** (~10 years). Trashed notes matching their expiry are automatically removed. The Trash section shows each entry's days left and offers restore and permanent-delete buttons per row. |
 
 **Drag-and-drop a note to a folder**: grab any note row in the sidebar and drop it onto any folder row to move it there. The note keeps its filename; if a file with the same name already exists in the target folder the server returns an error and the tree is unchanged.
@@ -97,6 +249,16 @@ trash** button.
 A note that is open in the editor cannot be renamed or deleted until you close
 the editor. Names may not start with a dot, contain `..`, or (for folders) end
 in `.md`; paths are limited to five levels.
+
+## Importing and downloading notes
+
+The sidebar's ⋮ menu (next to +) has **Import file…**. It accepts `.md`,
+`.markdown`, `.txt` and archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`), through
+the same pipeline as Settings → Import and drag-and-drop (#191). An
+unsupported file, no open notebook or a failed import always shows a toast
+(and an `[import]` console message). Archives from noteroot's **Download as
+zip…** keep each attachment's original filename and type; the zip itself holds
+the notes unchanged, with attachments at the paths the notes link to (#190).
 
 ## Status bar
 
@@ -113,6 +275,10 @@ in `.md`; paths are limited to five levels.
 vim.wasm does not expose its buffer, cursor or selection. In Vim mode the bar
 shows statistics for the last synced buffer (when the editor opens and after
 each `:w`/save) and no line:column.
+
+## Read-only notes banner
+
+With the notes in the object store (`NOTEROOT_S3_NOTES`), a banner (`storage-banner`, `role="status"`, `aria-live="polite"`, hidden by default) appears when the server has switched notes to read-only because the store keeps failing. It says that notes are read-only, can still be read, that saving resumes by itself, and that text being edited stays in the editor. The banner text is set a moment after the banner is shown so screen readers announce it. When the store comes back and the banner clears, an open note with unsaved text is saved at once without another keystroke. A save refused with `storage_read_only` keeps the text and writes the scratchpad copy as for any failed save, and refreshes the status at once. The page polls `GET /api/v1/storage/status` every 60 s, every 10 s while read-only, and not at all when notes are not in the object store or the server has no such route. Done, `Esc` and `:wq` do not close the editor when the save fails (read-only storage, conflict, network): it stays open with the typed text. A Vim that has already quit still closes; its text is in the scratchpad copy. The second-pane (split) editor still closes after a failed save (its text goes to the draft pad), tracked in #301. Covered by `web/e2e/storage-readonly-banner.spec.js` (#282).
 
 ## Attachments
 
@@ -272,6 +438,44 @@ a note is open for editing. It swaps the live buffer between Vim (vim.wasm) and
 the plain textarea without saving or losing content. If Vim is not yet enabled
 in Settings → Editor, the button is disabled with a tooltip pointing there.
 
+After Vim's `:w`, the save's header fix (the frontmatter `updated` line) no
+longer restarts Vim at once (#287). `VimEditor.replaceWhenIdle`
+(`web/lib/vim-editor.js`) waits until 1.5 s pass without keystrokes, reads the
+live buffer and restarts Vim on it with only the fixed frontmatter block
+swapped in. The block stays as typed if the frontmatter was edited since; the
+restart is skipped if the buffer can't be read or a newer write came. Known
+limit: the restart resets Vim's mode, cursor and undo history, and keys typed
+during Vim's boot are lost.
+
+## Edit toolbar: Copy, Paste and Table
+
+- **Copy** copies the selection, or the whole note when nothing is selected,
+  and shows a toast. In Vim mode it copies the whole buffer (the button is
+  disabled while the buffer is being read).
+- **Paste** reads the system clipboard (`navigator.clipboard.read`, falling
+  back to `readText`) and inserts at the cursor (or the Vim insert point). It
+  decides like the paste event (`lib/paste.js` `decidePaste`, #286): images are
+  uploaded and embedded, rich HTML is converted to Markdown, plain text is
+  inserted as it is. The split pane paste uses the same decision. An empty
+  clipboard shows *Clipboard is empty.*; denied clipboard access shows an
+  error toast. Unlike the paste event, the button does not archive URLs via
+  Karakeep. The browser may show its own clipboard-read prompt.
+- **▦ Table** (visible while editing). In the plain editor it opens a menu
+  with add row above/below, add column before/after, delete row, delete
+  column and delete table, enabled only while the cursor is inside a pipe
+  table, followed by **Edit table…**. The header row and the last column
+  can't be deleted and no row can be added above the header; tables inside
+  code fences or frontmatter are ignored. Each action is one undo step and the
+  table is reformatted as on save. In Vim mode the menu has only
+  **Edit table…**.
+- **Edit table…** opens a grid dialog: edit cells, set each column's
+  alignment, **+ Row** / **+ Column**, delete a row or column. It edits the
+  table under the cursor, or asks which table when the note has several (Vim
+  has no cursor access, so it always asks). **Apply** writes the formatted
+  table back; in Vim the buffer is replaced, which restarts Vim on the note
+  (cursor and undo history reset) and a toast says so. **Cancel** changes
+  nothing.
+
 ## Plain-text editor: automatic formatting
 
 Settings → *Editor* has a few toggles specific to the plain-text editor
@@ -293,11 +497,23 @@ Settings → *Editor* has a few toggles specific to the plain-text editor
 
 ## Plugins
 
-Settings → **Plugins** has two sections:
+Plugins are internal extensions of the app, geared toward the front end; a
+plugin may or may not use an integration with an external service.
+**Integrations** (S3, Slink, Karakeep, webhooks) are a different thing: they
+connect noteroot to external services and are configured on the server — see
+Settings → Integrations and [Plugins vs
+integrations](architecture.md#plugins-vs-integrations). A *widget* is not a
+separate concept: Calendar and Pomodoro are plugins that happen to show a
+floating widget.
 
-### Built-in UI plugins
+Settings → Extensions → **Plugins** lists the two kinds of plugin there are
+today: front-end plugins (browser-side) and server-side (Lua) plugins. A
+planned follow-up will unify the front-end plugin contract and migrate the
+front-end plugins onto it.
 
-Toggled per notebook (state is browser-local). Takes effect immediately.
+### Front-end plugins
+
+Browser-side, optional extensions shipped with noteroot (not part of the core UI, which includes the status bar, sidebar sections and note panel). Enabled per notebook (state is browser-local). Takes effect immediately.
 
 | Plugin | What it does |
 |---|---|
@@ -305,10 +521,13 @@ Toggled per notebook (state is browser-local). Takes effect immediately.
 | **Calendar widget** | Adds a 📅 button to the top bar that opens a floating draggable monthly calendar. Navigate months with ‹/›; *Today* jumps back. Drag by the title bar. |
 | **Pomodoro timer** | Adds a 🍅 button to the top bar that opens a floating timer in three rows: the phase buttons *Work / Short / Long* across the top, the countdown (SVG ring) in the middle, *Start / Reset* underneath (Start toggles Pause/Resume). Phases default to 25 / 5 / 15 min and completed pomodoros are counted for the session. Drag by the title bar. The ⚙ button opens the settings panel with the phase lengths (whole minutes, 1–180 per phase) and the notifications: **Sound** (off by default) and **Flash widget** (on by default — blinks the widget window for ~3 s when a phase ends). Everything is saved to your plugin preferences the moment you change it (see below). Changing the length of the phase on screen re-arms the countdown if it has not started, or re-scales it (never longer than the new length) if it is already running. Hiding the widget never stops the countdown: the 🍅 button then carries a running indicator (pulsing accent dot, hover text *running*). If a phase ends while the widget is hidden and flashing is enabled, a small **⏰ Time is up** dialog appears instead (OK, or Esc, dismisses it); with flashing off you only get the beep. |
 
-### Lua plugins
+### Server-side (Lua) plugins
 
-Lists every Lua plugin found in `.notebook/plugins/` for the current notebook,
-with a loaded / error / disabled badge. **Reload Lua plugins** rescans the
+Server-side. Lists every server-side (Lua) plugin found in `.notebook/plugins/` for the current notebook,
+with a status badge: *loaded*, *error* (the plugin has a problem; shown as
+`Error: <problem>`) or *disabled* (not loaded, no problem). A broken plugin
+that has no name is listed as *(unnamed plugin)*. These plugins can publish status panels to the
+status strip at the foot of the window. **Reload Lua plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
 
 ## Startpage
@@ -327,6 +546,143 @@ note** (adopts whatever you are reading), a free-text path field
 A path whose file no longer exists falls back to the empty state. Stored
 per notebook in the browser (`nr.homepage`).
 
+## Settings
+
+The ⚙ button opens the Settings dialog. Its left-hand nav (a scrolling row on
+phones) groups the sections under six non-clickable headings, and the dialog
+body lists the sections in the same order (#145):
+
+| Group | Sections |
+|---|---|
+| Interface | Appearance, Localization, Sidebar, Top bar, Status bar, Startpage |
+| Writing | Editor, Shortcuts, Templates, Daily notes, Attachments |
+| Notebook | Data, Trash, Offline |
+| Security | Lock, Encryption |
+| Extensions | Integrations (external services, server-configured), Plugins (internal extensions) |
+| System | Server, About |
+
+The headings are labels only; each section keeps its name, `set-*` id and
+contents.
+
+### Encryption
+
+Settings → *Encryption* (`#set-encryption`) enables, locks, unlocks and
+decrypts a notebook's encryption at rest (#93); an info line shows the state.
+With the S3 notes opt-in and visible note names (encryption status
+`keysVisible: true`, #269) a warning (`encryption-keys-warning`, a polite live
+region: `role="note"`, `aria-live="polite"`, `aria-label`) is shown. Plain
+notebook: names, folder structure and sizes are object keys readable by whoever
+operates the bucket; encrypting hides the names and folders, approximate sizes
+stay visible. Encrypted notebook with plain names: use *Hide file names* to
+hide names and folders (when locked: unlock first).
+
+- **Cancel run** (#278) appears while a conversion is going. It stops the run
+  (the job text then reads "canceled. Resume to finish."); the pending marker
+  stays, so *Resume* finishes it later, and writes are allowed again in the
+  meantime. While a run waits for the object store the job text reads "paused:
+  waiting for the storage to come back".
+- **Hide file names…** (#218) converts a notebook that was encrypted before
+  the opaque layout, so its note names are still visible on disk. The button
+  appears only when encryption is enabled, no conversion is pending and the
+  status reports `namesHidden: false`. Until the conversion is done the info
+  line says "File names are still visible on the server." The dialog shows
+  the estimate, asks for confirmation and for the notebook password (always
+  required; wrong passwords are rejected and repeated attempts throttled like
+  unlock), then runs the same background job as enabling, with live progress.
+  Writes are paused while it runs; an interrupted run is finished with
+  the ordinary resume of an interrupted conversion. The notebook's git history so far is archived encrypted as
+  `.notebook/history/pre-opaque-layout.bundle` and restored on decrypt.
+
+### Integrations
+
+Settings → *Integrations* (`#set-integrations`) reports on the external
+services noteroot is connected to. See [Plugins vs
+integrations](architecture.md#plugins-vs-integrations) for how these differ
+from plugins.
+
+- **Status**: S3 / MinIO, Slink and Karakeep each show *Configured* or *Not
+  configured*, re-checked every time Settings opens.
+- **Status badge**: only a configured service gets a badge: *Checking…*
+  first, then *Enabled* (green) or *Disabled: <reason>* (red; the state is
+  also spelled out in text, not conveyed by colour alone). A service that is
+  not configured shows just the text *Not configured*: no badge and no
+  connection check. A configured service is probed with the existing
+  `GET /api/v1/integrations/{s3,slink,karakeep}/test` endpoint, once at app
+  start and again each time Settings opens or *Test connection* is pressed:
+  ok gives *Enabled*; an error, HTTP failure or network failure gives
+  *Disabled* with the server's redacted reason. The last result is remembered
+  per service. The logic is `probeIntegration` in `web/lib/services.js`; each
+  check logs `[integrations] check` (`{name, state, ms}`) to the console at
+  debug level, never any secret.
+- **Disabled integrations (#197)**: a configured service whose last check
+  failed is treated as disabled until a check succeeds. A check that has not
+  finished yet never blocks anything.
+  - Slink image uploads (editor and split editor) fall back to the notebook's
+    own resource storage and show an error toast, "Slink is disabled
+    (<reason>): Slink upload is unavailable."
+  - Karakeep URL archiving on paste is skipped with the same kind of toast,
+    and the "Archive this page via Karakeep" checkbox in *New note from URL*
+    is not offered.
+  - In Settings the *Use Slink…* and *Use Karakeep…* toggles and the
+    *Bookmarks…* button are disabled, with the reason as hover title.
+  - Each blocked use logs `[integrations] blocked` (`{name, feature,
+    reason}`) to the console at info level, never any secret.
+  - Re-running *Test connection* updates the badge and re-enables the
+    features without a reload; any successful check re-enables them.
+  - S3 is display-only: S3 being disabled does not change storage behaviour
+    (open question on #193).
+- **Test connection**: one button per service, enabled only when that service
+  is configured. It shows *Testing…*, then *✓ Connected* or *✗ Failed*, with a
+  toast carrying the error on failure.
+- **Use Slink for image uploads**: when Slink is configured, pasted, dropped
+  or attached images upload to Slink and embed its link instead of using the
+  notebook's own storage.
+- **Archive pasted URLs with Karakeep**: when Karakeep is configured, pasting
+  a plain URL archives it and adds an "(archived)" link beside it.
+- **Bookmarks…**: opens the Karakeep bookmarks manager. It works with
+  archiving turned off (it lists what is already archived in notes) but is
+  disabled when Karakeep is not configured.
+
+Nothing is configured here. S3, Slink and Karakeep are set by server
+environment variables (`NOTEROOT_S3_*`, `NOTEROOT_SLINK_URL`/`_KEY`,
+`NOTEROOT_KARAKEEP_URL`/`_KEY`) and a change needs a server restart. Webhooks
+are file-configured (`.notebook/integrations/` and `.notebook/hooks/`) and are
+not shown or editable in the UI (`web/index.html` has no webhook controls).
+
+Settings → Integrations also has an *S3 capabilities* row (#236): a text list of what works or is missing (with the reason) and the probe time, a *Probe again* button (`POST /api/v1/integrations/s3/probe`) and a polite live region that announces the result (the live region only, no toast). Without S3 it reads *Not probed yet* and the button is disabled.
+
+### Top bar customization
+
+Settings → *Top bar* (`#set-topbar`, rendered by `renderTopbarSettings` in
+`lib/topbar-settings.js`, #167) is a flat list (no groups) of only the configurable items (#172): the Theme
+button, the Help (?) button, and the 📅 Calendar / 🍅 Pomodoro buttons while
+their plugin is enabled. Each row has its icon, name, a visibility checkbox
+and ↑/↓ buttons. Rows can be reordered by drag-and-drop, or from the keyboard
+with `Alt+ArrowUp` / `Alt+ArrowDown` on a focused row. **Reset to default**
+restores the stock order and visibility. Every change is saved at once to
+`nr.topbarLayout` (see below), applied live to the header via the
+`nr:topbar-layout` window event, and the list re-renders. The layout is
+per-device.
+
+All other top bar controls are fixed and not listed: sidebar toggle,
+connectivity dot, name/version, notebook dropdown, notebook lock, search, note
+options, split pane, note panel and the settings gear (so there is no longer a
+"Settings cannot be hidden" special case). Layouts saved earlier that mention
+now-fixed items are ignored for those items.
+
+The Calendar and Pomodoro buttons (#168) are mounted by their UI plugins only
+while enabled, so they are listed here only then (`isAvailable`; unlisted items
+keep their saved position). A plugin button hidden here stays hidden
+everywhere while the plugin keeps running. Enabling or disabling a plugin
+(`syncPlugins()` in `app.js`) re-applies the layout and refreshes this list.
+
+On phones (≤ 720 px) all the right-aligned icons (note options, note panel,
+theme, help, settings, plugin buttons) collapse into one ⋮ **More** button
+(`#morebtn`, `lib/topbar-menu.js`). Its dropdown lists the currently visible
+icons with icon and name (hidden items are not listed; split pane is not
+offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
+(`#pluginsbtn`) of #168.
+
 ## Appearance and layout
 
 - **Theme**: the header button cycles *auto → light → dark → Solarized Light →
@@ -335,9 +691,33 @@ per notebook in the browser (`nr.homepage`).
 - **Sidebar placement** (settings): left, right, or hidden. ☰ hides the sidebar and
   brings it back on the side it was on.
 - **Phones (≤ 720 px)**: the sidebar is a slide-in drawer (from the side chosen in
-  settings) opened with ☰ and closed by choosing a note or tapping outside it.
+  settings) opened with ☰. It covers the full viewport width (#296), so there
+  is no outside area to tap: close it with ☰, **Esc**, or by opening a note.
   The app opens on the note list. The status bar drops characters,
   paragraphs and reading time. Row actions (⋯) are always visible on touch.
+  Also on phones (#83):
+  - The top-bar search box becomes a 🔍 button that opens a search dialog
+    (`#search-popup`). Results update as you type (debounced); choosing one
+    opens the note and closes the dialog, as do **Esc** and **✕**.
+  - Split view is unavailable: the ◫ button is hidden, **Open in split pane**
+    is missing from the note menu, the split shortcut does nothing, and an
+    open split closes when the window narrows to phone width.
+  - The notebook picker moves from the top bar into the top of the sidebar
+    drawer (`#sidebar-notebook`), and returns to the top bar on wider windows.
+  - The drawer also has a live search box (`#sidebar-q`) right below the
+    notebook picker (#146). Results (`#sidebar-results`) update as you type
+    (debounced, same search endpoint as the dialog); choosing a hit opens the
+    note and closes the drawer. The top-bar 🔍 button and its dialog still
+    work. The box is hidden on wider windows.
+  - The note path in the read-mode action bar is visually hidden but stays
+    available to screen readers (#297).
+  - The notebook selector and the new-note and download carets share one size
+    token, `--dropdown-size` (#298): at least 44×44 px on phones and touch
+    (coarse pointer) devices, at least 28 px high on desktop.
+  - The in-app help states that split view is desktop-only (#147).
+  - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
+    dropdown (`#noteactionsbtn`). On wider windows they are separate buttons
+    (Edit now carries the ✎ icon).
 
 ## Offline mode
 
@@ -359,6 +739,16 @@ a write can land (ADR 0001).
   service worker it just registered, so the app saves that one itself
   instead of relying on the worker — you don't need to reload or reopen a
   note a second time for it to count as cached.
+- **Encrypted notebooks.** Enabling or locking encryption at rest (Settings
+  → Encryption, #93) purges the notebook's offline copies; while the notebook
+  is unlocked, notes you open are cached like any others. File names and the
+  tree are hidden on disk (notes are stored under random ids; notebooks
+  encrypted before this release keep plain names until you convert them, see
+  [Encryption](#encryption)); git history from before encryption (and, after a
+  conversion, from before names were hidden) is kept as encrypted archives and
+  restored when you decrypt.
+  While locked, attachments and thumbnails answer "locked" and search is
+  unavailable until you unlock (the search index is rebuilt in memory then).
 - **Locked content is never kept.** A note behind a content lock — its own,
   its folder's or the notebook's — is not saved for offline reading even
   while you have it unlocked, and setting or re-engaging a lock discards the
@@ -390,7 +780,20 @@ a write can land (ADR 0001).
   the attachment manager's own status icons (see Attachments → Manager,
   above), though the two track unrelated things: this dot is about whether
   *this browser* has a current offline copy of the note, not about the
-  attachment's integrity on the server.
+  attachment's integrity on the server. Daily Notes entries carry the same
+  dot with the same tooltips, and it updates when notes get cached.
+- **Cache all notes for offline** — the `/ root` row's ⋯ button or
+  right-click menu. It fetches every note's rendered view and source, three
+  at a time, so the service worker keeps a copy of each and the dots turn
+  green. Progress and result toasts report how it went. While it runs the
+  menu item reads *Stop caching (n of N)*; only one job runs at a time, and
+  stopping keeps what was already cached. The item is disabled, with the
+  reason shown, while offline or when the notebook is locked (content lock,
+  or encrypted and locked). Notes that cannot be read (locked or removed)
+  are counted in the result toast but do not stop the job. It stops by
+  itself if the connection drops or you switch notebook. It is safe to
+  re-run — that refreshes the copies. The resulting size shows under
+  Settings → Offline.
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),
@@ -425,12 +828,16 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `nr.theme` | `auto` / `light` / `dark` / `solarized-light` / `solarized-dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
+| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are in the registry but only exist while their plugin is enabled. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, and a corrupt value falls back to the default. Only the configurable items (theme, help, calendar and pomodoro buttons) are kept; ids of now-fixed items in an older saved layout are ignored (#172) |
 | `nr.homepage` | `{notebook: note path}` — the start page, if any |
+| `nr.scratchMinWords` | word count (`0` = Never, default; 25/50/100/200/500) at which a scratchpad auto-opens *Save as a note* (#189) |
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
-| `noteroot_uiplugins_<slug>` | per-notebook built-in UI plugin enabled state (`{html-renderer: true, …}`) |
-| `noteroot_uipluginprefs` | per-user built-in UI plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
+| `noteroot_uiplugins_<slug>` | per-notebook front-end plugin enabled state (`{html-renderer: true, …}`) |
+| `noteroot_uipluginprefs` | per-user front-end plugin preferences, e.g. `{"pomodoro":{"work":50,"short":10,"long":15,"sound":true,"flash":false}}` — not tied to a notebook, so a duration or notification you set applies everywhere and survives a restart |
 | `noteroot_upload_<slug>_<sha>` | id of an unfinished chunked upload of the file with that SHA-256 (see Attachments → Large files), so picking the file again resumes it; removed once the file is stored. Not a preference: never exported, imported or reset |
 | `nr.trashRetention` | **server-side**: notebook‑level auto‑delete after N days (default 30) or never; stored in `notebook.toml`, not in localStorage |
+| `nr.sidebarHidden` | copy of the sidebar sections you hid (#277), kept only to avoid a flash at load; the truth is server-side per user (`user-prefs.json`) |
+| `nr.collectionsCollapsed` | fold state of the sidebar Collections section |
 | `nr.trashCollapsed` | fold state of the sidebar Trash section |
 | `nr.trashSortBy`, `nr.trashSortDir` | Trash section sort field (`title` / `expires`) and direction (`asc` / `desc`); defaults to title, ascending |
 
@@ -469,7 +876,23 @@ expired** applies the schedule right now — it does not replace it — while
 
 The build version shows beside *noteroot* in the top bar and in
 Settings → *About*, read once from `GET /healthz` (`version` field;
-`noteroot --version` prints the same value on the command line).
+`noteroot --version` prints the same value on the command line). Dev builds
+read `X.Y.Z+N` (e.g. `0.3.0+2`); release builds the bare `X.Y.Z` (see README,
+"Versioning").
+
+## Signing in (login mode)
+
+When the server runs with `NOTEROOT_AUTH_MODE=login` the page opens with a
+**Sign in** form over it (username, password, a *Sign in* button). A wrong
+user or password shows "Wrong username or password."; after too many
+failures it says to try again in the number of seconds the server asks for.
+If the session expires while you are working (8h idle or 7d total by
+default), the same form appears over the page; your editor contents stay
+where they are, and after you sign in the request that failed (for example a
+save) is sent again, so the edit is not lost. Settings → *About* shows
+**Signed in** as your user name with a **Sign out** button; signing out also
+clears this browser's offline copies of your notes. Under `forward` and
+`none` none of this appears. Operator setup is in the README, "Authentication".
 
 ## HTTP API (session surface)
 

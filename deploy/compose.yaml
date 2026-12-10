@@ -6,8 +6,10 @@ services:
       context: ..
       dockerfile: Dockerfile
       args:
-        VERSION: ${NOTEROOT_VERSION:-dev}
-    image: noteroot:0.1.0
+        VERSION: ${NOTEROOT_VERSION:-}
+    # Docker tags cannot hold "+": make docker-build tags the image with
+    # the build version, "+" written as "_" (0.3.0_1).
+    image: noteroot:${NOTEROOT_IMAGE_TAG:-latest}
     restart: unless-stopped
     # Bind to localhost only. To expose through a reverse proxy,
     # remove the port mapping and let the proxy reach the container
@@ -27,7 +29,15 @@ services:
       # "forward" (default, production) — a reverse proxy authenticates
       #   the user and sets X-Auth-User; noteroot trusts that header.
       # "none" — no authentication; use only for local/LAN access.
+      # "login" — built-in single-user sign-in (no proxy needed). Needs
+      #   NOTEROOT_LOGIN_USER and a password hash from
+      #   `docker run --rm -i noteroot noteroot hash-password` (type the
+      #   password, press Enter): put it in NOTEROOT_LOGIN_PASSWORD_HASH,
+      #   or mount a file and set NOTEROOT_LOGIN_PASSWORD_HASH_FILE.
+      #   Serve it over HTTPS (set NOTEROOT_PUBLIC_ORIGIN to the https URL).
       NOTEROOT_AUTH_MODE: ${NOTEROOT_AUTH_MODE:-forward}
+      NOTEROOT_LOGIN_USER: ${NOTEROOT_LOGIN_USER:-}
+      NOTEROOT_LOGIN_PASSWORD_HASH: ${NOTEROOT_LOGIN_PASSWORD_HASH:-}
 
       # The exact public URL (scheme://host[:port]) that the browser uses
       # to reach noteroot, e.g. https://notes.example.com.
@@ -55,6 +65,21 @@ services:
       NOTEROOT_S3_PATH_STYLE: ${NOTEROOT_S3_PATH_STYLE:-false}
       # How long presigned upload/read URLs are valid (Go duration). Default: 15m.
       NOTEROOT_S3_PRESIGN_TTL: ${NOTEROOT_S3_PRESIGN_TTL:-}
+      # true = keep every notebook's notes in the object store (needs the
+      # S3 settings above; off by default, so S3 holds attachments and
+      # offsite backups only).
+      NOTEROOT_S3_NOTES: ${NOTEROOT_S3_NOTES:-false}
+
+      # Scheduled backups and restore drills (Go durations, e.g. "24h";
+      # empty or 0 = off). With S3 configured each scheduled backup is also
+      # shipped to the bucket.
+      NOTEROOT_BACKUP_SCHEDULE: ${NOTEROOT_BACKUP_SCHEDULE:-}
+      NOTEROOT_DRILL_SCHEDULE: ${NOTEROOT_DRILL_SCHEDULE:-}
+      # Key that signs backup manifests (at least 32 bytes), a dedicated
+      # secret, never the encryption keys. Prefer the _FILE form with a
+      # Docker secret over the plain value.
+      NOTEROOT_BACKUP_SIGNING_KEY: ${NOTEROOT_BACKUP_SIGNING_KEY:-}
+      NOTEROOT_BACKUP_SIGNING_KEY_FILE: ${NOTEROOT_BACKUP_SIGNING_KEY_FILE:-}
     volumes:
       # Create the data directory before first start so Docker doesn't
       # create it root-owned: mkdir -p data

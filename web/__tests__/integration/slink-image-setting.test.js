@@ -38,6 +38,8 @@ async function fakeFetch(url, init = {}) {
     case 'GET /n/nb/raw': return respond(200, 'hi there');
     // Slink is configured server-side for this whole file.
     case 'GET /api/v1/integrations/status': return respond(200, { slink: true, karakeep: false, s3: false });
+    // A configured integration whose check passes is enabled (#197).
+    case 'GET /api/v1/integrations/slink/test': return respond(200, { ok: true });
     case 'POST /api/v1/integrations/slink/upload': return respond(200, { url: 'https://slink.example/img/abc.png' });
     case 'POST /n/nb/resources': return respond(201, { sha: 'b'.repeat(64), filename: 'pic.png', created: true });
     default: return respond(200, {});

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"noteroot/internal/crypt"
 	"os"
 	"path"
 	"path/filepath"
@@ -35,14 +36,55 @@ type WriteResult struct {
 	Created bool
 }
 
-// writeStripes serializes concurrent writes to the same path. In-memory is
+// stripeSets holds one set of path locks per vault root. A write holds its
+// path's lock across the object store call, so a hung store must only delay
+// the notebook it belongs to, never another one (#273). In-memory is
 // sufficient: one notebook is served by one process.
-var writeStripes [64]sync.Mutex
+var stripeSets sync.Map // vault root -> *[64]sync.Mutex
 
-func stripeFor(clean string) *sync.Mutex {
+// stripeIndex is the position of clean's lock in the vault's set.
+func stripeIndex(clean string) int {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(clean))
-	return &writeStripes[h.Sum32()%uint32(len(writeStripes))]
+	return int(h.Sum32() % 64)
+}
+
+// stripe returns the lock that serializes writes to clean in this vault.
+func (v *Vault) stripe(clean string) *sync.Mutex {
+	set, ok := stripeSets.Load(v.root)
+	if !ok {
+		set, _ = stripeSets.LoadOrStore(v.root, new([64]sync.Mutex))
+	}
+	return &set.(*[64]sync.Mutex)[stripeIndex(clean)]
+}
+
+// pairOrder returns the locks of a and b in the order they must be taken:
+// by position in the set, whatever the paths are. Two renames that touch the
+// same two locks in opposite path order then still agree, so they cannot
+// wait on each other. Equal positions give one lock and nil.
+func (v *Vault) pairOrder(a, b string) (first, second *sync.Mutex) {
+	ia, ib := stripeIndex(a), stripeIndex(b)
+	switch {
+	case ia == ib:
+		return v.stripe(a), nil
+	case ia < ib:
+		return v.stripe(a), v.stripe(b)
+	}
+	return v.stripe(b), v.stripe(a)
+}
+
+// lockPair locks the stripes of a and b in pairOrder and returns the unlock.
+func (v *Vault) lockPair(a, b string) func() {
+	first, second := v.pairOrder(a, b)
+	first.Lock()
+	if second == nil {
+		return first.Unlock
+	}
+	second.Lock()
+	return func() {
+		second.Unlock()
+		first.Unlock()
+	}
 }
 
 func shaHex(b []byte) string {
@@ -62,19 +104,74 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		return WriteResult{}, ErrTooLarge
 	}
 
-	mu := stripeFor(clean)
-	mu.Lock()
-	defer mu.Unlock()
-
-	parent, err := v.resolveParent(clean)
+	written := time.Now()
+	idx, err := v.index()
 	if err != nil {
 		return WriteResult{}, err
 	}
-	target := filepath.Join(parent, path.Base(clean))
+	sealedPath := ""
+	if idx != nil {
+		sealedPath = clean
+	}
+	stored, err := v.encode(content, written, sealedPath)
+	if err != nil {
+		return WriteResult{}, err
+	}
+
+	mu := v.stripe(clean)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// In the opaque layout the file is named by the note's id; a plain
+	// file at the path itself (not converted yet) is replaced by it.
+	var parent, target, legacy, noteID string
+	var made []string
+	minted := false
+	if idx != nil {
+		id, isNew, err := idx.Ensure(clean)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		minted = isNew
+		noteID = id
+		if parent, made, err = v.resolveParentMade(FileFor(id)); err != nil {
+			unmake(made)
+			if isNew {
+				idx.Remove(clean)
+			}
+			return WriteResult{}, err
+		}
+		target = filepath.Join(parent, id)
+		if isNew && v.legacyExists(clean) {
+			legacy, _ = v.resolve(clean)
+		}
+	} else {
+		if parent, made, err = v.resolveParentMade(clean); err != nil {
+			unmake(made)
+			return WriteResult{}, err
+		}
+		target = filepath.Join(parent, path.Base(clean))
+	}
+	// A failed write must not leave a ghost entry for a note never stored.
+	stored0 := false
+	if idx != nil && minted {
+		defer func() {
+			if !stored0 {
+				idx.Remove(clean)
+			}
+		}()
+	}
 
 	created := false
 	if opts.BaseSha != "" {
-		cur, err := os.ReadFile(target)
+		curPath := target
+		if legacy != "" {
+			curPath = legacy
+		}
+		cur, err := v.ReadFile(curPath)
+		if errors.Is(err, crypt.ErrLocked) {
+			return WriteResult{}, err
+		}
 		if err != nil {
 			return WriteResult{}, ErrConflict
 		}
@@ -85,16 +182,43 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		if !os.IsNotExist(err) {
 			return WriteResult{}, err
 		}
-		created = true
+		created = legacy == ""
 	}
 
-	tmp, err := os.CreateTemp(parent, "."+path.Base(clean)+".tmp.*")
+	// With an object store the note is durable once S3 has it, so S3 comes
+	// first: a failure here changes nothing locally (the old version stays
+	// readable, no manifest entry appears), and the local file and the
+	// manifest never get ahead of S3.
+	if v.remote != nil {
+		key, err := v.remote.noteKey(clean, noteID)
+		if err != nil {
+			unmake(made)
+			return WriteResult{}, err
+		}
+		if err := v.remote.put(key, stored); err != nil {
+			unmake(made) // the folders this call made stay out of the tree
+			return WriteResult{}, err
+		}
+		if minted {
+			// A new id that never reached the vault would leave an object
+			// nothing refers to, and a retry mints another id.
+			defer func() {
+				if !stored0 {
+					v.remote.drop(key)
+				}
+			}()
+		}
+	}
+
+	// Named after the target file (an id in the opaque layout), never after
+	// the note: a crash must not leave a note name behind.
+	tmp, err := os.CreateTemp(parent, "."+filepath.Base(target)+".tmp.*")
 	if err != nil {
 		return WriteResult{}, err
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(content); err != nil {
+	if _, err := tmp.Write(stored); err != nil {
 		_ = tmp.Close()
 		return WriteResult{}, err
 	}
@@ -113,15 +237,33 @@ func (v *Vault) Write(rel string, content []byte, opts WriteOpts) (WriteResult, 
 		return WriteResult{}, err
 	}
 	syncDir(parent)
+	stored0 = true
+	if legacy != "" {
+		_ = os.Remove(legacy)
+	}
+	if idx != nil && minted {
+		if err := idx.Save(); err != nil {
+			return WriteResult{}, err
+		}
+	}
 
-	fi, err := os.Stat(target)
-	if err != nil {
-		return WriteResult{}, err
+	modTime := written
+	if v.state().Enabled {
+		// The real time is sealed in the file; the disk shows none (#208).
+		if err := os.Chtimes(target, crypt.NormalizedTime, crypt.NormalizedTime); err != nil {
+			return WriteResult{}, err
+		}
+	} else {
+		fi, err := os.Stat(target)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		modTime = fi.ModTime()
 	}
 	return WriteResult{
 		Sha:     shaHex(content),
-		Size:    fi.Size(),
-		ModTime: fi.ModTime(),
+		Size:    int64(len(content)),
+		ModTime: modTime,
 		Created: created,
 	}, nil
 }
@@ -143,8 +285,31 @@ func (v *Vault) Rename(src, dst string) error {
 		return nil
 	}
 
+	if v.remote != nil {
+		// A name taken only in the store must count as taken: fill a cache
+		// that is not yet complete before looking (no request when it is).
+		if err := v.WarmFromRemote(); err != nil {
+			return err
+		}
+	}
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil {
+		if _, ok := idx.Lookup(cleanSrc); ok {
+			return v.renameOpaque(idx, cleanSrc, cleanDst)
+		}
+	}
+
 	// Resolve src (must exist inside vault).
 	srcAbs, err := v.resolve(cleanSrc)
+	if errors.Is(err, ErrNotFound) && v.remote != nil {
+		// The note may only be in the store: bring it into the cache first.
+		if srcAbs, err = v.refill(cleanSrc, nil, false); err != nil {
+			return err
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -161,30 +326,23 @@ func (v *Vault) Rename(src, dst string) error {
 
 	// Dst parent directory (creates missing levels; stays inside vault
 	// because cleanDst has no ".." components after Rel validation).
-	dstParent, err := v.resolveParent(cleanDst)
+	dstParent, made, err := v.resolveParentMade(cleanDst)
 	if err != nil {
+		unmake(made)
 		return err
 	}
+	renamed := false
+	defer func() {
+		if !renamed { // a failed rename leaves no empty folders of its own
+			unmake(made)
+		}
+	}()
 	dstAbs := filepath.Join(dstParent, path.Base(cleanDst))
 
-	// Lock both stripes in a deterministic order so the dst-exists check
+	// Lock both stripes in one global order so the dst-exists check
 	// and the rename below are atomic against concurrent renames/writes
 	// to dst.
-	muSrc, muDst := stripeFor(cleanSrc), stripeFor(cleanDst)
-	if muSrc == muDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-	} else if cleanSrc < cleanDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-		muDst.Lock()
-		defer muDst.Unlock()
-	} else {
-		muDst.Lock()
-		defer muDst.Unlock()
-		muSrc.Lock()
-		defer muSrc.Unlock()
-	}
+	defer v.lockPair(cleanSrc, cleanDst)()
 
 	// Fail if dst already exists.
 	if _, err := os.Lstat(dstAbs); err == nil {
@@ -193,9 +351,22 @@ func (v *Vault) Rename(src, dst string) error {
 		return err
 	}
 
+	// With an object store the new object is stored first, the local rename
+	// follows, and the old object goes last: a failure before the rename
+	// leaves the old state, and a failure after it leaves only an orphan.
+	var moved *movedObjects
+	if v.remote != nil {
+		moved = &movedObjects{r: v.remote}
+		if err := moved.copy(srcAbs, cleanSrc, cleanDst); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(srcAbs, dstAbs); err != nil {
+		moved.rollback()
 		return err
 	}
+	renamed = true
+	moved.retire()
 	// Sync the parent dirs on both sides so the change is visible after a
 	// crash (best-effort, errors are non-fatal).
 	syncDir(dstParent)
@@ -210,16 +381,33 @@ func (v *Vault) Rename(src, dst string) error {
 // vault-relative path, creating missing levels. Every level is checked, so
 // a symlink inside the vault can never divert the write outside it.
 func (v *Vault) resolveParent(clean string) (string, error) {
+	dir, _, err := v.resolveParentMade(clean)
+	return dir, err
+}
+
+// unmake removes folders resolveParentMade created, deepest first. Only
+// empty ones go: a folder another write has since filled stays.
+func unmake(made []string) {
+	for i := len(made) - 1; i >= 0; i-- {
+		_ = os.Remove(made[i])
+	}
+}
+
+// resolveParentMade is resolveParent that also reports the folders this
+// call created, deepest last, so a write that fails afterwards can take
+// back the empty folders it made.
+func (v *Vault) resolveParentMade(clean string) (string, []string, error) {
+	var made []string
 	root, err := filepath.EvalSymlinks(v.root)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", ErrNotFound
+			return "", nil, ErrNotFound
 		}
-		return "", err
+		return "", nil, err
 	}
 	dir := path.Dir(clean)
 	if dir == "." {
-		return root, nil
+		return root, nil, nil
 	}
 	cur := root
 	for _, seg := range strings.Split(dir, "/") {
@@ -231,24 +419,34 @@ func (v *Vault) resolveParent(clean string) (string, error) {
 				next, err = filepath.EvalSymlinks(next)
 				if err != nil {
 					if os.IsNotExist(err) {
-						return "", ErrNotFound
+						return "", made, ErrNotFound
 					}
-					return "", err
+					return "", made, err
 				}
 			} else if !fi.IsDir() {
-				return "", errors.New("parent is not a directory")
+				return "", made, errors.New("parent is not a directory")
 			}
 		case os.IsNotExist(err):
+			// A concurrent write may create the same folder between the
+			// Lstat and here; that is not a failure, as long as what is
+			// there is a directory.
 			if err := os.Mkdir(next, 0o755); err != nil {
-				return "", err
+				if !os.IsExist(err) {
+					return "", made, err
+				}
+				if fi, serr := os.Lstat(next); serr != nil || !fi.IsDir() {
+					return "", made, err
+				}
+			} else {
+				made = append(made, next)
 			}
 		default:
-			return "", err
+			return "", made, err
 		}
 		if next != root && !strings.HasPrefix(next, root+string(filepath.Separator)) {
-			return "", ErrEscapes
+			return "", made, ErrEscapes
 		}
 		cur = next
 	}
-	return cur, nil
+	return cur, made, nil
 }

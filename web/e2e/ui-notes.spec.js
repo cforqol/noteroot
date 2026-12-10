@@ -53,7 +53,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (serverProc) serverProc.kill();
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 // Fresh browser state per test; plain-text editor unless a test opts in
@@ -76,6 +76,11 @@ async function openApp(page) {
   await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
 }
 
+// "+" opens a scratchpad (#22); the name-first dialog is in the caret menu.
+async function newNamed(page) {
+  await page.click('#new-more');
+  await page.locator('.ctx-menu .ctx-item', { hasText: 'New note with name…' }).click();
+}
 const row = (page, path) => page.locator(`#tree [data-path="${path}"]`);
 async function rowMenu(page, path, item) {
   await row(page, path).hover();
@@ -110,7 +115,7 @@ test('create a folder and a note inside it; tree shows icon, count and status', 
   await expect(page.locator('#tree-status')).toHaveText('0 notes · 1 folder');
 
   // The new folder is selected, so "+ Note" lands inside it.
-  await page.click('#new-note');
+  await newNamed(page);
   await expect(page.locator('.dialog-message')).toContainText('projects');
   await fillDialog(page, { name: 'roadmap' });
   await expect(page.locator('#editor')).toBeVisible();
@@ -123,7 +128,7 @@ test('create a folder and a note inside it; tree shows icon, count and status', 
 
 test('new note validation and duplicate protection', async ({ page }) => {
   await openApp(page);
-  await page.click('#new-note');
+  await newNamed(page);
   await fillDialog(page, { name: '../evil' });
   await expect(page.locator('.dialog-error')).toBeVisible();
   await page.locator('.dialog button', { hasText: 'Cancel' }).click();
@@ -131,7 +136,7 @@ test('new note validation and duplicate protection', async ({ page }) => {
 
   await row(page, 'projects').click(); // select projects
   await row(page, 'projects').click();
-  await page.click('#new-note');
+  await newNamed(page);
   await fillDialog(page, { name: 'roadmap' }); // already exists
   await expect(page.locator('#toast')).toContainText('already exists');
   await expect(page.locator('#editor')).toBeHidden();
@@ -372,24 +377,30 @@ test('tree placement: left, right, hidden; persists; ☰ toggles', async ({ page
 });
 
 test('phone viewport: tree is a drawer, status bar compacts, no horizontal scroll', async ({ page }) => {
+  // Own note: earlier tests rename, move or trash the shared ones (#186).
+  await put('phone-essay.md', '---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\n---\nalpha beta gamma\n\ndelta epsilon');
   await page.setViewportSize({ width: 375, height: 812 });
   await openApp(page);
   // Lands on the note list.
   await expect(page.locator('#sidebar')).toBeInViewport();
   await expect(page.locator('.tree-scrim')).toBeVisible();
-  await   row(page, 'essay.md').click();
+  await   row(page, 'phone-essay.md').click();
   await expect(page.locator('#note')).toContainText('alpha');
   await expect(page.locator('#sidebar')).not.toBeInViewport();
   // No room for the note panel on a phone: it stays closed until asked for.
   await expect(page.locator('#readpane')).toBeHidden();
-  await page.click('#readpanebtn');
+  // On a phone the right-hand icons live in the ⋮ menu (#172).
+  await expect(page.locator('#readpanebtn')).toBeHidden();
+  await page.click('#morebtn');
+  await page.locator('.ctx-menu .ctx-item', { hasText: 'Note panel' }).click();
   await expect(page.locator('#readpane')).toBeVisible();
   await page.click('#readpane-close');
   await expect(page.locator('#readpane')).toBeHidden();
 
   await page.click('#treebtn');
   await expect(page.locator('#sidebar')).toBeInViewport();
-  await page.locator('.tree-scrim').click({ position: { x: 360, y: 400 } });
+  // Full width (#296): the scrim lies under the drawer, so close with the button.
+  await page.click('#treebtn');
   await expect(page.locator('#sidebar')).not.toBeInViewport();
 
   await expect(page.locator('#sb-mode')).toBeVisible();
@@ -411,7 +422,7 @@ test('phone viewport: tree is a drawer, status bar compacts, no horizontal scrol
 
   // Dialogs fit the screen.
   await page.click('#treebtn');
-  await page.click('#new-note');
+  await newNamed(page);
   const box = await page.locator('.dialog .modal-content').boundingBox();
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(375);
@@ -425,9 +436,17 @@ test('phone viewport: right-placed drawer slides in from the right', async ({ pa
   const sidebar = page.locator('#sidebar');
   // Open on landing: flush with the right edge once the slide-in settles.
   await expect.poll(async () => (await sidebar.boundingBox()).x + (await sidebar.boundingBox()).width).toBeCloseTo(375, 0);
-  expect((await sidebar.boundingBox()).x).toBeGreaterThan(0);
-  // Closed: parked fully off-canvas to the right.
-  await page.locator('.tree-scrim').click({ position: { x: 20, y: 400 } });
+  // Full width on phones (#296): the drawer covers the scrim, so nothing is closed by tapping it.
+  await expect.poll(async () => (await sidebar.boundingBox()).x).toBe(0);
+  const hit = await page.evaluate(() => document.elementFromPoint(360, 400).closest('#sidebar') !== null);
+  expect(hit).toBe(true);
+  // Closed via the tree button: parked fully off-canvas to the right.
+  await page.click('#treebtn');
+  await expect.poll(async () => (await sidebar.boundingBox()).x).toBeGreaterThanOrEqual(375);
+  // Reopen, then close via Escape.
+  await page.click('#treebtn');
+  await expect.poll(async () => (await sidebar.boundingBox()).x).toBe(0);
+  await page.keyboard.press('Escape');
   await expect.poll(async () => (await sidebar.boundingBox()).x).toBeGreaterThanOrEqual(375);
 });
 
@@ -560,10 +579,11 @@ test('keybindings: rebind the new-note shortcut and run it', async ({ page }) =>
   await page.keyboard.press('Escape');
   await expect(page.locator('#shortcuts-modal')).toBeHidden();
   await page.keyboard.press('n');
-  await expect(page.locator('.dialog')).toHaveCount(0);
+  await expect(page.locator('#editor')).toBeHidden();
   await page.keyboard.press('Control+Shift+M');
-  await expect(page.locator('.dialog')).toBeVisible();
+  await expect(page.locator('#editor')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.locator('#editor')).toBeHidden();
 
   // Reset restores the default N binding.
   await page.click('#settingsbtn');
@@ -572,8 +592,9 @@ test('keybindings: rebind the new-note shortcut and run it', async ({ page }) =>
   await expect(newNote).toContainText('n');
   await page.click('#shortcuts-close');
   await page.keyboard.press('n');
-  await expect(page.locator('.dialog')).toBeVisible();
+  await expect(page.locator('#editor')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.locator('#editor')).toBeHidden();
 });
 
 // --- read-mode line numbers & the folder icon picker ---------------------
@@ -758,6 +779,7 @@ test('desktop: left-click and hold on a note toggles multi-select without openin
   await put('press-hold-2.md', '# Press hold 2\n\nOther body.\n');
   await openApp(page);
   const note = row(page, 'press-hold.md');
+  await note.scrollIntoViewIfNeeded(); // the tree grows over the run; keep the row on screen
   const box = await note.boundingBox();
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
@@ -1005,7 +1027,7 @@ test('sidebar sections: locked by default, draggable once unlocked, order persis
 
   // Locked by default: a plain click still folds the section, not a drag.
   await expect(page.locator('#daily-notes-toggle')).not.toHaveJSProperty('draggable', true);
-  const before = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+  const before = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections'));
   expect(before).toEqual(['daily-notes', 'tags', 'trash']);
 
   try {
@@ -1016,13 +1038,13 @@ test('sidebar sections: locked by default, draggable once unlocked, order persis
     await expect(page.locator('#trash-toggle')).toHaveJSProperty('draggable', true);
 
     await page.locator('#trash-toggle').dragTo(page.locator('#tags-toggle'));
-    const after = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+    const after = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections'));
     expect(after).toEqual(['daily-notes', 'trash', 'tags']);
 
     // Persists across reload.
     await page.reload();
     await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
-    const afterReload = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection));
+    const afterReload = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections'));
     expect(afterReload).toEqual(after);
   } finally {
     await page.evaluate(() => {

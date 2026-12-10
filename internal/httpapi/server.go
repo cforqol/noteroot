@@ -11,15 +11,18 @@ import (
 	"time"
 
 	"noteroot/internal/config"
+	"noteroot/internal/crypt"
 	"noteroot/internal/git"
 	"noteroot/internal/index"
 	"noteroot/internal/integrations"
 	rlog "noteroot/internal/log"
+	"noteroot/internal/login"
 	"noteroot/internal/notebooks"
-	"noteroot/internal/state"
+	"noteroot/internal/objstore"
 	"noteroot/internal/platform"
 	"noteroot/internal/plugins"
 	"noteroot/internal/resources"
+	"noteroot/internal/state"
 	"noteroot/internal/vault"
 	"noteroot/internal/version"
 	"noteroot/web"
@@ -35,7 +38,10 @@ type Server struct {
 	breakers   *notebooks.Breakers
 	recentLogs *rlog.Recent
 	clientErrs *windowLimiter
-	http       *http.Server
+	// sessions holds the login-mode sessions (nil in other modes).
+	sessions *login.Store
+	throttle *login.Throttle
+	http     *http.Server
 
 	// transport is shared by every outbound request this server makes to
 	// another service (Karakeep, Slink, S3-compatible storage): nil
@@ -54,6 +60,9 @@ type Server struct {
 	// only ever set directly by tests, which point it at an httptest
 	// server the guard would otherwise block (loopback).
 	fetchClient *http.Client
+
+	// idxc holds one open search index per plain notebook (#137).
+	idxc *indexCache
 
 	gitMu sync.Mutex
 	git   map[string]*git.Flusher
@@ -75,6 +84,33 @@ type Server struct {
 
 	stopGC     func()
 	stopBackup func()
+	stopDrill  func()
+	// stopPlatSnap ends the platform.db snapshot loop and takes the final
+	// snapshot (#230); platSnap is its bookkeeping.
+	stopPlatSnap func(context.Context)
+	platSnap     platSnapState
+	gitShip      gitShipState
+	drills       drillStore
+	offsite      offsiteStore
+	// reconcileGrace is the age an object needs before the store reconcile
+	// may remove it (#275).
+	reconcileGrace time.Duration
+	// notesRemote is the object store of the S3-primary note mode (#251).
+	notesRemote notesRemote
+	// storeHealth is the read-only switch of the notes store (#231).
+	storeHealth *objstore.Health
+	// probe is the last capability probe of the S3 store (#236).
+	probe probeStore
+	// cleanup is the list of store prefixes to empty later (#279, #280).
+	cleanup storeCleanup
+
+	// Encryption at rest (#93): conversion jobs, and the KDF parameter
+	// source (swapped for a cheap one in tests).
+	enc       *encManager
+	encParams func() (crypt.Params, error)
+	encCtx    context.Context
+	encCancel context.CancelFunc
+	encWG     sync.WaitGroup
 }
 
 func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
@@ -98,7 +134,23 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	git.SetLogger(log)
 	resources.SetLogger(log)
 	s := &Server{cfg: cfg, log: log, reg: reg, recentLogs: recentLogs, plat: platform.NewManager(log)}
+	s.idxc = newIndexCache(log)
+	s.enc = newEncManager()
+	s.encParams = crypt.NewParams
+	s.encCtx, s.encCancel = context.WithCancel(context.Background())
 	s.clientErrs = &windowLimiter{now: time.Now}
+	s.drills = newDrillStore()
+	s.storeHealth = objstore.NewHealth(objstore.HealthConfig{
+		FailAfter:    cfg.S3FailAfter,
+		RecoverAfter: cfg.S3RecoverAfter,
+		BackoffBase:  time.Duration(cfg.S3ProbeSeconds) * time.Second,
+	}, nil, s.onStorageHealthChange)
+	s.offsite = newOffsiteStore()
+	s.reconcileGrace = vault.DefaultReconcileGrace
+	if cfg.AuthMode == config.AuthLogin {
+		s.sessions = login.NewStore(cfg.SessionIdle, cfg.SessionMax)
+		s.throttle = login.NewThrottle(loginFailuresPerIP, loginFailuresTotal, time.Minute)
+	}
 	if tr, err := cfg.BuildTransport(); err != nil {
 		log.Error("custom TLS transport failed, falling back to default", "err", err)
 	} else {
@@ -118,20 +170,26 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.breakers = notebooks.NewBreakers(cfg.BreakerThreshold, breakerCooldown)
 
 	mux := http.NewServeMux()
+	authMW := s.authMiddleware()
 
 	// Unauthenticated
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.Handle("/", StaticHandler(web.FS))
+	// Login mode (ADR 0005): the sign-in surface is open by design; logout
+	// needs the session it ends.
+	mux.Handle("GET /api/v1/auth/session", http.HandlerFunc(s.authSession))
+	mux.Handle("POST /api/v1/auth/login", Chain(http.HandlerFunc(s.authLogin), CSRF(cfg.PublicOrigin)))
+	mux.Handle("POST /api/v1/auth/logout", Chain(http.HandlerFunc(s.authLogout), authMW, CSRF(cfg.PublicOrigin)))
 
 	// Authenticated
 	auth := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode))
+		return Chain(h, authMW)
 	}
 	// Mutations additionally require a non-form content type and a matching
 	// Origin/Referer — see CSRF.
 	mutating := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode), CSRF(cfg.PublicOrigin))
+		return Chain(h, authMW, CSRF(cfg.PublicOrigin))
 	}
 	// nbAuth and nbMutating are auth/mutating plus the per-notebook
 	// circuit breaker: used for every route that actually touches a
@@ -139,10 +197,10 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// rename, delete — stays on plain auth/mutating below, so a broken
 	// notebook whose breaker has tripped can still be fixed or removed.
 	nbAuth := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode), NotebookBreaker(s.breakers))
+		return Chain(h, authMW, NotebookBreaker(s.breakers))
 	}
 	nbMutating := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, Auth(cfg.AuthMode), CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
+		return Chain(h, authMW, CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
 	}
 	// Listing notebooks needs auth like every other route (#134): slugs,
 	// names and lock state describe the user's notes. Behind forward-auth
@@ -150,6 +208,9 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// /healthz, /readyz and the static shell are open (see route_audit_test.go).
 	mux.Handle("GET /api/v1/notebooks", auth(s.listNotebooks))
 	mux.Handle("POST /api/v1/client-errors", mutating(s.clientError))
+	mux.Handle("GET /api/v1/storage/status", auth(s.storageStatus))
+	mux.Handle("GET /api/v1/user/sidebar", auth(s.getUserSidebar))
+	mux.Handle("PUT /api/v1/user/sidebar", mutating(s.putUserSidebar))
 	mux.Handle("POST /api/v1/notebooks", mutating(s.createNotebook))
 	mux.Handle("PATCH /api/v1/notebooks/{slug}", mutating(s.renameNotebook))
 	mux.Handle("DELETE /api/v1/notebooks/{slug}", mutating(s.deleteNotebook))
@@ -160,7 +221,13 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/note/history", nbAuth(s.noteHistory))
 	mux.Handle("GET /n/{slug}/note/diff", nbAuth(s.noteDiff))
 	mux.Handle("GET /n/{slug}/tags", nbAuth(s.listTags))
+	mux.Handle("GET /n/{slug}/duplicates", nbAuth(s.listDuplicates))
 	mux.Handle("GET /n/{slug}/search", nbAuth(s.search))
+	mux.Handle("GET /n/{slug}/collections", nbAuth(s.listCollections))
+	mux.Handle("GET /n/{slug}/collections/{id}/notes", nbAuth(s.collectionNotes))
+	mux.Handle("POST /n/{slug}/collections", nbMutating(s.createCollection))
+	mux.Handle("PATCH /n/{slug}/collections/{id}", nbMutating(s.updateCollection))
+	mux.Handle("DELETE /n/{slug}/collections/{id}", nbMutating(s.deleteCollection))
 	mux.Handle("GET /n/{slug}/trash", nbAuth(s.listTrash))
 	mux.Handle("GET /n/{slug}/trash/note", nbAuth(s.trashedNote))
 	mux.Handle("PUT /n/{slug}/note", nbMutating(s.putNote))
@@ -182,6 +249,17 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 
 	// Content locks (advisory UI password gate; distinct from the edit
 	// locks above). Status and unlock are reads/mutations on state only.
+	// Encryption at rest (#93). Plain auth, not nbAuth: like notebook
+	// management, these must stay reachable when the breaker has tripped.
+	mux.Handle("GET /n/{slug}/encryption", auth(s.encryptionStatus))
+	mux.Handle("GET /n/{slug}/encryption/estimate", auth(s.encryptionEstimate))
+	mux.Handle("POST /n/{slug}/encryption/enable", mutating(s.enableEncryption))
+	mux.Handle("POST /n/{slug}/encryption/unlock", mutating(s.unlockEncryption))
+	mux.Handle("POST /n/{slug}/encryption/lock", mutating(s.lockEncryption))
+	mux.Handle("POST /n/{slug}/encryption/disable", mutating(s.disableEncryption))
+	mux.Handle("POST /n/{slug}/encryption/hide-names", mutating(s.hideNames))
+	mux.Handle("POST /n/{slug}/encryption/resume", mutating(s.resumeEncryption))
+	mux.Handle("POST /n/{slug}/encryption/cancel", mutating(s.cancelEncryption))
 	mux.Handle("GET /n/{slug}/contentlock", nbAuth(s.contentLockStatus))
 	mux.Handle("PUT /n/{slug}/contentlock", nbMutating(s.setContentLock))
 	mux.Handle("DELETE /n/{slug}/contentlock", nbMutating(s.deleteContentLock))
@@ -189,7 +267,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /n/{slug}/contentlock/lock", nbMutating(s.relockContentLock))
 
 	// Resources (stage 5) — uploads allow multipart via CSRFAllowMultipart.
-	mux.Handle("POST /n/{slug}/resources", Chain(http.HandlerFunc(s.uploadResource), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/resources", Chain(http.HandlerFunc(s.uploadResource), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
 	mux.Handle("POST /n/{slug}/resources/presign", nbMutating(s.presignUpload))
 	mux.Handle("POST /n/{slug}/resources/confirm", nbMutating(s.confirmUpload))
 	mux.Handle("POST /n/{slug}/resources/gc", nbMutating(s.gcResources))
@@ -202,13 +280,18 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 
 	// Stage 8: backup, import/export.
 	mux.Handle("POST /n/{slug}/backup", nbMutating(s.createBackup))
+	mux.Handle("POST /n/{slug}/storage/reconcile", nbMutating(s.reconcile))
+	mux.Handle("GET /n/{slug}/backup/drill", nbAuth(s.drillStatus))
+	mux.Handle("POST /n/{slug}/backup/drill", nbMutating(s.runDrillNow))
+	mux.Handle("GET /n/{slug}/backup/offsite", nbAuth(s.offsiteStatus))
 	mux.Handle("GET /n/{slug}/export", nbAuth(s.exportNotebook))
 	mux.Handle("GET /n/{slug}/note/export", nbAuth(s.exportNoteHTML))
 	mux.Handle("GET /n/{slug}/note/export/archive", nbAuth(s.exportNoteArchive))
 	mux.Handle("GET /n/{slug}/export/html", nbAuth(s.exportNotebookHTML))
 	mux.Handle("GET /n/{slug}/export/selection", nbAuth(s.exportSelection))
-	mux.Handle("POST /n/{slug}/import", Chain(http.HandlerFunc(s.importNotebook), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
-	mux.Handle("POST /n/{slug}/note/import", Chain(http.HandlerFunc(s.importNoteArchive), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/import", Chain(http.HandlerFunc(s.importNotebook), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/import/archive", Chain(http.HandlerFunc(s.importForeignArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/note/import", Chain(http.HandlerFunc(s.importNoteArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
 
 	// Resumable import/export jobs: large notebooks (many GB of
 	// resources) transfer without holding one HTTP connection open for
@@ -277,6 +360,11 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("DELETE /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.deleteNote))
 	mux.Handle("GET /api/v1/n/{slug}/raw", s.bearer("note", "read", qpath, s.raw))
 	mux.Handle("GET /api/v1/n/{slug}/search", s.bearer("search", "read", qnone, s.search))
+	mux.Handle("GET /api/v1/n/{slug}/collections", s.bearer("collections", "read", qnone, s.listCollections))
+	mux.Handle("GET /api/v1/n/{slug}/collections/{id}/notes", s.bearer("search", "read", qnone, s.collectionNotes))
+	mux.Handle("POST /api/v1/n/{slug}/collections", s.bearer("collections", "write", qnone, s.createCollection))
+	mux.Handle("PATCH /api/v1/n/{slug}/collections/{id}", s.bearer("collections", "write", qnone, s.updateCollection))
+	mux.Handle("DELETE /api/v1/n/{slug}/collections/{id}", s.bearer("collections", "write", qnone, s.deleteCollection))
 	mux.Handle("GET /api/v1/n/{slug}/tree", s.bearer("tree", "read", qnone, s.tree))
 	mux.Handle("GET /api/v1/n/{slug}/trash", s.bearer("trash", "read", qnone, s.listTrash))
 	mux.Handle("GET /api/v1/n/{slug}/trash/note", s.bearer("trash", "read", qname, s.trashedNote))
@@ -296,15 +384,21 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/n/{slug}/export/jobs/{id}/download", s.bearer("export", "read", qnone, s.downloadExportJob))
 	mux.Handle("DELETE /api/v1/n/{slug}/export/jobs/{id}", s.bearer("export", "read", qnone, s.deleteExportJob))
 	mux.Handle("POST /api/v1/n/{slug}/backup", s.bearer("backup", "write", qnone, s.createBackup))
+	mux.Handle("POST /api/v1/n/{slug}/storage/reconcile", s.bearer("backup", "write", qnone, s.reconcile))
+	mux.Handle("GET /api/v1/n/{slug}/backup/drill", s.bearer("backup", "read", qnone, s.drillStatus))
+	mux.Handle("POST /api/v1/n/{slug}/encryption/cancel", s.bearer("encryption", "write", qnone, s.cancelEncryption))
+	mux.Handle("POST /api/v1/n/{slug}/backup/drill", s.bearer("backup", "write", qnone, s.runDrillNow))
+	mux.Handle("GET /api/v1/n/{slug}/backup/offsite", s.bearer("backup", "read", qnone, s.offsiteStatus))
 
 	// External integration proxies — no per-notebook scope, auth only.
 	mux.Handle("GET /api/v1/integrations/status", auth(s.integrationStatus))
 	mux.Handle("GET /api/v1/integrations/s3/test", auth(s.testS3))
+	mux.Handle("POST /api/v1/integrations/s3/probe", mutating(s.reprobeS3))
 	mux.Handle("GET /api/v1/integrations/slink/test", auth(s.testSlink))
 	mux.Handle("GET /api/v1/integrations/karakeep/test", auth(s.testKarakeep))
 	mux.Handle("POST /api/v1/integrations/karakeep/archive", mutating(s.archiveWithKarakeep))
 	mux.Handle("POST /api/v1/integrations/slink/upload",
-		Chain(http.HandlerFunc(s.uploadToSlink), Auth(cfg.AuthMode), CSRFAllowMultipart(cfg.PublicOrigin)))
+		Chain(http.HandlerFunc(s.uploadToSlink), authMW, CSRFAllowMultipart(cfg.PublicOrigin)))
 
 	// Admin health page (#49): a per-notebook summary across every
 	// notebook at once — breaker state, resource usage, global quota.
@@ -338,7 +432,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		extraConnect = append(extraConnect, o)
 	}
 	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
-	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), SharedArrayBuffer, secHdrs, Gzip)
+	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), s.conversionGuard, SharedArrayBuffer, secHdrs, Gzip)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,
@@ -349,8 +443,41 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	}
 	s.git = map[string]*git.Flusher{}
 	s.purgeTrash()
+	s.warnVisibleKeys()
+	s.startStorageProbe() // first: the store marker waits for its result
+	if s.noteRemoteEnabled() {
+		// A fresh disk with an intact store comes back in the background; the
+		// server answers meanwhile (a cold read fetches what it needs).
+		s.encWG.Add(1)
+		go func() {
+			defer s.encWG.Done()
+			_ = s.runStoreCleanup(s.encCtx) // logged; kept for the next try
+			s.hydrateCold(s.encCtx)
+			s.restoreGitHistories(s.encCtx)
+			s.reconcileStore(s.encCtx)
+		}()
+	}
+	if s.noteRemoteEnabled() {
+		s.encWG.Add(1)
+		go func() {
+			defer s.encWG.Done()
+			s.storageProbeLoop(s.encCtx)
+		}()
+	}
 	s.stopGC = s.startGC()
 	s.stopBackup = s.startBackupScheduler()
+	s.stopDrill = s.startDrillScheduler()
+	// A notebook without platform.db (a fresh disk) gets its last snapshot
+	// back before anything opens the file.
+	s.warnPlatSnapNoKey()
+	if s.platSnapUsable() {
+		rctx, rcancel := context.WithTimeout(context.Background(), platRestoreBudget)
+		s.restorePlatformDBs(rctx)
+		rcancel()
+	}
+	// After the restore, whose sweep of leftover temporary copies must not
+	// meet a snapshot in progress.
+	s.stopPlatSnap = s.startPlatformSnapshotScheduler()
 	// Load every notebook's extensions at boot so hooks and
 	// integrations are live before the first mutation reaches them.
 	// Failures log and continue: extensions degrade, notebooks do not.
@@ -370,7 +497,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 // Failures are logged; a stuck purge must never block boot or a sweep.
 func (s *Server) purgeTrash() {
 	for _, nb := range s.reg.List() {
-		s.purgeNotebookTrash(nb)
+		s.purgeNotebookTrash(context.Background(), nb)
 	}
 }
 
@@ -378,12 +505,24 @@ func (s *Server) purgeTrash() {
 // many entries went. A notebook set to "never" is left alone, and a
 // failure is logged rather than surfaced: losing a purge only costs
 // disk, while failing the caller would cost the user their action.
-func (s *Server) purgeNotebookTrash(nb *notebooks.Notebook) int {
+func (s *Server) purgeNotebookTrash(ctx context.Context, nb *notebooks.Notebook) int {
 	cutoff, ok := nb.Manifest.TrashCutoff(time.Now())
 	if !ok {
 		return 0
 	}
-	tr := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash())
+	// With the object store the purge also removes the entries there. Look
+	// at the local entries first: a sweep with nothing due must not wait on
+	// (or even touch) the store.
+	if !s.anyTrashDue(nb, cutoff) {
+		return 0
+	}
+	v, err := s.vaultForWrite(ctx, nb)
+	if err != nil {
+		s.log.Warn("trash purge skipped: storage not available", "notebook", nb.Manifest.Slug,
+			"reason", offsiteReason(err))
+		return 0
+	}
+	tr := vault.OpenTrash(v, nb.Layout.Trash())
 	n, err := tr.Purge(cutoff)
 	if err != nil {
 		s.log.Warn("trash purge failed", "notebook", nb.Manifest.Slug, "err", err)
@@ -393,15 +532,39 @@ func (s *Server) purgeNotebookTrash(nb *notebooks.Notebook) int {
 	return n
 }
 
+// anyTrashDue reports whether a local trash entry is older than cutoff.
+func (s *Server) anyTrashDue(nb *notebooks.Notebook, cutoff time.Time) bool {
+	entries, err := vault.OpenTrash(vault.Open(nb.Layout.Vault()), nb.Layout.Trash()).List()
+	if err != nil {
+		return true // let the purge itself report it
+	}
+	for _, e := range entries {
+		if e.DeletedAt.Before(cutoff) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) ListenAndServe() error { return s.http.ListenAndServe() }
 func (s *Server) Shutdown(ctx context.Context) error {
 	err := s.http.Shutdown(ctx)
+	// Stop conversions between files; the manifest's pending marker lets
+	// the next start resume them.
+	s.encCancel()
+	s.encWG.Wait()
 	s.flushGit()
+	// The last commits are in: ship them within the shutdown context.
+	s.stopGitShip(ctx)
+	s.idxc.closeAll()
 	if s.stopGC != nil {
 		s.stopGC()
 	}
 	if s.stopBackup != nil {
 		s.stopBackup()
+	}
+	if s.stopDrill != nil {
+		s.stopDrill()
 	}
 	// Extensions first: their hooks and deliveries may still be
 	// draining into the bus.
@@ -414,17 +577,58 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.plat != nil {
 		s.plat.Close()
 	}
+	// Last: nothing writes platform.db any more.
+	if s.stopPlatSnap != nil {
+		s.stopPlatSnap(ctx)
+	}
 	return err
+}
+
+// redactedPath stands in for a note path in log lines about an encrypted
+// notebook: the log may outlive the key and is not under its protection.
+const redactedPath = "<redacted>"
+
+// logPath returns p, or redactedPath when nb is encrypted.
+func (s *Server) logPath(nb *notebooks.Notebook, p string) string {
+	if nb != nil && nb.Manifest.Encrypted() {
+		return redactedPath
+	}
+	return p
+}
+
+// logPathSlug is logPath for call sites that only have the slug. A slug
+// that names no notebook has nothing encrypted to protect.
+func (s *Server) logPathSlug(slug, p string) string {
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		return p
+	}
+	return s.logPath(nb, p)
 }
 
 // markGitDirty records a mutation for coalesced autocommit. It never fails:
 // the write already succeeded, git is recovery.
+//
+// An encrypted notebook's commit messages carry the action and actor only:
+// `git log` is readable on disk, so a path there would leak the very names
+// the encryption is meant to hide (#206).
 func (s *Server) markGitDirty(nb *notebooks.Notebook, op git.Op) {
+	if nb.Manifest.Encrypted() {
+		op.Path = ""
+	}
 	s.gitMu.Lock()
 	defer s.gitMu.Unlock()
 	f, ok := s.git[nb.Manifest.Slug]
 	if !ok {
 		f = git.New(nb.Layout.Vault(), s.log)
+		if s.gitShipEnabled() {
+			slug := nb.Manifest.Slug
+			f.SetGate(func() bool { return s.gitCommitAllowed(nb) })
+			f.SetOnCommit(func() { s.kickGitShip(slug) })
+			// An empty repository's first commit waits for the check against
+			// the store, which this starts.
+			s.kickGitShip(slug)
+		}
 		s.git[nb.Manifest.Slug] = f
 	}
 	f.MarkDirty(op)
@@ -447,13 +651,13 @@ func (s *Server) flushGit() {
 // Returns (path, true) if found, ("", false) otherwise.
 func (s *Server) resolveWikilink(nb *notebooks.Notebook, target string) (string, bool) {
 	ctx := context.Background()
-	idx, _, err := index.Open(ctx, nb.Layout.IndexDB(), nb.Layout.StateDB())
+	h, err := s.idxc.open(ctx, nb)
 	if err != nil {
 		return "", false
 	}
-	defer idx.Close()
+	defer func() { _ = h.Close() }() // read-only handle: nothing to lose on close
 	// Search the identity map for the target
-	links, err := idx.Outgoing(ctx, "")
+	links, err := h.Index().Outgoing(ctx, "")
 	if err != nil {
 		return "", false
 	}
@@ -466,7 +670,7 @@ func (s *Server) resolveWikilink(nb *notebooks.Notebook, target string) (string,
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.V, "timezone": serverTimezone()})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.String(), "timezone": serverTimezone()})
 }
 
 // serverTimezone reports the IANA zone name the server itself runs in, so
@@ -487,11 +691,17 @@ func serverTimezone() string {
 }
 
 func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"status":    "ready",
-		"version":   version.V,
+		"version":   version.String(),
 		"notebooks": len(s.reg.List()),
-	})
+	}
+	if d := s.cfg.DrillSchedule; d != "" && d != "0" {
+		// The worst last result across notebooks, without naming any: this
+		// endpoint is unauthenticated.
+		out["restore_drill"] = s.drills.worst()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) listNotebooks(w http.ResponseWriter, r *http.Request) {

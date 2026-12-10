@@ -16,13 +16,17 @@ import (
 // reqLine returns the request-log line for path.
 func reqLine(t *testing.T, buf *bytes.Buffer, path string) map[string]any {
 	t.Helper()
-	for _, l := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+	// A background index build may still be logging into buf.
+	capturedLogMu.Lock()
+	snapshot := append([]byte(nil), buf.Bytes()...)
+	capturedLogMu.Unlock()
+	for _, l := range bytes.Split(bytes.TrimSpace(snapshot), []byte("\n")) {
 		m := map[string]any{}
 		if json.Unmarshal(l, &m) == nil && m["msg"] == "req" && m["path"] == path {
 			return m
 		}
 	}
-	t.Fatalf("no request line for %s: %s", path, buf)
+	t.Fatalf("no request line for %s: %s", path, snapshot)
 	return nil
 }
 

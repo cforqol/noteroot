@@ -117,7 +117,7 @@ func TestKarakeepArchive_success(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"bm123","url":%q}`, body["url"])
+		_, _ = fmt.Fprintf(w, `{"id":"bm123","url":%q}`, body["url"])
 	}))
 	defer kk.Close()
 
@@ -264,7 +264,7 @@ func TestSlinkUpload_success(t *testing.T) {
 		}
 		_ = f.Close()
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"url":"https://slink.example.com/f/%s"}`, hdr.Filename)
+		_, _ = fmt.Fprintf(w, `{"url":"https://slink.example.com/f/%s"}`, hdr.Filename)
 	}))
 	defer sl.Close()
 

@@ -308,3 +308,106 @@ describe('preferences survive a restart', () => {
     expect(checkState('flash')).toBe(true);  // fallback to the default
   });
 });
+
+describe('sound and dragging', () => {
+  function stubAudio() {
+    const calls = { started: 0, stopped: 0, created: 0 };
+    const param = () => ({ value: 0, setValueAtTime: jest.fn(), exponentialRampToValueAtTime: jest.fn() });
+    window.AudioContext = class {
+      constructor() { calls.created++; this.currentTime = 1; this.destination = {}; }
+      createOscillator() {
+        return { connect() {}, frequency: param(), start() { calls.started++; }, stop() { calls.stopped++; } };
+      }
+      createGain() { return { connect() {}, gain: param() }; }
+    };
+    return calls;
+  }
+  afterEach(() => { delete window.AudioContext; });
+
+  test('a finished phase beeps once when sound is enabled', () => {
+    jest.useFakeTimers();
+    const calls = stubAudio();
+    mount();
+    setCheck('sound', true);
+    setCheck('sound', false);
+    setCheck('sound', true);          // context is reused, not recreated
+    expect(calls.created).toBe(1);
+    setInput('work', '1');
+    runPhaseToCompletion();
+    expect(calls.started).toBe(1);
+    expect(calls.stopped).toBe(1);
+  });
+
+  test('enabling sound without Web Audio does not throw or beep', () => {
+    jest.useFakeTimers();
+    mount();
+    expect(() => setCheck('sound', true)).not.toThrow();
+    setInput('work', '1');
+    expect(() => runPhaseToCompletion()).not.toThrow();
+  });
+
+  test('dragging the header moves the widget until mouseup', () => {
+    mount();
+    const ev = (type, init = {}) => new MouseEvent(type, { bubbles: true, ...init });
+    $('.pomo-header').dispatchEvent(ev('mousedown', { clientX: 10, clientY: 10 }));
+    document.dispatchEvent(ev('mousemove', { clientX: 110, clientY: 60 }));
+    const w = $('#pomo-widget');
+    expect(w.style.left).toBe('100px');
+    expect(w.style.top).toBe('50px');
+    document.dispatchEvent(ev('mouseup'));
+    document.dispatchEvent(ev('mousemove', { clientX: 400, clientY: 400 }));
+    expect(w.style.left).toBe('100px');
+  });
+
+  test('mousedown on a control inside the header does not drag', () => {
+    mount();
+    const w = $('#pomo-widget');
+    $('.pomo-close').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 1, clientY: 1 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 90, clientY: 90 }));
+    expect(w.style.left).toBe('');
+  });
+});
+
+describe('time-up dialog dismissal and pausing', () => {
+  function hiddenFinish() {
+    jest.useFakeTimers();
+    mount();
+    setInput('work', '1');
+    toggleBtn().click();
+    runPhaseToCompletion();
+  }
+
+  test('Escape dismisses the dialog and ignores other keys', () => {
+    hiddenFinish();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect($('.pomo-dialog-overlay')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect($('.pomo-dialog-overlay')).toBeNull();
+  });
+
+  test('clicking the backdrop dismisses, clicking the box does not', () => {
+    hiddenFinish();
+    $('.pomo-dialog').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect($('.pomo-dialog-overlay')).not.toBeNull();
+    $('.pomo-dialog-overlay').click();
+    expect($('.pomo-dialog-overlay')).toBeNull();
+  });
+
+  test('start pauses to Resume and resumes counting', () => {
+    jest.useFakeTimers();
+    mount();
+    toggleBtn().click();
+    toggleBtn().click();
+    const start = $('.pomo-start') || document.querySelector('#pomo-start');
+    start.click();
+    jest.advanceTimersByTime(2000);
+    start.click();
+    expect(start.textContent).toBe('Resume');
+    const paused = time();
+    jest.advanceTimersByTime(5000);
+    expect(time()).toBe(paused);
+    start.click();
+    jest.advanceTimersByTime(1000);
+    expect(time()).not.toBe(paused);
+  });
+});

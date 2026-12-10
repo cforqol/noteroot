@@ -64,8 +64,8 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (serverProc) serverProc.kill();
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
-  if (scratchDir) rmSync(scratchDir, { recursive: true, force: true });
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  if (scratchDir) rmSync(scratchDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 // Plain-text editor unless a test opts in to Vim; no welcome modal.

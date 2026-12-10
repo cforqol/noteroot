@@ -15,6 +15,15 @@ const CACHE_STATUS_TITLE = {
   uncached: 'Not available offline',
 };
 
+/** The small status dot shown before a note's label (also used by the Daily Notes list). */
+export function buildCacheDot(doc, status) {
+  const dot = doc.createElement('span');
+  dot.className = `cache-dot cache-${status}`;
+  dot.setAttribute('aria-hidden', 'true');
+  dot.title = CACHE_STATUS_TITLE[status];
+  return dot;
+}
+
 const INDENT_PX = 12;
 const LONG_PRESS_MS = 450;
 const MOVE_THRESHOLD_PX = 10;
@@ -184,7 +193,7 @@ function attachLongPress(doc, main, row, node, onDropNote, onLongPress) {
   });
 }
 
-function buildRootDropZone(doc, onDropNote, onDropFolder) {
+function buildRootDropZone(doc, onDropNote, onDropFolder, onRootMenu) {
   const row = doc.createElement('div');
   row.className = 'row root-zone';
   const btn = doc.createElement('div');
@@ -199,6 +208,24 @@ function buildRootDropZone(doc, onDropNote, onDropFolder) {
   label.textContent = '/ root';
   btn.append(icon, label);
   row.append(btn);
+  if (onRootMenu) {
+    // Same ⋯ button and right-click as every other row (#144).
+    const menu = doc.createElement('button');
+    menu.type = 'button';
+    menu.className = 'row-menu';
+    menu.textContent = '⋯';
+    menu.setAttribute('aria-label', 'Actions for the notebook root');
+    menu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const r = menu.getBoundingClientRect();
+      onRootMenu(r.left, r.bottom);
+    });
+    row.append(menu);
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      onRootMenu(e.clientX, e.clientY);
+    });
+  }
   row.addEventListener('dragover', (e) => {
     if (!e.dataTransfer.types.includes('text/x-noteroot-path') && !e.dataTransfer.types.includes('text/x-noteroot-folder-path')) return;
     e.preventDefault();
@@ -256,7 +283,7 @@ export function renderTree(container, root, ctx = {}, doc = document) {
     collapsed = new Set(), decorations = {},
     onOpen = () => {}, onToggle = () => {}, onMenu = () => {},
     onDropNote = null, onDropFolder = null, onLongPress = null,
-    cacheTimestamps = null,
+    cacheTimestamps = null, onRootMenu = null,
   } = ctx;
   const totals = annotateCounts(root);
 
@@ -265,12 +292,7 @@ export function renderTree(container, root, ctx = {}, doc = document) {
   // care about it).
   const cacheDot = (node) => {
     if (!cacheTimestamps) return null;
-    const status = noteCacheStatus(node.modTime, cacheTimestamps.get(node.path) ?? null);
-    const dot = doc.createElement('span');
-    dot.className = `cache-dot cache-${status}`;
-    dot.setAttribute('aria-hidden', 'true');
-    dot.title = CACHE_STATUS_TITLE[status];
-    return dot;
+    return buildCacheDot(doc, noteCacheStatus(node.modTime, cacheTimestamps.get(node.path) ?? null));
   };
 
   const menuButton = (node) => {
@@ -420,8 +442,8 @@ export function renderTree(container, root, ctx = {}, doc = document) {
     empty.className = 'muted tree-empty';
     empty.textContent = 'No notes yet. Use "+ Note" to create one.';
     container.replaceChildren(empty);
-  } else if (onDropNote || onDropFolder) {
-    container.replaceChildren(buildRootDropZone(doc, onDropNote, onDropFolder), body);
+  } else if (onDropNote || onDropFolder || onRootMenu) {
+    container.replaceChildren(buildRootDropZone(doc, onDropNote, onDropFolder, onRootMenu), body);
   } else {
     container.replaceChildren(body);
   }

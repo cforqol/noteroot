@@ -183,12 +183,20 @@ func (s *S3Store) putBytes(key string, body []byte) error {
 // Uses a direct SigV4-signed PUT (not presigned) to support streaming
 // and to include SSE headers when configured.
 func (s *S3Store) PutObject(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
-	return s.putDirect(ctx, key, r, size, contentType)
+	return s.putDirect(ctx, key, r, size, contentType, nil)
+}
+
+// PutObjectIfAbsent is PutObject with "If-None-Match: *" (a conditional
+// write): the endpoint answers 412 when the key exists. Endpoints that do
+// not implement it either answer 501 or ignore the header and overwrite, so
+// callers must probe before relying on it.
+func (s *S3Store) PutObjectIfAbsent(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
+	return s.putDirect(ctx, key, r, size, contentType, map[string]string{"if-none-match": "*"})
 }
 
 // putDirect issues a SigV4-authenticated PUT request (not presigned).
 // UNSIGNED-PAYLOAD allows streaming without pre-computing the body hash.
-func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
+func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size int64, contentType string, extra map[string]string) error {
 	objURL, err := s.objectURL(key)
 	if err != nil {
 		return err
@@ -218,6 +226,10 @@ func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size i
 		if s.cfg.SSEKeyID != "" && s.cfg.SSE == "aws:kms" {
 			hdrMap["x-amz-server-side-encryption-aws-kms-key-id"] = s.cfg.SSEKeyID
 		}
+	}
+
+	for k, v := range extra {
+		hdrMap[k] = v
 	}
 
 	names := make([]string, 0, len(hdrMap))
@@ -276,8 +288,7 @@ func (s *S3Store) putDirect(ctx context.Context, key string, r io.Reader, size i
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("s3: put status %d: %s", resp.StatusCode, b)
+		return statusErr("put", resp)
 	}
 	return nil
 }
@@ -452,6 +463,13 @@ func (s *S3Store) Presign(method, key string, expiry time.Duration) (string, err
 // presignWithExtras is like Presign but includes extra signed headers in the URL.
 // extraHeaders (e.g. SSE headers) must also be sent with the actual request.
 func (s *S3Store) presignWithExtras(method, key string, expiry time.Duration, extraHeaders map[string]string) (string, error) {
+	return s.presignFull(method, key, expiry, extraHeaders, nil)
+}
+
+// presignFull is presignWithExtras plus extra query parameters (e.g. the
+// list-type, prefix and continuation-token of a ListObjectsV2 call); they
+// are part of the signed canonical query.
+func (s *S3Store) presignFull(method, key string, expiry time.Duration, extraHeaders map[string]string, extraQuery url.Values) (string, error) {
 	if expiry <= 0 {
 		expiry = 15 * time.Minute
 	}
@@ -474,6 +492,9 @@ func (s *S3Store) presignWithExtras(method, key string, expiry time.Duration, ex
 	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.cfg.Region)
 
 	query := parsed.Query()
+	for k, v := range extraQuery {
+		query[k] = v
+	}
 	query.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
 	query.Set("X-Amz-Credential", s.cfg.AccessKey+"/"+credentialScope)
 	query.Set("X-Amz-Date", amzDate)

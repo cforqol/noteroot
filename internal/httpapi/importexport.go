@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/git"
 	rlog "noteroot/internal/log"
 	"noteroot/internal/markdown"
@@ -242,9 +243,12 @@ func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 // by prefix, not a per-path lookup. Streams a .zip (not .tar.gz, unlike
 // the other archive exports here) because that is what was asked for —
 // double-clickable on every OS without extra tooling. attachments=1
-// adds every referenced resource blob, deduplicated across the whole
-// selection, in the same resources.json + resources/<sha> layout
-// exportNoteArchive already uses.
+// adds every referenced resource blob at exactly the path its note links
+// to (#190: /n/<slug>/resources/<sha> becomes n/<slug>/resources/<sha>,
+// a relative link is resolved against the note's folder), plus a
+// resources.json manifest with each blob's original filename and MIME
+// type that the archive import reads back (#191). Notes are exported
+// unchanged.
 func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	nb, ok := s.reg.Get(slug)
@@ -276,18 +280,9 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v := vault.Open(nb.Layout.Vault())
-	vaultRoot := nb.Layout.Vault()
 	var notePaths []string
-	_ = filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, werr error) error {
-		if werr != nil || d.IsDir() {
-			return werr
-		}
-		rel, relErr := filepath.Rel(vaultRoot, p)
-		if relErr != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if vault.Ignored(rel) || !vault.IsNote(rel) || !matches(rel) {
+	_ = v.WalkNotes(func(rel string) error {
+		if !matches(rel) {
 			return nil
 		}
 		// A lock on the note or any ancestor this session hasn't opened
@@ -313,12 +308,19 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+archiveName+`.zip"`)
 	w.WriteHeader(http.StatusOK)
 
+	reqID := requestIDFrom(r.Context())
+	s.log.Info("selection export: start", "notebook", slug, "paths", len(selected),
+		"notes", len(notePaths), "attachments", includeAttachments, "request_id", reqID)
+
 	zw := zip.NewWriter(w)
 	defer func() { _ = zw.Close() }()
 
+	noteSet := map[string]bool{}
+	contents := map[string][]byte{}
 	for _, rel := range notePaths {
 		content, rerr := v.Read(rel)
 		if rerr != nil {
+			s.log.Warn("selection export: note unreadable", "notebook", slug, "note", rel, "request_id", reqID)
 			continue
 		}
 		f, cerr := zw.Create(rel)
@@ -326,34 +328,60 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		_, _ = f.Write(content)
+		noteSet[rel] = true
+		contents[rel] = content
 	}
 
 	if !includeAttachments {
+		s.log.Info("selection export: done", "notebook", slug, "notes", len(noteSet), "resources", 0, "request_id", reqID)
 		return
 	}
 	store, journal, cleanup, rerr := s.openResources(r.Context(), nb)
 	if rerr != nil {
-		s.log.Warn("selection export: resources unavailable", "notebook", slug, "err", rerr)
+		s.log.Warn("selection export: resources unavailable", "notebook", slug, "err", rerr, "request_id", reqID)
 		return
 	}
 	defer cleanup()
 
+	// Each resource is written at exactly the path its note links to
+	// (#190), once per distinct path, so links resolve after extraction.
+	// resources.json keeps the original filename and MIME for re-import.
 	seen := map[string]bool{}
+	written := map[string]bool{}
 	var metas []resourceMeta
+	metaBySHA := map[string]resourceMeta{}
+	type entry struct{ sha, path string }
+	var entries []entry
 	for _, rel := range notePaths {
-		content, rerr := v.Read(rel)
-		if rerr != nil {
+		content, ok := contents[rel]
+		if !ok {
 			continue
 		}
+		known := map[string]bool{}
 		for _, m := range noteResourceSHAs(content, store, journal) {
-			if seen[m.SHA] {
-				continue
+			known[m.SHA] = true
+			if !seen[m.SHA] {
+				seen[m.SHA] = true
+				metas = append(metas, m)
+				metaBySHA[m.SHA] = m
 			}
-			seen[m.SHA] = true
-			metas = append(metas, m)
+		}
+		for _, ref := range noteResourceRefs(rel, content, func(sha string) bool { return known[sha] }) {
+			switch {
+			case ref.Err != nil:
+				s.log.Warn("selection export: resource path rejected", "notebook", slug, "note", rel,
+					"sha", ref.SHA, "reason", ref.Err.Error(), "request_id", reqID)
+			case noteSet[ref.Path]:
+				s.log.Warn("selection export: resource path collides with a note", "notebook", slug, "note", rel,
+					"sha", ref.SHA, "request_id", reqID)
+			case !written[ref.Path]:
+				written[ref.Path] = true
+				entries = append(entries, entry{ref.SHA, ref.Path})
+			}
 		}
 	}
 	if len(metas) == 0 {
+		s.log.Info("selection export: done", "notebook", slug, "notes", len(noteSet), "resources", 0, "request_id", reqID)
 		return
 	}
 	if mf, merr := json.Marshal(metas); merr == nil {
@@ -361,18 +389,23 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 			_, _ = f.Write(mf)
 		}
 	}
-	for _, m := range metas {
-		rc, gerr := store.Get(m.SHA)
+	added := 0
+	for _, e := range entries {
+		rc, gerr := store.Get(e.sha)
 		if gerr != nil {
-			s.log.Error("selection export: blob unreadable", "sha", m.SHA, "err", gerr)
+			s.log.Error("selection export: blob unreadable", "notebook", slug, "sha", e.sha, "err", gerr, "request_id", reqID)
 			continue
 		}
-		f, cerr := zw.Create(resourceDirPrefix + m.SHA)
+		f, cerr := zw.Create(e.path)
 		if cerr == nil {
 			_, _ = io.Copy(f, rc)
+			added++
+			s.log.Debug("selection export: resource added", "notebook", slug, "sha", e.sha, "entry", e.path,
+				"filename", metaBySHA[e.sha].Filename, "mime", metaBySHA[e.sha].MIME, "request_id", reqID)
 		}
 		_ = rc.Close()
 	}
+	s.log.Info("selection export: done", "notebook", slug, "notes", len(noteSet), "resources", added, "request_id", reqID)
 }
 
 // importNoteArchive handles POST /n/{slug}/note/import — accepts a .tar.gz
@@ -555,6 +588,14 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Apply the note.
+	if !dryRun {
+		wv, err := s.vaultForWrite(r.Context(), nb)
+		if err != nil {
+			s.vaultError(w, r, err)
+			return
+		}
+		v = wv
+	}
 	if noteIdx >= 0 {
 		existing, readErr := v.Read(validNote.path)
 		if readErr == nil && sha256Hex(existing) == validNote.sha {
@@ -624,20 +665,12 @@ func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook,
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 
-	vaultRoot := nb.Layout.Vault()
-	walkErr := filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+	v := vault.Open(nb.Layout.Vault())
+	walkErr := v.WalkNotes(func(rel string) error {
+		content, readErr := v.ReadNote(rel)
+		if errors.Is(readErr, crypt.ErrLocked) {
+			return readErr
 		}
-		rel, relErr := filepath.Rel(vaultRoot, p)
-		if relErr != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if vault.Ignored(rel) || !vault.IsNote(rel) {
-			return nil
-		}
-		content, readErr := os.ReadFile(p)
 		if readErr != nil {
 			return nil
 		}
@@ -913,6 +946,12 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 	}
 
 	// Apply.
+	wv, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return true
+	}
+	v = wv
 	validIdx := 0
 	for i := range results {
 		if results[i].Status != "" {
@@ -961,6 +1000,13 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 // The repo is (re)initialised first so unbundle works on a notebook whose
 // git repo was never created.
 func (s *Server) applyHistoryBundle(ctx context.Context, nb *notebooks.Notebook, bundle []byte) error {
+	if nb.Manifest.Encrypted() {
+		// Imported commits would carry plaintext objects into the
+		// encrypted notebook's repository; the notes themselves were
+		// written (and encrypted) normally.
+		s.log.Info("import: git history skipped for encrypted notebook", "notebook", nb.Manifest.Slug)
+		return nil
+	}
 	vaultDir := nb.Layout.Vault()
 	if err := git.Init(ctx, vaultDir); err != nil {
 		return err
@@ -1169,7 +1215,17 @@ hr { border: 0; border-top: 1px solid #ddd; margin: 2rem 0; }
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.html"`, safeFilename(strings.TrimSuffix(filepath.Base(path), ".md"))))
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(page))
+	// Headers are out; a client that went away cannot be told anything.
+	_, _ = w.Write([]byte(page))
+}
+
+// closeExportZip finishes a streamed zip. The status line is already
+// sent, so a failure here (typically the client disconnecting) can only
+// be logged.
+func (s *Server) closeExportZip(zw *zip.Writer, slug string) {
+	if err := zw.Close(); err != nil {
+		s.log.Warn("export: zip not finished", "notebook", slug, "err", err)
+	}
 }
 
 // exportNotebookHTML exports the entire notebook as a zip of HTML files.
@@ -1189,25 +1245,12 @@ func (s *Server) exportNotebookHTML(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	zw := zip.NewWriter(w)
-	defer zw.Close()
+	defer s.closeExportZip(zw, slug)
 
 	v := vault.Open(nb.Layout.Vault())
-	vaultRoot := nb.Layout.Vault()
 
-	err := filepath.WalkDir(vaultRoot, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, relErr := filepath.Rel(vaultRoot, p)
-		if relErr != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if vault.Ignored(rel) || !vault.IsNote(rel) {
-			return nil
-		}
-
-		content, readErr := v.Read(rel)
+	err := v.WalkNotes(func(rel string) error {
+		content, readErr := v.ReadNote(rel)
 		if readErr != nil {
 			return nil
 		}

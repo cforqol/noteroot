@@ -60,6 +60,14 @@ var migrations = []string{
 		expires_at INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS lock_sessions_path ON lock_sessions(path);`,
+	// One row once the full identity backfill ran against this database.
+	// It lives here, not in index.db, so a recreated state.db loses it
+	// together with the identity map it describes (an empty map alone
+	// cannot tell "recreated" from "no note has an id").
+	`CREATE TABLE IF NOT EXISTS identity_pass (
+		id      INTEGER PRIMARY KEY CHECK (id = 1),
+		done_at INTEGER NOT NULL
+	);`,
 }
 
 func Migrate(ctx context.Context, db *sql.DB) error {

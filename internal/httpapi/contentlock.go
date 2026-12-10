@@ -40,7 +40,7 @@ func (s *Server) openLockState(r *http.Request, slug string) (*lockState, bool) 
 	if !ok {
 		return nil, false
 	}
-	db, _, err := state.Open(r.Context(), nb.Layout.StateDB())
+	db, _, err := state.OpenFor(r.Context(), nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		return nil, false
 	}
@@ -211,12 +211,12 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
+		s.stateFailed(w, slug, "state unavailable")
 		return
 	}
 	defer ls.close()
 	if allowed, err := ls.allows(r, rel); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lock check failed"})
+		s.stateFailed(w, slug, "lock check failed")
 		return
 	} else if !allowed {
 		writeJSON(w, http.StatusLocked, map[string]any{"error": "locked", "path": rel})
@@ -229,7 +229,7 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := ls.db.SetLockConfig(r.Context(), rel, state.PathKind(kind), hash, salt); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lock failed"})
+		s.stateFailed(w, slug, "lock failed")
 		return
 	}
 	// Setting or changing a password revokes the setter's own sessions on
@@ -240,7 +240,7 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 	for _, tok := range tokens {
 		paths, err := ls.db.SessionPaths(r.Context(), []string{tok})
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lock failed"})
+			s.stateFailed(w, slug, "lock failed")
 			return
 		}
 		if len(paths) > 0 && paths[0] == rel {
@@ -274,7 +274,7 @@ func (s *Server) deleteContentLock(w http.ResponseWriter, r *http.Request) {
 	}
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
+		s.stateFailed(w, slug, "state unavailable")
 		return
 	}
 	defer ls.close()
@@ -283,7 +283,7 @@ func (s *Server) deleteContentLock(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no lock on that path"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unlock failed"})
+		s.stateFailed(w, slug, "unlock failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": norm, "locked": false})
@@ -319,7 +319,7 @@ func (s *Server) unlockContentLock(w http.ResponseWriter, r *http.Request) {
 
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
+		s.stateFailed(w, slug, "state unavailable")
 		return
 	}
 	defer ls.close()
@@ -330,7 +330,7 @@ func (s *Server) unlockContentLock(w http.ResponseWriter, r *http.Request) {
 	// forgiving when a folder and its parent both have passwords.
 	locks, err := ls.db.LocksFor(r.Context(), norm)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lock check failed"})
+		s.stateFailed(w, slug, "lock check failed")
 		return
 	}
 	if len(locks) == 0 {
@@ -355,12 +355,12 @@ func (s *Server) unlockContentLock(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := lock.NewToken()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unlock failed"})
+		s.stateFailed(w, slug, "unlock failed")
 		return
 	}
 	expires, err := ls.db.CreateSession(r.Context(), matched.Path, token)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unlock failed"})
+		s.stateFailed(w, slug, "unlock failed")
 		return
 	}
 	tokens := lock.AddToken(lock.ParseTokens(cookieValue(r, lock.CookieName(slug))), token)
@@ -393,7 +393,7 @@ func (s *Server) relockContentLock(w http.ResponseWriter, r *http.Request) {
 	}
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
+		s.stateFailed(w, slug, "state unavailable")
 		return
 	}
 	defer ls.close()
@@ -403,7 +403,7 @@ func (s *Server) relockContentLock(w http.ResponseWriter, r *http.Request) {
 	for _, tok := range tokens {
 		paths, err := ls.db.SessionPaths(r.Context(), []string{tok})
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lock check failed"})
+			s.stateFailed(w, slug, "lock check failed")
 			return
 		}
 		drop := false
@@ -441,14 +441,14 @@ func (s *Server) contentLockStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "state unavailable"})
+		s.stateFailed(w, slug, "state unavailable")
 		return
 	}
 	defer ls.close()
 
 	locks, err := ls.db.LocksFor(r.Context(), rel)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lock check failed"})
+		s.stateFailed(w, slug, "lock check failed")
 		return
 	}
 	locked := make([]string, 0, len(locks))
@@ -560,4 +560,13 @@ func (s *Server) setLockCookie(w http.ResponseWriter, slug, value string, expire
 	})
 }
 
-
+// stateFailed answers a state.db failure: 423 while the notebook is
+// encrypted and locked (its paths cannot be read without the key, which is
+// not an error), 500 with msg otherwise.
+func (s *Server) stateFailed(w http.ResponseWriter, slug, msg string) {
+	if nb, ok := s.reg.Get(slug); ok && nb.Manifest.Encrypted() && !s.reg.Unlocked(slug) {
+		writeEncryptionLocked(w)
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": msg})
+}

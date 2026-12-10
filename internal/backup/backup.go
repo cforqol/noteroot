@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"time"
 
+	"noteroot/internal/crypt"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -35,6 +37,12 @@ type Manifest struct {
 	StateSHA string `json:"stateSHA,omitempty"`
 	// Errors contains non-fatal warnings from the backup run.
 	Errors []string `json:"errors,omitempty"`
+	// KeyID names the backup signing key that signed this manifest: a
+	// truncated hash, never key material. Empty when unsigned.
+	KeyID string `json:"keyId,omitempty"`
+	// HMAC is the hex HMAC-SHA256 over every other field (see Signer).
+	// Empty when the backup was taken without a signing key.
+	HMAC string `json:"hmac,omitempty"`
 }
 
 // Create takes a backup of vaultDir (git) and stateDB (SQLite) into outDir.
@@ -130,6 +138,10 @@ func vacuumInto(ctx context.Context, src, dst string) error {
 	return nil
 }
 
+// VacuumInto writes a consistent snapshot of the SQLite database at src to
+// dst, also when src is a live WAL database. dst must not exist.
+func VacuumInto(ctx context.Context, src, dst string) error { return vacuumInto(ctx, src, dst) }
+
 // sha256File returns the hex sha256 of a file.
 func sha256File(p string) (string, error) {
 	f, err := os.Open(p)
@@ -137,9 +149,38 @@ func sha256File(p string) (string, error) {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
+	return sha256Reader(f)
+}
+
+// sha256Reader returns the hex sha256 of everything r yields.
+func sha256Reader(r io.Reader) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, r); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Seal encrypts the files a backup run produced, in place, and refreshes
+// the manifest's hashes so they describe what is on disk (and what an
+// uploader will send). It is used for encrypted notebooks, so backups
+// leave the machine as ciphertext. Sealing twice is harmless.
+func Seal(m *Manifest, dir string, k crypt.Key) error {
+	for _, f := range []struct{ name, sha *string }{
+		{&m.BundlePath, &m.BundleSHA}, {&m.StatePath, &m.StateSHA},
+	} {
+		if *f.name == "" {
+			continue
+		}
+		p := filepath.Join(dir, *f.name)
+		if _, err := crypt.ConvertFile(p, k, true); err != nil {
+			return fmt.Errorf("seal %s: %w", *f.name, err)
+		}
+		sum, err := sha256File(p)
+		if err != nil {
+			return fmt.Errorf("hash %s: %w", *f.name, err)
+		}
+		*f.sha = sum
+	}
+	return nil
 }

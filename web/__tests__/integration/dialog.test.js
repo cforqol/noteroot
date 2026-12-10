@@ -311,3 +311,15 @@ describe('showMenu', () => {
 });
 
 afterAll(tick);
+
+describe('showMenu disabled items (#144)', () => {
+  test('a disabled item is rendered disabled and never runs', () => {
+    const run = jest.fn();
+    showMenu(0, 0, [{ label: 'Off', disabled: true, onSelect: run }, { label: 'On', onSelect() {} }]);
+    const [off, on] = [...$q('.ctx-menu').querySelectorAll('[role=menuitem]')];
+    expect(off.disabled).toBe(true);
+    expect(on.disabled).toBe(false);
+    off.click();
+    expect(run).not.toHaveBeenCalled();
+  });
+});

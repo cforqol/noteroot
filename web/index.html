@@ -14,14 +14,17 @@
 <header class="topbar">
   <button id="treebtn" class="btn icon-btn ghost" aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded="true">☰</button>
   <span id="online-dot" class="online-dot" role="status" aria-label="Online"></span>
-  <span class="brand">noteroot<small id="app-version" class="brand-version" hidden></small></span>
+  <span id="brand" class="brand">noteroot<small id="app-version" class="brand-version" hidden></small></span>
   <select id="notebooks" aria-label="Notebook"></select>
   <button id="notebook-lock-btn" class="btn icon-btn ghost" aria-label="Notebook lock" title="Lock this notebook…" hidden>🔓</button>
   <input id="q" type="search" placeholder="Search notes…" aria-label="Search notes (press /)" autocomplete="off">
   <button id="search-btn" class="btn icon-btn ghost" aria-label="Search notes" title="Search notes (/)" hidden>🔍</button>
   <div id="search-popup" class="search-popup" hidden role="dialog" aria-modal="true" aria-label="Search notes">
-    <input id="search-popup-q" type="search" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
-    <button class="btn icon-btn ghost search-popup-close" aria-label="Close search">✕</button>
+    <div class="search-popup-row">
+      <input id="search-popup-q" type="search" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
+      <button class="btn icon-btn ghost search-popup-close" aria-label="Close search">✕</button>
+    </div>
+    <div id="search-popup-results" class="search-popup-results" aria-live="polite"></div>
   </div>
   <span class="spacer"></span>
   <span id="netstatus" class="net-status" data-state="online" aria-live="polite" hidden></span>
@@ -32,16 +35,23 @@
   <button id="themebtn" class="btn icon-btn ghost" aria-label="Theme: auto" title="Theme: auto (click to change)">◐</button>
   <button id="helpbtn" class="btn icon-btn ghost" aria-label="Help" title="Guide and shortcuts (?)">?</button>
   <button id="settingsbtn" class="btn icon-btn ghost" aria-label="Settings" title="Settings">⚙</button>
+  <button id="morebtn" class="btn icon-btn ghost" aria-label="More" title="More" aria-haspopup="menu">⋮</button>
 </header>
 <main>
   <aside id="sidebar" aria-label="Sidebar">
+    <div id="sidebar-notebook" class="sidebar-notebook"></div>
+    <div class="sidebar-search">
+      <input id="sidebar-q" type="search" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
+      <div id="sidebar-results" class="search-popup-results" aria-live="polite"></div>
+    </div>
     <div id="tree-tools" class="tree-tools">
       <div class="split-btn" id="new-split">
-        <button id="new-note" class="btn small split-main" title="New note (N)">+</button>
+        <button id="new-note" class="btn small split-main" title="New note: scratchpad (N). Named note: Shift+N">+</button>
         <button id="new-more" class="btn small split-caret" aria-label="New note, folder or import" title="New note, folder or import file" aria-haspopup="menu" aria-expanded="false">▾</button>
       </div>
       <button id="todays-note" class="btn small icon-btn ghost" title="Today's note (Ctrl/⌘+Shift+N)" aria-label="Today's note">📅</button>
       <!-- Kept for direct clicks/automation; the caret menu drives them now. -->
+      <button id="new-note-named" class="btn small" title="New note with a name" hidden>+ Named</button>
       <button id="new-folder" class="btn small" title="New folder" hidden>+ Folder</button>
       <button id="import-note-file" class="btn small" title="Import .md or .txt file as note" hidden>+ File</button>
       <span class="spacer"></span>
@@ -80,6 +90,16 @@
         <span id="tags-caret" class="caret">▾</span><span>Tags</span>
       </button>
       <div id="tags-list" class="tags-list" role="list" aria-label="Tags"></div>
+      <button id="dup-open" type="button" class="btn small ghost dup-open">Find near-duplicate notes</button>
+    </div>
+    <div id="collections-section" class="collections-section sidebar-section" data-sidebar-section="collections" hidden>
+      <div class="collections-header">
+        <button id="collections-toggle" type="button" class="collections-toggle" aria-expanded="true" aria-controls="collections-list">
+          <span id="collections-caret" class="caret">▾</span><span>Collections</span>
+        </button>
+        <button id="collections-add" type="button" class="btn small icon-btn ghost" aria-label="New collection" title="New collection: save a search" draggable="false">＋</button>
+      </div>
+      <div id="collections-list" class="collections-list" role="list" aria-label="Collections"></div>
     </div>
     <div id="trash-section" class="trash-section sidebar-section" data-sidebar-section="trash" hidden>
       <div class="trash-header">
@@ -93,19 +113,21 @@
       <div id="trash-sidebar-list" class="trash-sidebar-list" role="list" aria-label="Trashed notes"></div>
     </div>
     <div id="tree-status" class="tree-status" aria-live="polite"></div>
-    <div class="drop-hint" aria-hidden="true">Drop .md files or a .tar.gz archive to import</div>
+    <div class="drop-hint" aria-hidden="true">Drop .md files or a .zip, .tar or .tar.gz archive to import</div>
   </aside>
   <div id="tree-scrim" class="tree-scrim"></div>
   <div id="content">
+    <div id="storage-banner" class="warn storage-banner" role="status" aria-live="polite" hidden></div>
     <div id="note-bar" class="split-head note-bar" hidden>
       <span id="note-path" class="split-path"></span>
       <span class="spacer"></span>
       <button id="copybtn" class="btn small ghost" title="Copy the note contents without its frontmatter" hidden>⧉ Copy</button>
       <button id="historybtn" class="btn small ghost" title="Note history" hidden>🕐 History</button>
       <button id="notereloadbtn" class="btn small ghost" title="Reload this note from the server and refresh its offline copy" hidden>⟳ Reload</button>
-      <button id="editbtn" class="btn small edit-inline" title="Edit this note (E)" hidden>Edit</button>
+      <button id="noteactionsbtn" class="btn small icon-btn ghost" aria-label="Note actions: copy, history, edit" title="Copy, history, edit" aria-haspopup="menu" aria-expanded="false" hidden>⋯</button>
+      <button id="editbtn" class="btn small edit-inline" title="Edit this note (E)" hidden>✎ Edit</button>
     </div>
-    <article id="note"></article>
+    <article id="note" tabindex="-1"></article>
     <section id="editor" hidden>
       <div id="banner"></div>
       <div class="toolbar">
@@ -115,6 +137,7 @@
         <button id="redobtn" type="button" class="btn small ghost" title="Redo (Ctrl/⌘+Shift+Z)" hidden>↷ Redo</button>
         <button id="attachbtn" type="button" class="btn small ghost" title="Attach a file, link or note">📎 Attach</button>
         <input id="attach-file" type="file" multiple hidden>
+        <button id="tablebtn" type="button" class="btn small ghost" title="Table tools: add or delete rows and columns" aria-haspopup="menu" aria-expanded="false" hidden>▦ Table</button>
         <span id="lockstate" class="muted small"></span>
         <span class="spacer"></span>
         <button id="edit-copybtn" type="button" class="btn small ghost" title="Copy selection (or entire note if nothing is selected)">Copy</button>
@@ -237,23 +260,31 @@
     </div>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
+        <div class="settings-nav-group" role="presentation">Interface</div>
         <button type="button" data-target="set-appearance">Appearance</button>
         <button type="button" data-target="set-localization">Localization</button>
+        <button type="button" data-target="set-tree">Sidebar</button>
+        <button type="button" data-target="set-topbar">Top bar</button>
+        <button type="button" data-target="set-status">Status bar</button>
+        <button type="button" data-target="set-homepage">Startpage</button>
+        <div class="settings-nav-group" role="presentation">Writing</div>
         <button type="button" data-target="set-editor">Editor</button>
         <button type="button" data-target="set-keybindings">Shortcuts</button>
-        <button type="button" data-target="set-tree">Sidebar</button>
-        <button type="button" data-target="set-daily">Daily notes</button>
-        <button type="button" data-target="set-homepage">Startpage</button>
-        <button type="button" data-target="set-status">Status bar</button>
-        <button type="button" data-target="set-data">Data</button>
-        <button type="button" data-target="set-offline">Offline</button>
-        <button type="button" data-target="set-trash">Trash</button>
-        <button type="button" data-target="set-server">Server</button>
-        <button type="button" data-target="set-integrations">Integrations</button>
-        <button type="button" data-target="set-attachments">Attachments</button>
-        <button type="button" data-target="set-lock">Lock</button>
         <button type="button" data-target="set-templates">Templates</button>
+        <button type="button" data-target="set-daily">Daily notes</button>
+        <button type="button" data-target="set-attachments">Attachments</button>
+        <div class="settings-nav-group" role="presentation">Notebook</div>
+        <button type="button" data-target="set-data">Data</button>
+        <button type="button" data-target="set-trash">Trash</button>
+        <button type="button" data-target="set-offline">Offline</button>
+        <div class="settings-nav-group" role="presentation">Security</div>
+        <button type="button" data-target="set-lock">Lock</button>
+        <button type="button" data-target="set-encryption">Encryption</button>
+        <div class="settings-nav-group" role="presentation">Extensions</div>
+        <button type="button" data-target="set-integrations">Integrations</button>
         <button type="button" data-target="set-plugins">Plugins</button>
+        <div class="settings-nav-group" role="presentation">System</div>
+        <button type="button" data-target="set-server">Server</button>
         <button type="button" data-target="set-about">About</button>
       </nav>
       <div id="settings-body" class="modal-body settings-body">
@@ -331,6 +362,80 @@
           <p class="help-text small">More languages are planned; only English is available today.</p>
         </section>
 
+        <section class="settings-section" id="set-tree">
+          <h3>Sidebar</h3>
+          <div class="setting">
+            <div class="setting-label">Position<small>On phones the sidebar is always a slide-in panel opened with ☰.</small></div>
+            <div class="radio-group">
+              <label><input type="radio" name="tree-placement" value="left" checked><span>Left</span></label>
+              <label><input type="radio" name="tree-placement" value="right"><span>Right</span></label>
+              <label><input type="radio" name="tree-placement" value="hidden"><span>Hidden (toggle with ☰)</span></label>
+            </div>
+          </div>
+          <label class="setting switch">
+            <span class="setting-label">Show note counts<small>The [n] beside each folder.</small></span>
+            <input type="checkbox" data-setting="treeCounts">
+          </label>
+          <label class="setting switch">
+            <span class="setting-label">Lock section order<small>When off, drag a section's title (Daily Notes, Tags, Trash) up or down to reorder it. Pins and the notebook tree always stay put.</small></span>
+            <input type="checkbox" data-setting="sidebarSectionsLocked">
+          </label>
+          <div id="sidebar-sections-settings" class="sidebar-sections-settings"></div>
+          <p class="help-text small">Hiding a section only removes it from the sidebar; its notes, search and links keep working. The choice is saved on the server for your account, so it follows you to other devices. The trash is always shown.</p>
+        </section>
+
+        <section class="settings-section" id="set-topbar">
+          <h3>Top bar</h3>
+          <p class="muted">Untick an item to hide it, and drag rows (or use Alt+↑/↓ on a focused row) to reorder. Only these items can be changed; the rest of the top bar is fixed. Keyboard shortcuts keep working for hidden items. On phones the right-hand icons fold into one ⋮ menu.</p>
+          <div id="topbar-settings"></div>
+        </section>
+
+        <section class="settings-section" id="set-status">
+          <h3>Status bar</h3>
+          <label class="setting switch">
+            <span class="setting-label">Show the status bar</span>
+            <input type="checkbox" data-setting="statusBar">
+          </label>
+          <div class="setting setting-block">
+            <div class="setting-label">Show</div>
+            <div class="check-grid">
+              <label><input type="checkbox" data-status-field="position"><span>Line:column</span></label>
+              <label><input type="checkbox" data-status-field="words"><span>Words</span></label>
+              <label><input type="checkbox" data-status-field="selected"><span>Selected words</span></label>
+              <label><input type="checkbox" data-status-field="chars"><span>Characters</span></label>
+              <label><input type="checkbox" data-status-field="paragraphs"><span>Paragraphs</span></label>
+              <label><input type="checkbox" data-status-field="reading"><span>Reading time</span></label>
+              <label><input type="checkbox" data-status-field="size"><span>File size</span></label>
+            </div>
+          </div>
+          <label class="setting">
+            <span class="setting-label">Reading speed<small>Used for the reading time.</small></span>
+            <select data-setting="readingSpeed">
+              <option value="150">150 words/min</option>
+              <option value="200">200 words/min</option>
+              <option value="250">250 words/min</option>
+              <option value="300">300 words/min</option>
+            </select>
+          </label>
+        </section>
+
+        <section class="settings-section" id="set-homepage">
+          <h3>Startpage</h3>
+          <p class="help-text">Pick any note in this notebook. It opens on startup, after switching notebooks, and when you press Esc to leave a note — so its wikilinks work as a dashboard. While no startpage is set the box reads “_blank” and you get the usual “Nothing open” screen.</p>
+          <label class="setting">
+            <span class="setting-label">Note path<small>Vault-relative, e.g. Home.md or dash/start.md.</small></span>
+            <input id="homepage-path" type="text" placeholder="_blank" autocomplete="off" spellcheck="false">
+          </label>
+          <div class="setting">
+            <div class="setting-label">Use the note that is open now</div>
+            <button id="homepage-use-current" class="btn">Set to current note</button>
+          </div>
+          <div class="setting">
+            <div class="setting-label">No startpage<small>Back to the “Nothing open” screen.</small></div>
+            <button id="homepage-clear" class="btn">Clear</button>
+          </div>
+        </section>
+
         <section class="settings-section" id="set-editor">
           <h3>Editor</h3>
           <div class="setting">
@@ -349,6 +454,17 @@
               <option value="5000">After 5 seconds</option>
               <option value="10000">After 10 seconds</option>
               <option value="0">Off (Ctrl/⌘+S, Done or switching notes)</option>
+            </select>
+          </label>
+          <label class="setting">
+            <span class="setting-label">Offer to save a scratchpad<small>Once a new note reaches this many words, ask to save it as a note. Off by default.</small></span>
+            <select data-setting="scratchMinWords">
+              <option value="0">Never</option>
+              <option value="25">At 25 words</option>
+              <option value="50">At 50 words</option>
+              <option value="100">At 100 words</option>
+              <option value="200">At 200 words</option>
+              <option value="500">At 500 words</option>
             </select>
           </label>
           <label class="setting">
@@ -436,24 +552,16 @@
           </div>
         </section>
 
-        <section class="settings-section" id="set-tree">
-          <h3>Sidebar</h3>
+        <section class="settings-section" id="set-templates">
+          <h3>Templates</h3>
+          <p class="help-text">Create note templates with variables like <code>{{title}}</code>, <code>{{date}}</code>, <code>{{time}}</code>, <code>{{id}}</code>, <code>{{path}}</code>, <code>{{folder}}</code>. Use <strong>New note from template…</strong> in the + menu or a folder's ⋯ menu.</p>
           <div class="setting">
-            <div class="setting-label">Position<small>On phones the sidebar is always a slide-in panel opened with ☰.</small></div>
-            <div class="radio-group">
-              <label><input type="radio" name="tree-placement" value="left" checked><span>Left</span></label>
-              <label><input type="radio" name="tree-placement" value="right"><span>Right</span></label>
-              <label><input type="radio" name="tree-placement" value="hidden"><span>Hidden (toggle with ☰)</span></label>
-            </div>
+            <div class="setting-label">Templates</div>
+            <div id="templates-list" class="templates-list" role="list"></div>
           </div>
-          <label class="setting switch">
-            <span class="setting-label">Show note counts<small>The [n] beside each folder.</small></span>
-            <input type="checkbox" data-setting="treeCounts">
-          </label>
-          <label class="setting switch">
-            <span class="setting-label">Lock section order<small>When off, drag a section's title (Daily Notes, Tags, Trash) up or down to reorder it. Pins and the notebook tree always stay put.</small></span>
-            <input type="checkbox" data-setting="sidebarSectionsLocked">
-          </label>
+          <div class="setting">
+            <button id="create-template" class="btn">Create template…</button>
+          </div>
         </section>
 
         <section class="settings-section" id="set-daily">
@@ -465,50 +573,20 @@
           </div>
         </section>
 
-        <section class="settings-section" id="set-homepage">
-          <h3>Startpage</h3>
-          <p class="help-text">Pick any note in this notebook. It opens on startup, after switching notebooks, and when you press Esc to leave a note — so its wikilinks work as a dashboard. While no startpage is set the box reads “_blank” and you get the usual “Nothing open” screen.</p>
-          <label class="setting">
-            <span class="setting-label">Note path<small>Vault-relative, e.g. Home.md or dash/start.md.</small></span>
-            <input id="homepage-path" type="text" placeholder="_blank" autocomplete="off" spellcheck="false">
-          </label>
+        <section class="settings-section" id="set-attachments">
+          <h3>Attachments</h3>
+          <p class="help-text">Uploaded files stored in this notebook. Images, videos, audio and PDFs linked in notes are rendered inline.</p>
           <div class="setting">
-            <div class="setting-label">Use the note that is open now</div>
-            <button id="homepage-use-current" class="btn">Set to current note</button>
-          </div>
-          <div class="setting">
-            <div class="setting-label">No startpage<small>Back to the “Nothing open” screen.</small></div>
-            <button id="homepage-clear" class="btn">Clear</button>
-          </div>
-        </section>
-
-        <section class="settings-section" id="set-status">
-          <h3>Status bar</h3>
-          <label class="setting switch">
-            <span class="setting-label">Show the status bar</span>
-            <input type="checkbox" data-setting="statusBar">
-          </label>
-          <div class="setting setting-block">
-            <div class="setting-label">Show</div>
-            <div class="check-grid">
-              <label><input type="checkbox" data-status-field="position"><span>Line:column</span></label>
-              <label><input type="checkbox" data-status-field="words"><span>Words</span></label>
-              <label><input type="checkbox" data-status-field="selected"><span>Selected words</span></label>
-              <label><input type="checkbox" data-status-field="chars"><span>Characters</span></label>
-              <label><input type="checkbox" data-status-field="paragraphs"><span>Paragraphs</span></label>
-              <label><input type="checkbox" data-status-field="reading"><span>Reading time</span></label>
-              <label><input type="checkbox" data-status-field="size"><span>File size</span></label>
+            <div class="setting-label">Uploaded files<small>Browse, insert, and delete uploads in the current notebook.</small></div>
+            <div class="lock-actions">
+              <button id="attachments-manage" class="btn primary">Open manager…</button>
+              <button id="attachments-verify" class="btn" title="Re-hash every attachment against its recorded sha to find missing or corrupted files">Verify…</button>
             </div>
           </div>
-          <label class="setting">
-            <span class="setting-label">Reading speed<small>Used for the reading time.</small></span>
-            <select data-setting="readingSpeed">
-              <option value="150">150 words/min</option>
-              <option value="200">200 words/min</option>
-              <option value="250">250 words/min</option>
-              <option value="300">300 words/min</option>
-            </select>
-          </label>
+          <div id="attachments-verify-progress" class="verify-progress" hidden>
+            <div class="verify-progress-bar"><div id="attachments-verify-bar" class="verify-progress-fill"></div></div>
+            <span id="attachments-verify-text" class="verify-progress-text"></span>
+          </div>
         </section>
 
         <section class="settings-section" id="set-data">
@@ -520,7 +598,7 @@
           <div class="setting">
             <div class="setting-label">Import<small>A .tar.gz export (you see what changes first, attachments included) or .md files.</small></div>
             <button id="import-notes" class="btn">Import…</button>
-            <input id="import-file" type="file" accept=".gz,.tgz,.md,.markdown,.txt,application/gzip,text/markdown,text/plain" multiple hidden>
+            <input id="import-file" type="file" accept=".gz,.tgz,.zip,.tar,.md,.markdown,.txt,application/gzip,application/x-gzip,application/zip,application/x-zip-compressed,application/x-tar,text/markdown,text/plain" multiple hidden>
           </div>
           <div class="setting">
             <div class="setting-label">Server backup<small>A full snapshot (history and database), kept on the server.</small></div>
@@ -545,16 +623,6 @@
           </div>
         </section>
 
-        <section class="settings-section" id="set-offline">
-          <h3>Offline</h3>
-          <p class="help-text">A note, its folder tree and the resized images it shows (never the original file) are kept in this browser the first time you open them while online, so they still open read-only without a connection. Writing anything — editing, moving, trashing, locking — needs to be online.</p>
-          <div class="setting">
-            <div class="setting-label">Offline copies<small>Notes and images saved in this browser for reading without a connection.</small></div>
-            <button id="clear-offline-cache" class="btn">Clear cache</button>
-          </div>
-          <div class="status-row"><span class="status-label">Cached size:</span><span id="offline-cache-size" class="status-value">—</span></div>
-        </section>
-
         <section class="settings-section" id="set-trash">
           <h3>Trash</h3>
           <p class="help-text">These apply to the whole notebook, for everyone who uses it — not just this browser.</p>
@@ -572,14 +640,51 @@
           </div>
         </section>
 
-        <section class="settings-section" id="set-server">
-          <h3>Server</h3>
-          <dl id="server-info" class="info-list"><dt>Status</dt><dd class="muted">Open a notebook to see its storage.</dd></dl>
-          <p class="help-text">These numbers cover uploaded files (images, audio, video, PDFs) in this notebook. Note text is not counted.</p>
-          <p class="help-text"><strong>Upload limit:</strong> a server-wide cap, applied to each notebook separately. It is not set here: put
-            <code>NOTEROOT_QUOTA_BYTES=1073741824</code> (1 GiB; <code>0</code> or unset means no limit) in the server's environment — for Docker,
-            the <code>environment:</code> list in <code>deploy/compose.yaml</code> — and restart noteroot. Once a notebook is full, uploads are refused.</p>
-</section>
+        <section class="settings-section" id="set-offline">
+          <h3>Offline</h3>
+          <p class="help-text">A note, its folder tree and the resized images it shows (never the original file) are kept in this browser the first time you open them while online, so they still open read-only without a connection. Writing anything — editing, moving, trashing, locking — needs to be online.</p>
+          <div class="setting">
+            <div class="setting-label">Offline copies<small>Notes and images saved in this browser for reading without a connection.</small></div>
+            <button id="clear-offline-cache" class="btn">Clear cache</button>
+          </div>
+          <div class="status-row"><span class="status-label">Cached size:</span><span id="offline-cache-size" class="status-value">—</span></div>
+        </section>
+
+        <section class="settings-section" id="set-lock">
+          <h3>Lock</h3>
+          <p class="help-text">A content lock hides a notebook, folder or note behind a password and keeps it out of the app until the password is entered. It is <strong>not encryption</strong>: the note stays plaintext on disk, in git and in backups, so anyone with server access can still read it. To encrypt the files on the server's disk, use <strong>Encryption</strong>.</p>
+          <div class="setting">
+            <div class="setting-label">This notebook<small id="lock-notebook-info">Open a notebook to lock it.</small></div>
+            <div class="lock-actions">
+              <button id="lock-notebook" class="btn" disabled>Lock notebook…</button>
+              <button id="unlock-notebook" class="btn" hidden>Unlock…</button>
+              <button id="relock-notebook" class="btn" hidden>Lock again</button>
+              <button id="remove-lock-notebook" class="btn danger" hidden>Remove lock</button>
+            </div>
+          </div>
+          <p class="help-text small">Folders and notes have their own lock entries: use a folder's or note's ⋯ menu in the sidebar.</p>
+        </section>
+
+        <section class="settings-section" id="set-encryption">
+          <h3>Encryption</h3>
+          <p class="help-text">Encrypts this notebook's notes and attachments <strong>on the server's disk</strong> with a password. This is separate from the Lock above, which only hides content in the app. The password is never stored: if you forget it, the content cannot be recovered. Writes are paused while a notebook is being encrypted or decrypted.</p>
+          <div class="setting">
+            <div class="setting-label">This notebook<small id="encryption-info">Open a notebook to manage its encryption.</small>
+              <small id="encryption-job" role="status" aria-live="polite"></small>
+            </div>
+            <div class="lock-actions">
+              <button id="encryption-enable" class="btn" disabled>Encrypt…</button>
+              <button id="encryption-unlock" class="btn" hidden>Unlock…</button>
+              <button id="encryption-lock" class="btn" hidden>Lock</button>
+              <button id="encryption-resume" class="btn" hidden>Resume…</button>
+              <button id="encryption-cancel" class="btn" hidden>Cancel run</button>
+              <button id="encryption-hide-names" class="btn" hidden>Hide file names…</button>
+              <button id="encryption-disable" class="btn danger" hidden>Decrypt…</button>
+            </div>
+          </div>
+          <p id="encryption-keys-warning" class="help-text small" role="note" aria-live="polite" aria-label="Storage warning" hidden></p>
+          <p class="help-text small">File and folder names are stored encrypted too. Still visible on the server: how many notes there are, their approximate sizes, and when changes happen. A notebook encrypted by an older version keeps plain file names until you choose Hide file names. Git history from before encryption is kept as an encrypted archive and restored when you decrypt. To read the files without the app, run <code>noteroot decrypt &lt;notebook-dir&gt; --out &lt;dir&gt;</code>.</p>
+        </section>
 
         <section class="settings-section" id="set-integrations">
           <h3>Integrations</h3>
@@ -591,6 +696,11 @@
             <div class="setting-label">S3 / MinIO<small>Object storage for uploaded files. Credentials: <code>NOTEROOT_S3_ENDPOINT</code>, <code>NOTEROOT_S3_BUCKET</code>, <code>NOTEROOT_S3_REGION</code>, <code>NOTEROOT_S3_ACCESS_KEY</code>, <code>NOTEROOT_S3_SECRET_KEY</code>.</small></div>
             <button id="test-s3" class="btn" disabled>Test connection</button>
           </div>
+          <div class="setting" id="integ-s3-caps-row">
+            <div class="setting-label">S3 capabilities<small>What the backend was seen to support. Features that need a missing one stay off.</small></div>
+            <button id="probe-s3" class="btn" disabled>Probe again</button>
+          </div>
+          <div id="s3-capabilities" class="s3-capabilities" role="status" aria-live="polite"></div>
           <div class="setting" id="integ-slink-row">
             <div class="setting-label">Slink<small>Self-hosted file host for image uploads. Set <code>NOTEROOT_SLINK_URL</code> and <code>NOTEROOT_SLINK_KEY</code>.</small></div>
             <button id="test-slink" class="btn" disabled>Test connection</button>
@@ -612,52 +722,9 @@
           </label>
         </section>
 
-        <section class="settings-section" id="set-attachments">
-          <h3>Attachments</h3>
-          <p class="help-text">Uploaded files stored in this notebook. Images, videos, audio and PDFs linked in notes are rendered inline.</p>
-          <div class="setting">
-            <div class="setting-label">Uploaded files<small>Browse, insert, and delete uploads in the current notebook.</small></div>
-            <div class="lock-actions">
-              <button id="attachments-manage" class="btn primary">Open manager…</button>
-              <button id="attachments-verify" class="btn" title="Re-hash every attachment against its recorded sha to find missing or corrupted files">Verify…</button>
-            </div>
-          </div>
-          <div id="attachments-verify-progress" class="verify-progress" hidden>
-            <div class="verify-progress-bar"><div id="attachments-verify-bar" class="verify-progress-fill"></div></div>
-            <span id="attachments-verify-text" class="verify-progress-text"></span>
-          </div>
-        </section>
-
-        <section class="settings-section" id="set-lock">
-          <h3>Lock</h3>
-          <p class="help-text">A content lock hides a notebook, folder or note behind a password and keeps it out of the app until the password is entered. It is <strong>not encryption</strong>: the note stays plaintext on disk, in git and in backups, so anyone with server access can still read it.</p>
-          <div class="setting">
-            <div class="setting-label">This notebook<small id="lock-notebook-info">Open a notebook to lock it.</small></div>
-            <div class="lock-actions">
-              <button id="lock-notebook" class="btn" disabled>Lock notebook…</button>
-              <button id="unlock-notebook" class="btn" hidden>Unlock…</button>
-              <button id="relock-notebook" class="btn" hidden>Lock again</button>
-              <button id="remove-lock-notebook" class="btn danger" hidden>Remove lock</button>
-            </div>
-          </div>
-          <p class="help-text small">Folders and notes have their own lock entries: use a folder's or note's ⋯ menu in the sidebar.</p>
-        </section>
-
-        <section class="settings-section" id="set-templates">
-          <h3>Templates</h3>
-          <p class="help-text">Create note templates with variables like <code>{{title}}</code>, <code>{{date}}</code>, <code>{{time}}</code>, <code>{{id}}</code>, <code>{{path}}</code>, <code>{{folder}}</code>. Use <strong>New note from template…</strong> in the + menu or a folder's ⋯ menu.</p>
-          <div class="setting">
-            <div class="setting-label">Templates</div>
-            <div id="templates-list" class="templates-list" role="list"></div>
-          </div>
-          <div class="setting">
-            <button id="create-template" class="btn">Create template…</button>
-          </div>
-        </section>
-
         <section class="settings-section" id="set-plugins">
           <h3>Plugins</h3>
-          <h4 class="settings-subheading">Built-in plugins</h4>
+          <h4 class="settings-subheading">Front-end plugins</h4>
           <p class="help-text">Toggle these per notebook. Changes take effect immediately.</p>
           <div id="ui-plugins-list" class="plugin-list"></div>
           <h4 class="settings-subheading settings-subheading--spaced">Lua plugins</h4>
@@ -669,6 +736,15 @@
           </div>
         </section>
 
+        <section class="settings-section" id="set-server">
+          <h3>Server</h3>
+          <dl id="server-info" class="info-list"><dt>Status</dt><dd class="muted">Open a notebook to see its storage.</dd></dl>
+          <p class="help-text">These numbers cover uploaded files (images, audio, video, PDFs) in this notebook. Note text is not counted.</p>
+          <p class="help-text"><strong>Upload limit:</strong> a server-wide cap, applied to each notebook separately. It is not set here: put
+            <code>NOTEROOT_QUOTA_BYTES=1073741824</code> (1 GiB; <code>0</code> or unset means no limit) in the server's environment — for Docker,
+            the <code>environment:</code> list in <code>deploy/compose.yaml</code> — and restart noteroot. Once a notebook is full, uploads are refused.</p>
+        </section>
+
         <section class="settings-section" id="set-about">
           <h3>About</h3>
           <p class="help-text">noteroot stores notes as plain Markdown files on your server. Preferences on this page are saved in this browser only.
@@ -676,6 +752,10 @@
           <p class="help-text">
             <strong>Vim mode</strong> runs real Vim (WASM) in the page. Mobile devices always use the plain-text editor.
           </p>
+          <div class="setting" id="account-row" hidden>
+            <div class="setting-label">Signed in<small>As <strong id="account-user"></strong>. Signing out also clears this browser's offline copies of your notes.</small></div>
+            <button id="signout" class="btn">Sign out</button>
+          </div>
           <button id="open-help" class="btn">Open the guide</button>
         </section>
       </div>
@@ -734,6 +814,28 @@
       <div id="attachments-pagination" class="attachments-pagination" aria-live="polite"></div>
     </div>
   </div>
+</div>
+
+<!-- Login mode (#88): shown over the page when the session is missing or has
+     expired. No close button on purpose; the page is locked until sign-in. -->
+<div id="login-modal" class="modal" hidden>
+  <div class="modal-backdrop"></div>
+  <form id="login-form" class="modal-content login-content" role="dialog" aria-modal="true" aria-labelledby="login-title" autocomplete="on">
+    <div class="modal-header"><h2 id="login-title">Sign in</h2></div>
+    <div class="modal-body">
+      <p class="help-text">Sign in to continue. Anything you were editing stays on this page.</p>
+      <label class="login-field">Username
+        <input id="login-user" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label class="login-field">Password
+        <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="login-error" class="login-error" role="alert" hidden></p>
+    </div>
+    <div class="modal-footer">
+      <button id="login-submit" type="submit" class="btn primary">Sign in</button>
+    </div>
+  </form>
 </div>
 
 <div id="bookmarks-modal" class="modal" hidden>

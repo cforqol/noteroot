@@ -26,6 +26,10 @@ import (
 type Index struct {
 	db *state.DB
 	st *state.DB
+	// shared marks db as the process-wide in-memory index of an encrypted
+	// notebook (see volatile.go): closing one request's Index must not
+	// close it.
+	shared bool
 }
 
 // Open creates or opens the index database, quarantining corrupt files.
@@ -34,14 +38,35 @@ type Index struct {
 // resolution reads note_identity (design §5.1) and the backfill pass
 // (design §3) writes it during Build/Update.
 func Open(ctx context.Context, dbPath, stateDBPath string) (*Index, bool, error) {
+	return OpenFor(ctx, dbPath, stateDBPath, "")
+}
+
+// OpenFor is Open for a notebook whose files live under root: when root is
+// encrypted, the state.db paths the index reads and writes are sealed with
+// the notebook's key. An empty root opens the state database plain.
+func OpenFor(ctx context.Context, dbPath, stateDBPath, root string) (*Index, bool, error) {
 	if dir := filepath.Dir(dbPath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, false, err
 		}
 	}
-	st, stRebuilt, err := state.Open(ctx, stateDBPath)
+	var st *state.DB
+	var stRebuilt bool
+	var err error
+	if root == "" {
+		st, stRebuilt, err = state.Open(ctx, stateDBPath)
+	} else {
+		st, stRebuilt, err = state.OpenFor(ctx, stateDBPath, root)
+	}
 	if err != nil {
 		return nil, false, err
+	}
+	if mem, ok, err := volatileDB(dbPath, func(d *sql.DB) error { return Migrate(ctx, d) }); ok {
+		if err != nil {
+			_ = st.Close()
+			return nil, false, err
+		}
+		return &Index{db: mem, st: st, shared: true}, stRebuilt, nil
 	}
 	db, rebuilt, err := state.OpenDB(ctx, dbPath, Migrate)
 	if err != nil {
@@ -52,7 +77,10 @@ func Open(ctx context.Context, dbPath, stateDBPath string) (*Index, bool, error)
 }
 
 func (x *Index) Close() error {
-	err := x.db.Close()
+	var err error
+	if !x.shared {
+		err = x.db.Close()
+	}
 	if stErr := x.st.Close(); err == nil {
 		err = stErr
 	}
@@ -66,6 +94,14 @@ type Stats struct {
 	Updated int
 	Deleted int
 	Skipped int // unreadable notes; counted, never fatal
+
+	// linksExamined is how many stored link rows the last Update looked
+	// at to re-resolve; it must track the edit, never the vault size.
+	linksExamined int
+
+	// identityFullPass reports that this round re-read the whole vault to
+	// backfill note_identity; it must be true once per state.db.
+	identityFullPass bool
 }
 
 // Hit is one ranked search result.
@@ -104,6 +140,9 @@ func (x *Index) build(ctx context.Context, v *vault.Vault) (Stats, error) {
 	if _, err := x.st.SyncIdentityFromVault(ctx, v); err != nil {
 		return Stats{}, err
 	}
+	if err := x.st.MarkIdentityPass(ctx); err != nil {
+		return Stats{}, err
+	}
 	if err := x.metaSet(ctx, metaIdentitySynced, "1"); err != nil {
 		return Stats{}, err
 	}
@@ -124,6 +163,10 @@ func (x *Index) build(ctx context.Context, v *vault.Vault) (Stats, error) {
 		return Stats{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM links`); err != nil {
+		_ = tx.Rollback()
+		return Stats{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM doc_tags`); err != nil {
 		_ = tx.Rollback()
 		return Stats{}, err
 	}
@@ -173,6 +216,7 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 			return Stats{}, err
 		}
 		stats.Files++
+		reportProgress(ctx, stats.Files, len(notes))
 		seen[n.Path] = true
 		prev, ok := known[n.Path]
 		if ok && prev.mtime == n.ModTime && prev.size == n.Size {
@@ -194,15 +238,33 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 	// Keep note_identity in step with what this Update already knows
 	// changed or vanished (design §3 backfill): nothing else can differ
 	// from the vault without tripping the mtime/size comparison above.
-	if err := x.syncIdentity(ctx, v, changed, gone, len(notes) > 0); err != nil {
+	full, err := x.syncIdentity(ctx, v, changed, gone)
+	if err != nil {
 		return Stats{}, err
 	}
+	stats.identityFullPass = full
 	if len(changed) == 0 && len(gone) == 0 {
 		return stats, nil
 	}
 	tx, err := x.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Stats{}, err
+	}
+	// What this round can re-point: remember the keys the old versions
+	// answered to before they are overwritten or removed.
+	aff := newAffected()
+	for _, d := range changed {
+		aff.addDoc(d)
+		if err := aff.addStored(ctx, tx, d.path); err != nil {
+			_ = tx.Rollback()
+			return Stats{}, err
+		}
+	}
+	for _, p := range gone {
+		if err := aff.addStored(ctx, tx, p); err != nil {
+			_ = tx.Rollback()
+			return Stats{}, err
+		}
 	}
 	for _, d := range changed {
 		if err := upsertDoc(ctx, tx, d); err != nil {
@@ -220,6 +282,10 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 			return Stats{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_path = ?`, p); err != nil {
+			_ = tx.Rollback()
+			return Stats{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM doc_tags WHERE path = ?`, p); err != nil {
 			_ = tx.Rollback()
 			return Stats{}, err
 		}
@@ -251,7 +317,9 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 			return Stats{}, err
 		}
 	}
-	if err := reconcileLinks(ctx, tx, resolver); err != nil {
+	aff.addIdentity(idMap)
+	examined, err := reconcileLinks(ctx, tx, resolver, aff)
+	if err != nil {
 		_ = tx.Rollback()
 		return Stats{}, err
 	}
@@ -260,6 +328,7 @@ func (x *Index) update(ctx context.Context, v *vault.Vault) (Stats, error) {
 	}
 	stats.Updated = len(changed)
 	stats.Deleted = len(gone)
+	stats.linksExamined = examined
 	return stats, nil
 }
 
@@ -275,35 +344,40 @@ func (x *Index) metaSet(ctx context.Context, key, value string) error {
 }
 
 // syncIdentity applies the identity backfill rules to one Update round.
-// A full vault pass runs when the marker is missing (first run after an
-// upgrade or index rebuild) or when the map is empty while notes exist
-// (state.db recreated under a healthy index.db); otherwise only the
-// changed and gone paths are touched.
-func (x *Index) syncIdentity(ctx context.Context, v *vault.Vault, changed []doc, gone []string, hasNotes bool) error {
+// A full vault pass runs when either marker is missing: the index one
+// (first run after an upgrade or index rebuild) or the one in state.db
+// (state.db recreated under a healthy index.db, which also lost the map).
+// An empty map alone is not a trigger: a vault where no note carries an
+// id legitimately has none. Otherwise only the changed and gone paths are
+// touched. It reports whether the full pass ran.
+func (x *Index) syncIdentity(ctx context.Context, v *vault.Vault, changed []doc, gone []string) (bool, error) {
 	marker, err := x.metaGet(ctx, metaIdentitySynced)
 	if err != nil {
-		return err
+		return false, err
 	}
 	full := marker != "1"
 	if !full {
-		var n int
-		if err := x.st.QueryRowContext(ctx, `SELECT COUNT(*) FROM note_identity`).Scan(&n); err != nil {
-			return err
+		done, err := x.st.IdentityPassDone(ctx)
+		if err != nil {
+			return false, err
 		}
-		full = n == 0 && hasNotes
+		full = !done
 	}
 	if full {
 		if _, err := x.st.SyncIdentityFromVault(ctx, v); err != nil {
-			return err
+			return false, err
 		}
-		return x.metaSet(ctx, metaIdentitySynced, "1")
+		if err := x.st.MarkIdentityPass(ctx); err != nil {
+			return false, err
+		}
+		return true, x.metaSet(ctx, metaIdentitySynced, "1")
 	}
 	updates := make(map[string]string, len(changed))
 	for _, d := range changed {
 		updates[d.path] = d.id
 	}
 	_, err = x.st.SyncIdentityPaths(ctx, updates, gone)
-	return err
+	return false, err
 }
 
 func (x *Index) metaGet(ctx context.Context, key string) (string, error) {
@@ -318,41 +392,134 @@ func (x *Index) metaGet(ctx context.Context, key string) (string, error) {
 	return v, nil
 }
 
-// reconcileLinks re-resolves every stored link row against resolver and
-// rewrites the rows whose to_path drifted. Stale to_path is a correctness
-// bug, not a freshness nicety: a deleted target must become a dead link,
-// a renamed title must re-point, and the rendered HTML — which reads
-// these rows — must agree with the panels.
-func reconcileLinks(ctx context.Context, tx *sql.Tx, resolver map[string]string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT from_path, target, to_path FROM links`)
-	if err != nil {
+// affected is what one Update can change in the resolver: the keys a
+// link target may use to reach a changed or removed note (id, path, path
+// stem, title, aliases, identity-map uids), taken from its old and new
+// versions, and the paths themselves. buildResolver is a pure function
+// of the docs and the identity map, so a link row whose target is not in
+// keys and whose to_path is not in paths resolves exactly as before.
+type affected struct {
+	keys  map[string]bool
+	paths map[string]bool
+}
+
+func newAffected() *affected {
+	return &affected{keys: map[string]bool{}, paths: map[string]bool{}}
+}
+
+func (a *affected) addDoc(d doc) {
+	a.paths[d.path] = true
+	a.keys[d.path] = true
+	a.keys[strings.TrimSuffix(d.path, ".md")] = true
+	a.keys[d.title] = true
+	if d.id != "" {
+		a.keys[d.id] = true
+	}
+	for _, al := range strings.Split(d.aliases, "\n") {
+		if al = strings.TrimSpace(al); al != "" {
+			a.keys[al] = true
+		}
+	}
+}
+
+// addStored adds the version of path currently in docs, if any.
+func (a *affected) addStored(ctx context.Context, tx *sql.Tx, path string) error {
+	d := doc{path: path}
+	err := tx.QueryRowContext(ctx, `SELECT title, id, aliases FROM docs WHERE path = ?`, path).
+		Scan(&d.title, &d.id, &d.aliases)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		a.paths[path] = true
+		return nil
+	case err != nil:
 		return err
 	}
+	a.addDoc(d)
+	return nil
+}
+
+// addIdentity adds the uids the durable map binds to affected paths.
+func (a *affected) addIdentity(idMap map[string]string) {
+	for uid, p := range idMap {
+		if a.paths[p] {
+			a.keys[uid] = true
+		}
+	}
+}
+
+// linkChunk bounds the number of bound variables per query.
+const linkChunk = 500
+
+// reconcileLinks re-resolves the stored link rows an Update can have
+// affected against resolver and rewrites those whose to_path drifted. A
+// stale to_path is a correctness bug, not a freshness nicety: a deleted
+// target must become a dead link, a renamed title must re-point, and the
+// rendered HTML, which reads these rows, must agree with the panels. It
+// returns the number of rows examined, which depends on the edit and not
+// on the total number of links (indexes links_target and links_to_path).
+func reconcileLinks(ctx context.Context, tx *sql.Tx, resolver map[string]string, aff *affected) (int, error) {
+	type row struct{ from, target string }
+	seen := map[row]bool{}
 	type drift struct{ from, target, want string }
 	var fixes []drift
-	for rows.Next() {
-		var from, target, cur string
-		if err := rows.Scan(&from, &target, &cur); err != nil {
+	scan := func(column string, values map[string]bool) error {
+		list := make([]string, 0, len(values))
+		for v := range values {
+			list = append(list, v)
+		}
+		for start := 0; start < len(list); start += linkChunk {
+			chunk := list[start:min(start+linkChunk, len(list))]
+			args := make([]any, len(chunk))
+			marks := make([]byte, 0, 2*len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+				if i > 0 {
+					marks = append(marks, ',')
+				}
+				marks = append(marks, '?')
+			}
+			rows, err := tx.QueryContext(ctx,
+				`SELECT from_path, target, to_path FROM links WHERE `+column+` IN (`+string(marks)+`)`, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var r row
+				var cur string
+				if err := rows.Scan(&r.from, &r.target, &cur); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				if seen[r] {
+					continue
+				}
+				seen[r] = true
+				if want := resolver[r.target]; want != cur {
+					fixes = append(fixes, drift{r.from, r.target, want})
+				}
+			}
+			err = rows.Err()
 			_ = rows.Close()
-			return err
+			if err != nil {
+				return err
+			}
 		}
-		if want := resolver[target]; want != cur {
-			fixes = append(fixes, drift{from, target, want})
-		}
+		return nil
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
+	if err := scan("target", aff.keys); err != nil {
+		return 0, err
 	}
-	_ = rows.Close()
+	if err := scan("to_path", aff.paths); err != nil {
+		return 0, err
+	}
 	for _, f := range fixes {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE links SET to_path = ? WHERE from_path = ? AND target = ?`,
 			f.want, f.from, f.target); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return len(seen), nil
 }
 
 const defaultLimit = 50
@@ -400,10 +567,12 @@ type doc struct {
 	id      string
 	aliases string
 	tags    string
+	tagList []string // normalized, de-duplicated, for doc_tags
 	body    string
 	links   []markdown.Wikilink // parsed by the same extension that renders them
 	mtime   int64
 	size    int64
+	simhash sql.NullInt64 // fingerprint of the body; NULL when too short
 }
 
 func listNotes(v *vault.Vault) ([]*vault.Node, error) {
@@ -434,6 +603,7 @@ func readAll(ctx context.Context, v *vault.Vault, notes []*vault.Node) ([]doc, S
 			return nil, Stats{}
 		}
 		stats.Files++
+		reportProgress(ctx, stats.Files, len(notes))
 		d, ok := readOne(v, n)
 		if !ok {
 			stats.Skipped++
@@ -456,45 +626,105 @@ func readOne(v *vault.Vault, n *vault.Node) (doc, bool) {
 		title = strings.TrimSuffix(path.Base(rel), ".md")
 	}
 	aliases := frontmatter.Strings(parsed.Meta, "aliases")
+	var fp sql.NullInt64
+	if h, ok := SimHash(string(parsed.Body)); ok {
+		fp = sql.NullInt64{Int64: int64(h), Valid: true}
+	}
 	return doc{
 		path:    rel,
 		title:   title,
 		id:      parsed.ID,
 		aliases: strings.Join(aliases, "\n"),
 		tags:    strings.Join(frontmatter.Strings(parsed.Meta, "tags"), " "),
+		tagList: normalizeTags(frontmatter.Strings(parsed.Meta, "tags")),
 		body:    string(parsed.Body),
 		links:   markdown.ExtractWikilinks(parsed.Body),
 		mtime:   n.ModTime,
 		size:    n.Size,
+		simhash: fp,
 	}, true
 }
 
 func insertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO docs(path, title, id, aliases, mtime, size) VALUES (?, ?, ?, ?, ?, ?)`,
-		d.path, d.title, d.id, d.aliases, d.mtime, d.size); err != nil {
+		`INSERT INTO docs(path, title, id, aliases, mtime, size, simhash) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		d.path, d.title, d.id, d.aliases, d.mtime, d.size, d.simhash); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO docs_fts(path, title, tags, body) VALUES (?, ?, ?, ?)`,
-		d.path, d.title, d.tags, d.body)
-	return err
+		d.path, d.title, d.tags, d.body); err != nil {
+		return err
+	}
+	return storeTags(ctx, tx, d)
 }
 
 func upsertDoc(ctx context.Context, tx *sql.Tx, d doc) error {
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO docs(path, title, id, aliases, mtime, size) VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(path) DO UPDATE SET title=excluded.title, id=excluded.id, aliases=excluded.aliases, mtime=excluded.mtime, size=excluded.size`,
-		d.path, d.title, d.id, d.aliases, d.mtime, d.size); err != nil {
+		`INSERT INTO docs(path, title, id, aliases, mtime, size, simhash) VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(path) DO UPDATE SET title=excluded.title, id=excluded.id, aliases=excluded.aliases, mtime=excluded.mtime, size=excluded.size, simhash=excluded.simhash`,
+		d.path, d.title, d.id, d.aliases, d.mtime, d.size, d.simhash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM docs_fts WHERE path = ?`, d.path); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO docs_fts(path, title, tags, body) VALUES (?, ?, ?, ?)`,
-		d.path, d.title, d.tags, d.body)
-	return err
+		d.path, d.title, d.tags, d.body); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM doc_tags WHERE path = ?`, d.path); err != nil {
+		return err
+	}
+	return storeTags(ctx, tx, d)
+}
+
+// normalizeTags trims whitespace and a leading '#', drops empties and
+// duplicates, keeping first-seen order.
+func normalizeTags(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range raw {
+		t = strings.TrimPrefix(strings.TrimSpace(t), "#")
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func storeTags(ctx context.Context, tx *sql.Tx, d doc) error {
+	for _, t := range d.tagList {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO doc_tags(path, tag) VALUES (?, ?)`, d.path, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Tags returns every tag with the notes carrying it (sorted paths), read
+// from the index instead of re-parsing every note.
+func (x *Index) Tags(ctx context.Context) (map[string][]string, error) {
+	rows, err := x.db.QueryContext(ctx, `SELECT tag, path FROM doc_tags ORDER BY tag, path`)
+	if err != nil {
+		return nil, fmt.Errorf("tags: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string][]string{}
+	for rows.Next() {
+		var tag, p string
+		if err := rows.Scan(&tag, &p); err != nil {
+			return nil, fmt.Errorf("tags: %w", err)
+		}
+		out[tag] = append(out[tag], p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("tags: %w", err)
+	}
+	return out, nil
 }
 
 type stored struct {

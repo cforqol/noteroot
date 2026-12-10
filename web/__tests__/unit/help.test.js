@@ -133,4 +133,23 @@ describe('shortcutFor', () => {
     expect(shortcutFor(e({ key: '?' }), { bindings })).toBeNull();
     expect(shortcutFor(e({ key: 'x' }), { bindings, typing: true })).toBeNull();
   });
+
+  test('help says split view is desktop-only (#147)', () => {
+    const text = HELP_SECTIONS.find((s) => s.id === 'layout').items.join(' ');
+    expect(text).toMatch(/Split view is desktop-only/);
+    expect(text).toMatch(/not available on phones/);
+  });
+});
+
+describe('switch-focus shortcut (#10)', () => {
+  test('Tab resolves to switch-focus when not typing, and never while typing', () => {
+    const e = { key: 'Tab' };
+    expect(shortcutFor(e, {})).toBe('switch-focus');
+    expect(shortcutFor(e, { typing: true })).toBeNull();
+    expect(shortcutFor({ key: 'Tab', shiftKey: true }, {})).toBeNull();
+  });
+
+  test('the guide lists it', () => {
+    expect(SHORTCUTS.some((s) => s.keys.includes('Tab'))).toBe(true);
+  });
 });

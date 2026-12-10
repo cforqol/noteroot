@@ -47,7 +47,11 @@ func (s *Server) moveNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v := vault.Open(nb.Layout.Vault())
+	v, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
 	if err := v.Rename(req.From, req.To); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -77,7 +81,7 @@ func (s *Server) moveNote(w http.ResponseWriter, r *http.Request) {
 // moveIdentity updates note_identity for the rename and returns the uid.
 // Failure is logged but never surfaced — state is rebuildable.
 func (s *Server) moveIdentity(r *http.Request, nb *notebooks.Notebook, oldPath, newPath string) string {
-	db, _, err := state.Open(r.Context(), nb.Layout.StateDB())
+	db, _, err := state.OpenFor(r.Context(), nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		s.log.Warn("move: state open failed", "notebook", nb.Manifest.Slug, "err", err)
 		return ""

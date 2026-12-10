@@ -21,7 +21,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-func writeTestManifest(t *testing.T, dir string, slug string) {
+func writeTestManifest(t testing.TB, dir string, slug string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -89,8 +89,8 @@ func TestHealthAndReady_reportVersion(t *testing.T) {
 		var resp map[string]any
 		decodeJSON(t, rec, &resp)
 		v, _ := resp["version"].(string)
-		if v != version.V {
-			t.Errorf("%s version = %q, want %q", path, v, version.V)
+		if v != version.String() {
+			t.Errorf("%s version = %q, want %q", path, v, version.String())
 		}
 	}
 }

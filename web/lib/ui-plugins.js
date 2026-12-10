@@ -1,5 +1,5 @@
 /**
- * Built-in UI plugin system.
+ * Front-end plugin system.
  *
  * Each plugin is a plain object:
  *   { id, name, description, init(slug), destroy() }

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/resources"
 	"noteroot/internal/state"
@@ -66,11 +66,11 @@ func (s *Server) openResourcesRaw(ctx context.Context, nb *notebooks.Notebook) (
 		return nil, nil, nil, fmt.Errorf("open store: %w", err)
 	}
 	store = resources.BindRequest(store, ctx)
-	db, rebuilt, err := state.Open(ctx, nb.Layout.StateDB())
+	db, rebuilt, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open state: %w", err)
 	}
-	journal := resources.NewJournal(db.DB)
+	journal := resources.NewJournal(db.DB).WithNames(db)
 	if rebuilt {
 		s.reconcileAfterRebuild(ctx, nb, journal, store)
 	}
@@ -171,7 +171,7 @@ func (s *Server) fitsGlobalQuota(ctx context.Context, size int64) error {
 func (s *Server) globalUsedAndReserved(ctx context.Context) (used, reserved int64) {
 	cutoff := s.quotaCutoff()
 	for _, nb := range s.reg.List() {
-		db, _, err := state.Open(ctx, nb.Layout.StateDB())
+		db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault())
 		if err != nil {
 			s.log.Warn("global quota: state open failed", "notebook", nb.Manifest.Slug, "err", err)
 			continue
@@ -395,6 +395,10 @@ func (s *Server) getResource(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 			return
 		}
+		if errors.Is(err, crypt.ErrLocked) {
+			writeEncryptionLocked(w)
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read failed"})
 		return
 	}
@@ -420,7 +424,13 @@ func (s *Server) getResource(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+sha+`.svg"`)
 	}
 
-	if size >= 0 && size <= resourceMaterializeLimit {
+	if size >= 0 && size <= resourceMaterializeLimit && nb.Manifest.Encrypted() {
+		// Plaintext of an encrypted notebook stays in memory: no temp file.
+		if data, rerr := io.ReadAll(rc); rerr == nil {
+			http.ServeContent(w, r, sha, time.Time{}, bytes.NewReader(data))
+			return
+		}
+	} else if size >= 0 && size <= resourceMaterializeLimit {
 		if tmp, terr := os.CreateTemp("", "nr-resource-*"); terr == nil {
 			defer func() { _ = tmp.Close(); _ = os.Remove(tmp.Name()) }()
 			if _, cerr := io.Copy(tmp, rc); cerr == nil {
@@ -837,26 +847,23 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 	scanned := 0
 	const maxFiles = 2000
 
-	_ = filepath.WalkDir(v.Root(), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
+	_ = v.WalkNotes(func(rel string) error {
+		if ctx.Err() != nil {
 			return nil
 		}
 		if scanned >= maxFiles {
 			return filepath.SkipAll
 		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
-			return nil
-		}
 		scanned++
-		data, rerr := os.ReadFile(path)
+		data, rerr := v.ReadNote(rel)
+		if errors.Is(rerr, crypt.ErrLocked) {
+			return rerr
+		}
 		if rerr != nil {
 			return nil
 		}
 		if bytes.Contains(data, needle) {
-			rel, rerr := filepath.Rel(v.Root(), path)
-			if rerr == nil {
-				refs = append(refs, filepath.ToSlash(rel))
-			}
+			refs = append(refs, rel)
 		}
 		return nil
 	})

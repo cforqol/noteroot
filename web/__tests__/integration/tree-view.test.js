@@ -661,3 +661,46 @@ describe('dragging a folder (#112): same gesture as a note, moving everything un
     });
   });
 });
+
+describe('root row actions menu (#144)', () => {
+  const noop = () => {};
+
+  test('the root row gets a ⋯ button that opens the root menu at the button', () => {
+    const onRootMenu = jest.fn();
+    renderTree(el, tree(), { onDropNote: noop, onRootMenu });
+    const btn = el.querySelector('.root-zone .row-menu');
+    expect(btn).not.toBeNull();
+    expect(btn.getAttribute('aria-label')).toBe('Actions for the notebook root');
+    btn.getBoundingClientRect = () => ({ left: 7, bottom: 9 });
+    btn.click();
+    expect(onRootMenu).toHaveBeenCalledWith(7, 9);
+  });
+
+  test('right-clicking the root row opens the same menu at the pointer', () => {
+    const onRootMenu = jest.fn();
+    renderTree(el, tree(), { onDropNote: noop, onRootMenu });
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 3, clientY: 4 });
+    el.querySelector('.root-zone').dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(onRootMenu).toHaveBeenCalledWith(3, 4);
+  });
+
+  test('the row is shown for the menu alone, without drag handlers', () => {
+    renderTree(el, tree(), { onRootMenu: noop });
+    expect(el.querySelector('.root-zone')).not.toBeNull();
+  });
+
+  test('no menu button without an onRootMenu handler', () => {
+    renderTree(el, tree(), { onDropNote: noop });
+    expect(el.querySelector('.root-zone .row-menu')).toBeNull();
+  });
+
+  test('clicking the button does not bubble into a row click', () => {
+    const onRootMenu = jest.fn();
+    renderTree(el, tree(), { onDropNote: noop, onRootMenu });
+    const rowClick = jest.fn();
+    el.querySelector('.root-zone').addEventListener('click', rowClick);
+    el.querySelector('.root-zone .row-menu').click();
+    expect(rowClick).not.toHaveBeenCalled();
+  });
+});

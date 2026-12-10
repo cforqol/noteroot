@@ -64,7 +64,7 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 	if err != nil {
 		return nil, false, err
 	}
-	out := &DB{db}
+	out := &DB{DB: db}
 	out.SetMaxOpenConns(1)
 
 	rebuilt := false
@@ -77,7 +77,7 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 		if err != nil {
 			return nil, false, err
 		}
-		out = &DB{raw}
+		out = &DB{DB: raw}
 		rebuilt = true
 		if l := pkgLog.Load(); l != nil {
 			l.Error("database failed its integrity check; quarantined and rebuilt empty",
@@ -101,13 +101,23 @@ func integrityOK(ctx context.Context, db *DB) bool {
 
 // NeedsRebuild is the rebuildability guard: a database that opens fine
 // but has silently lost rows is more dangerous than one that fails.
+// An empty identity map only counts as lost rows while the full identity
+// pass has not run against this database: a vault where no note carries
+// an id legitimately has an empty map (#256).
 func NeedsRebuild(ctx context.Context, db *DB, notesOnDisk int) (bool, string) {
 	var ids int
 	if err := db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM note_identity`).Scan(&ids); err != nil {
 		return true, "identity table unreadable"
 	}
-	if notesOnDisk > 0 && ids == 0 {
+	if notesOnDisk == 0 || ids > 0 {
+		return false, ""
+	}
+	done, err := db.IdentityPassDone(ctx)
+	if err != nil {
+		return true, "identity pass marker unreadable"
+	}
+	if !done {
 		return true, "notes exist on disk but identity map is empty"
 	}
 	return false, ""

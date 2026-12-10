@@ -1,19 +1,23 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/frontmatter"
 	"noteroot/internal/git"
 	"noteroot/internal/index"
 	"noteroot/internal/markdown"
+	"noteroot/internal/objstore"
 	"noteroot/internal/state"
 	"noteroot/internal/vault"
 )
@@ -36,12 +40,16 @@ func extraFrontmatter(meta map[string]any) map[string]any {
 	return out
 }
 
-func (s *Server) vaultFor(slug string) (*vault.Vault, bool) {
+// vaultFor opens a notebook's vault for reading. With the object store
+// opt-in the vault can fetch a note its cache lacks, and fills a cold cache
+// before a listing; the store is only contacted when that is needed, so a
+// warm cache makes no store request.
+func (s *Server) vaultFor(ctx context.Context, slug string) (*vault.Vault, bool) {
 	nb, ok := s.reg.Get(slug)
 	if !ok {
 		return nil, false
 	}
-	return vault.Open(nb.Layout.Vault()), true
+	return s.vaultForRead(ctx, nb), true
 }
 
 // mutableCacheControl marks API responses as revalidate-before-reuse.
@@ -74,18 +82,31 @@ var renderNote = func(src []byte, resolve func(string) (string, bool)) ([]byte, 
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
-	v, ok := s.vaultFor(slug)
+	v, ok := s.vaultFor(r.Context(), slug)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
 	t, err := v.Tree()
+	if errors.Is(err, crypt.ErrLocked) {
+		writeEncryptionLocked(w)
+		return
+	}
+	if isStorageError(err) {
+		// A cold disk and a store that cannot be reached is not an empty notebook.
+		s.vaultError(w, r, err)
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "walk failed"})
 		return
 	}
 	if s.markLockedTree(r, slug, t) {
 		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
+	}
+	// Opening a notebook loads its tree first: start the index build now.
+	if nb, ok := s.reg.Get(slug); ok {
+		s.idxc.warm(r.Context(), nb, v)
 	}
 	writeJSON(w, http.StatusOK, t)
 }
@@ -152,7 +173,7 @@ func lockBlocked(ls *lockState, r *http.Request, target string) (bool, error) {
 
 func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
-	v, ok := s.vaultFor(slug)
+	v, ok := s.vaultFor(r.Context(), slug)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
@@ -193,11 +214,12 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 	// dead-span wikilinks — it never blocks opening the note.
 	var resolve func(string) (string, bool)
 	if nb, ok := s.reg.Get(slug); ok {
-		idx, _, oerr := index.Open(r.Context(), nb.Layout.IndexDB(), nb.Layout.StateDB())
+		h, oerr := s.idxc.open(r.Context(), nb)
 		if oerr != nil {
 			s.log.Warn("index open failed", "notebook", slug, "err", oerr)
 		} else {
-			if _, uerr := idx.Update(r.Context(), v); uerr != nil {
+			idx := h.Index()
+			if uerr := h.RefreshNote(r.Context(), v, rel); uerr != nil {
 				s.log.Error("index update failed", "notebook", slug, "err", uerr)
 			}
 			if back, berr := idx.Backlinks(r.Context(), rel); berr == nil {
@@ -207,7 +229,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 				resp["outgoing"] = out
 				resolve = outgoingResolver(slug, out)
 			}
-			_ = idx.Close()
+			_ = h.Close()
 		}
 	}
 
@@ -247,7 +269,7 @@ func outgoingResolver(slug string, links []index.Link) func(string) (string, boo
 }
 
 func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.vaultFor(r.PathValue("slug"))
+	v, ok := s.vaultFor(r.Context(), r.PathValue("slug"))
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
@@ -275,19 +297,60 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 // and request id, because the client only ever sees a generic message
 // (publicError) and statusFor maps the unknown to a 4xx.
 func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, crypt.ErrLocked) {
+		writeEncryptionLocked(w)
+		return
+	}
+	if errors.Is(err, errStorageReadOnly) {
+		// DEBUG: an autosaving client would otherwise log every few seconds
+		// for the whole outage; the transition itself is a WARN.
+		s.log.Debug("write refused: note storage is read-only", "method", r.Method,
+			"request_id", requestIDFrom(r.Context()))
+		writeJSON(w, http.StatusLocked, map[string]string{"error": storageReadOnlyMsg, "code": "storage_read_only"})
+		return
+	}
+	if code, msg, ok := storeRefusal(err); ok {
+		// Nothing but the stable code leaves the server: the wrapped error
+		// may name a bucket or an endpoint.
+		s.log.Warn("storage refused", "code", code, "method", r.Method,
+			"request_id", requestIDFrom(r.Context()))
+		writeJSON(w, http.StatusLocked, map[string]string{"error": msg, "code": code})
+		return
+	}
 	if !isSentinel(err) {
-		s.log.Warn("vault operation failed", "err", err, "method", r.Method,
+		level := slog.LevelWarn
+		if storeFailed(err) && r.Method != http.MethodGet {
+			level = slog.LevelError // a write the store did not take (#231)
+		}
+		s.log.Log(r.Context(), level, "vault operation failed", "err", err, "method", r.Method,
 			"notebook", r.PathValue("slug"), "path", r.URL.Query().Get("path"),
 			"request_id", requestIDFrom(r.Context()))
 	}
 	writeJSON(w, statusFor(err), map[string]string{"error": publicError(err)})
 }
 
+// storeRefusal recognizes the start-check refusals of the durable store
+// (objstore.Resolve): the configured store is not the one this server
+// expects, so writes are refused (423) until the owner chooses.
+func storeRefusal(err error) (code, msg string, ok bool) {
+	switch {
+	case errors.Is(err, objstore.ErrStoreMismatch):
+		return "store_mismatch", "the configured storage is not the one this server was using; a choice is needed", true
+	case errors.Is(err, objstore.ErrMarkerMissing):
+		return "marker_missing", "the storage marker is missing; a choice is needed", true
+	case errors.Is(err, objstore.ErrMarkerCorrupt):
+		return "marker_corrupt", "the storage marker is unreadable; a choice is needed", true
+	case errors.Is(err, objstore.ErrMarkerUnsupported):
+		return "marker_unsupported", "the storage was written by a newer version of NoteRoot", true
+	}
+	return "", "", false
+}
+
 func isSentinel(err error) bool {
 	for _, sentinel := range []error{
 		vault.ErrNotFound, vault.ErrNotFile, vault.ErrEscapes,
 		vault.ErrTooLarge, vault.ErrConflict, vault.ErrOccupied,
-		state.ErrLocked, state.ErrNoLock,
+		state.ErrLocked, state.ErrNoLock, crypt.ErrLocked,
 	} {
 		if errors.Is(err, sentinel) {
 			return true
@@ -300,10 +363,18 @@ func statusFor(err error) int {
 	switch {
 	case errors.Is(err, vault.ErrNotFound), errors.Is(err, vault.ErrNotFile):
 		return http.StatusNotFound
+	case errors.Is(err, crypt.ErrLocked):
+		return http.StatusLocked
 	case errors.Is(err, vault.ErrEscapes):
 		return http.StatusForbidden
 	case errors.Is(err, vault.ErrTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, objstore.ErrUnavailable):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, objstore.ErrTimeout):
+		return http.StatusGatewayTimeout
+	case errors.Is(err, objstore.ErrAccessDenied):
+		return http.StatusBadGateway
 	default:
 		return http.StatusBadRequest
 	}
@@ -314,6 +385,9 @@ func statusFor(err error) int {
 // wrapped Rel validations echoing segments) is replaced with a generic
 // string so filesystem layout never leaks. Detail goes to the log.
 func publicError(err error) string {
+	if errors.Is(err, crypt.ErrLocked) {
+		return "notebook is locked"
+	}
 	for _, sentinel := range []error{
 		vault.ErrNotFound, vault.ErrNotFile, vault.ErrEscapes,
 		vault.ErrTooLarge, vault.ErrConflict, vault.ErrOccupied,
@@ -330,6 +404,12 @@ func publicError(err error) string {
 		return "forbidden"
 	case http.StatusRequestEntityTooLarge:
 		return "too large"
+	case http.StatusServiceUnavailable:
+		return "storage unavailable"
+	case http.StatusGatewayTimeout:
+		return "storage timed out"
+	case http.StatusBadGateway:
+		return "storage access denied"
 	default:
 		return "request failed"
 	}
@@ -376,9 +456,19 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	commits, hasMore, err := git.LogFile(r.Context(), nb.Layout.Vault(), path, limit, before)
+	// In the opaque layout git tracks the note's id file, not its name.
+	gitPath, err := vault.Open(nb.Layout.Vault()).GitPath(path)
+	if errors.Is(err, crypt.ErrLocked) {
+		writeEncryptionLocked(w)
+		return
+	}
 	if err != nil {
-		s.log.Warn("note history failed", "notebook", slug, "path", path, "err", err)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		return
+	}
+	commits, hasMore, err := git.LogFile(r.Context(), nb.Layout.Vault(), gitPath, limit, before)
+	if err != nil {
+		s.log.Warn("note history failed", "notebook", slug, "path", s.logPath(nb, path), "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "history unavailable"})
 		return
 	}
@@ -420,13 +510,19 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hash"})
 		return
 	}
+	if nb.Manifest.Encrypted() {
+		// Commits hold ciphertext (and, until history is rewritten, the
+		// plaintext from before encryption); a diff would be noise or a leak.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "diff is not available for encrypted notebooks"})
+		return
+	}
 	if !s.lockGuard(w, r, slug, path) {
 		return
 	}
 
 	diff, err := git.DiffFile(r.Context(), nb.Layout.Vault(), path, from, to)
 	if err != nil {
-		s.log.Warn("note diff failed", "notebook", slug, "path", path, "err", err)
+		s.log.Warn("note diff failed", "notebook", slug, "path", s.logPath(nb, path), "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "diff unavailable"})
 		return
 	}
@@ -458,7 +554,7 @@ func isGitHash(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}

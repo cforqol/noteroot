@@ -37,6 +37,8 @@ async function fakeFetch(url, init = {}) {
     case 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }] });
     case 'GET /n/nb/tree': return respond(200, buildTree());
     case 'GET /api/v1/integrations/status': return respond(200, { slink: false, karakeep: true, s3: false });
+    // A configured integration whose check passes is enabled (#197).
+    case 'GET /api/v1/integrations/karakeep/test': return respond(200, { ok: true });
     case 'GET /n/nb/integrations/karakeep/bookmarks': return respond(200, { bookmarks: BOOKMARKS });
     case 'GET /n/nb/note': return respond(200, { html: '<p>hi</p>', sha: 's1', title: 'welcome' });
     case 'GET /n/nb/raw': return respond(200, 'hi there');

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +157,41 @@ func TestFlush_autoAfterWindow(t *testing.T) {
 	_ = f.Close()
 }
 
+// Close must wait for a commit the timer already started: a caller that
+// removes the directory right after Close would otherwise race the git
+// process still writing into it (#281).
+func TestClose_waitsForAFlushInFlight(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the slow commit is a POSIX sh hook")
+	}
+	dir := initRepo(t)
+	started := filepath.Join(t.TempDir(), "started")
+	hook := "#!/bin/sh\ntouch '" + started + "'\nsleep 0.3\n"
+	if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "a.md", "hi\n")
+	f := New(dir, testLogger())
+	f.window = 10 * time.Millisecond
+	f.MarkDirty(Op{Action: "write", Path: "a.md", Actor: "alice"})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the timer flush never reached the commit")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := commitCount(t, dir); n != "1" {
+		t.Errorf("commits right after Close = %s, want 1: Close returned while the commit was running", n)
+	}
+}
+
 func TestClose_flushesPending(t *testing.T) {
 	dir := initRepo(t)
 	writeFile(t, dir, "a.md", "hi\n")
@@ -195,6 +231,22 @@ func TestFlush_errorRetainsPending(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if got := gitOut(t, dir, "log", "--format=%s", "-1"); got != "noteroot: alice write a.md" {
+		t.Errorf("message = %q", got)
+	}
+	_ = f.Close()
+}
+
+// An op without a path (encrypted notebooks, imports) yields a message with
+// no path and no trailing space.
+func TestFlush_messageWithoutPath(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "a.md", "a\n")
+	f := New(dir, testLogger())
+	f.MarkDirty(Op{Action: "write", Actor: "alice"})
+	if err := f.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, dir, "log", "--format=%s", "-1"); got != "noteroot: alice write" {
 		t.Errorf("message = %q", got)
 	}
 	_ = f.Close()

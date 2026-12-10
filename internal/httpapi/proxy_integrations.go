@@ -32,6 +32,7 @@ import (
 	"time"
 
 	rlog "noteroot/internal/log"
+	"noteroot/internal/objstore"
 	"noteroot/internal/resources"
 )
 
@@ -53,17 +54,25 @@ type integrationStatus struct {
 	Karakeep bool `json:"karakeep"`
 	Slink    bool `json:"slink"`
 	S3       bool `json:"s3"`
+	// S3Probe is the last capability probe of the S3 store (#236): names and
+	// classified reasons only. Absent when S3 is not configured or the probe
+	// has not run yet.
+	S3Probe *objstore.Result `json:"s3Probe,omitempty"`
 }
 
 // integrationStatus returns which external integrations are configured.
 // The client uses this to decide whether to enable paste-archiving, Slink
 // upload, and S3 object storage.
 func (s *Server) integrationStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, integrationStatus{
+	st := integrationStatus{
 		Karakeep: s.cfg.KarakeepURL != "" && s.cfg.KarakeepKey != "",
 		Slink:    s.cfg.SlinkURL != "" && s.cfg.SlinkKey != "",
 		S3:       s.cfg.S3Enabled(),
-	})
+	}
+	if res, ok := s.probe.get(); ok && st.S3 {
+		st.S3Probe = &res
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // testS3 handles GET /api/v1/integrations/s3/test — verifies that the

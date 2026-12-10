@@ -9,9 +9,10 @@ const turndown = new TurndownService({
   headingStyle: 'atx',
   codeBlockStyle: 'fenced',
   bulletListMarker: '-',
-  // Strip unwanted tags
-  remove: ['script', 'style', 'meta', 'link', 'head', 'title', 'noscript'],
 });
+
+// Strip unwanted tags together with their content (not a constructor option).
+turndown.remove(['script', 'style', 'meta', 'link', 'head', 'title', 'noscript']);
 
 turndown.addRule('stripClass', {
   filter: ['span', 'div', 'font'],
@@ -43,4 +44,18 @@ export function getPlainText(clipboardData) {
 /** Get HTML from clipboard data. */
 export function getHtml(clipboardData) {
   return clipboardData?.getData('text/html') || '';
+}
+
+// What to do with a clipboard (#286): images first, then rich HTML as
+// Markdown, else the plain text. One decision for the paste event and the
+// toolbar's Paste button, so both behave the same. Returns
+// {kind: 'images', files} | {kind: 'markdown' | 'text', text} | {kind: 'none'}.
+export function decidePaste({ files = [], html = '', plain = '' } = {}) {
+  if (files.length) return { kind: 'images', files };
+  if (html && looksLikeRichText(html)) {
+    const text = htmlToMarkdown(html);
+    if (text) return { kind: 'markdown', text };
+  }
+  if (plain) return { kind: 'text', text: plain };
+  return { kind: 'none' };
 }

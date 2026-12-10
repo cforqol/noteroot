@@ -20,14 +20,14 @@ import (
 // already bound to another path (copy-pasted frontmatter) lands here
 // too — the UNIQUE index keeps the first mapping.
 func (s *Server) upsertIdentity(ctx context.Context, nb *notebooks.Notebook, rel, id string) {
-	db, _, err := state.Open(ctx, nb.Layout.StateDB())
+	db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault())
 	if err != nil {
 		s.log.Warn("identity open failed", "notebook", nb.Manifest.Slug, "err", err)
 		return
 	}
 	defer func() { _ = db.Close() }()
 	if err := db.UpsertIdentity(ctx, rel, id); err != nil {
-		s.log.Warn("identity upsert failed", "notebook", nb.Manifest.Slug, "path", rel, "err", err)
+		s.log.Warn("identity upsert failed", "notebook", nb.Manifest.Slug, "path", s.logPath(nb, rel), "err", err)
 	}
 }
 
@@ -46,7 +46,11 @@ func (s *Server) putNote(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, slug, rel) {
 		return
 	}
-	v := vault.Open(nb.Layout.Vault())
+	v, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
+	}
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, vault.MaxReadBytes+1))
 	if err != nil {

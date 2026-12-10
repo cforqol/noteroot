@@ -31,6 +31,27 @@ var migrations = []string{
 		PRIMARY KEY (from_path, target)
 	);`,
 	`ALTER TABLE links ADD COLUMN label TEXT NOT NULL DEFAULT '';`,
+	// One row per (note, tag), normalized exactly as the tag list endpoint
+	// shows them. Clearing docs/docs_fts forces the next Update to re-read
+	// every note, which backfills doc_tags for indexes built before it.
+	`CREATE TABLE IF NOT EXISTS doc_tags (
+		path TEXT NOT NULL,
+		tag  TEXT NOT NULL,
+		PRIMARY KEY (path, tag)
+	);
+	CREATE INDEX IF NOT EXISTS doc_tags_tag ON doc_tags(tag);
+	DELETE FROM docs;
+	DELETE FROM docs_fts;`,
+	// Update re-resolves only the link rows an edit can affect; these two
+	// indexes keep that lookup independent of the total number of links.
+	`CREATE INDEX IF NOT EXISTS links_target ON links(target);
+	CREATE INDEX IF NOT EXISTS links_to_path ON links(to_path);`,
+	// SimHash of the body, NULL for a note too short to have one. Clearing
+	// docs/docs_fts makes the next Update re-read every note, which
+	// backfills the column for indexes built before it.
+	`ALTER TABLE docs ADD COLUMN simhash INTEGER;
+	DELETE FROM docs;
+	DELETE FROM docs_fts;`,
 }
 
 func Migrate(ctx context.Context, db *sql.DB) error {

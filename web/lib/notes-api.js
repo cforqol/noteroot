@@ -22,6 +22,7 @@ async function failure(r) {
   const err = new Error(data.error || r.statusText || `request failed (${r.status})`);
   err.status = r.status;
   err.currentSha = data.currentSha;
+  err.code = data.code;
   return err;
 }
 
@@ -54,7 +55,8 @@ async function request(method, url, { body, headers = {}, offlineCache = false }
   const r = await fetchImpl(url, init);
   syncOnlineFromResponse(r);
   if (!r.ok) throw await failure(r);
-  if (offlineCache) await cacheIfUncontrolled(url, r);
+  // 202 is a progress answer, not content (#222): never mirror it.
+  if (offlineCache && r.status !== 202) await cacheIfUncontrolled(url, r);
   try {
     return await r.json();
   } catch {
@@ -82,9 +84,72 @@ export function getTree(slug, f) {
   return request('GET', `/n/${enc(slug)}/tree`, {}, f);
 }
 
-/** Frontmatter tags: {tags: {tag: [note paths]}}. */
-export function listTags(slug, f) {
-  return request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
+const TAGS_POLL_MS = 1000;
+
+/**
+ * Frontmatter tags: {tags: {tag: [note paths]}}.
+ *
+ * While the server builds the notebook's first index it answers 202 with
+ * {building, indexed, total} (#222). This polls until the real answer
+ * arrives, handing each progress body to `onProgress`. `cancelled()` is
+ * asked before every wait; when it says true the poll ends with an empty
+ * tag map, which the caller must treat as discarded.
+ */
+export async function listTags(slug, f, { onProgress, cancelled, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (;;) {
+    const data = await request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
+    if (!data?.building) return data;
+    onProgress?.(data);
+    if (cancelled?.()) return { tags: {} };
+    await sleep(TAGS_POLL_MS);
+  }
+}
+
+/**
+ * Near-duplicate report: {distance, groups: [{size, notes: [{path, title,
+ * distance}]}]} (#262). Like listTags it polls the server's 202 build
+ * answer, handing each progress body to `onProgress`; when `cancelled()`
+ * says true the poll ends with null, which the caller must discard.
+ */
+export async function listDuplicates(slug, f, { onProgress, cancelled, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (;;) {
+    const data = await request('GET', `/n/${enc(slug)}/duplicates`, {}, f);
+    if (!data?.building) return data;
+    onProgress?.(data);
+    if (cancelled?.()) return null;
+    await sleep(TAGS_POLL_MS);
+  }
+}
+
+/** Saved searches (#259): {collections: [{id, name, query}]}. */
+export function listCollections(slug, f) {
+  return request('GET', `/n/${enc(slug)}/collections`, {}, f);
+}
+
+/** Create a collection: {id, name, query}. 409 when the name is taken. */
+export function createCollection(slug, name, query, f) {
+  return request('POST', `/n/${enc(slug)}/collections`, {
+    headers: JSON_TYPE,
+    body: JSON.stringify({ name, query }),
+  }, f);
+}
+
+/** Rename and/or change the query; `changes` holds only the fields to change. */
+export function updateCollection(slug, id, changes, f) {
+  return request('PATCH', `/n/${enc(slug)}/collections/${enc(id)}`, {
+    headers: JSON_TYPE,
+    body: JSON.stringify(changes),
+  }, f);
+}
+
+/** Delete a collection; the notes it matched are untouched. */
+export function deleteCollection(slug, id, f) {
+  return request('DELETE', `/n/${enc(slug)}/collections/${enc(id)}`, {}, f);
+}
+
+/** The notes a collection matches now: {collection, query, hits}. */
+export function collectionNotes(slug, id, f, limit = 50) {
+  return request('GET', `/n/${enc(slug)}/collections/${enc(id)}/notes?limit=${limit}`, {}, f);
 }
 
 /** Create a notebook: {slug, name, profile}. Slug is lowercase alnum+dash. */
@@ -195,6 +260,32 @@ export function setFolderPref(slug, path, { emoji = '', color = '' } = {}, f) {
     headers: JSON_TYPE,
     body: JSON.stringify({ path, emoji, color }),
   }, f);
+}
+
+/** Probe the S3 backend again and return {ok, probe} (#236). */
+export function probeS3(f) {
+  return request('POST', '/api/v1/integrations/s3/probe', { headers: JSON_TYPE, body: '{}' }, f);
+}
+
+/** Whether notes are in the object store and whether they are read-only now (#231). */
+export async function getStorageStatus(f) {
+  const data = await request('GET', '/api/v1/storage/status', {}, f);
+  return data.notes || { enabled: false, readOnly: false };
+}
+
+/** The sidebar sections this user hid, stored on the server (#277). */
+export async function getSidebarHidden(f) {
+  const data = await request('GET', '/api/v1/user/sidebar', {}, f);
+  return Array.isArray(data.hidden) ? data.hidden : [];
+}
+
+/** Replace the hidden list; the server refuses to hide the trash. */
+export async function putSidebarHidden(hidden, f) {
+  const data = await request('PUT', '/api/v1/user/sidebar', {
+    headers: JSON_TYPE,
+    body: JSON.stringify({ hidden }),
+  }, f);
+  return Array.isArray(data.hidden) ? data.hidden : [];
 }
 
 /**
@@ -468,6 +559,21 @@ export function fetchResourceFromUrl(slug, url, f) {
   return request('POST', `/n/${enc(slug)}/resources/fetch`, { body: JSON.stringify({ url }), headers: JSON_TYPE }, f);
 }
 
+/**
+ * Import a zip, tar or tar.gz of notes from another app (#140).
+ * Every note lands under `dest` (a folder, "" for the root); attachments
+ * are uploaded and their links rewritten. `dryRun` previews without
+ * writing. Resolves to {dryRun, format, notes[], summary}.
+ */
+export function importForeignArchive(slug, file, { dest = '', dryRun = false } = {}, f) {
+  const q = new URLSearchParams({ name: file.name || '' });
+  if (dest) q.set('dest', dest);
+  if (dryRun) q.set('dry_run', 'true');
+  return request('POST', `/n/${enc(slug)}/import/archive?${q}`, {
+    body: file, headers: { 'Content-Type': 'application/octet-stream' },
+  }, f);
+}
+
 /** Vault-relative paths of every note that links to a resource. */
 export function listResourceRefs(slug, sha, f) {
   return request('GET', `/n/${enc(slug)}/resources/${enc(sha)}/refs`, {}, f);
@@ -539,4 +645,80 @@ export function getDiff(slug, path, from, to, f) {
   q.set('from', from);
   q.set('to', to);
   return request('GET', `/n/${enc(slug)}/note/diff?${q}`, {}, f);
+}
+
+// --- Encryption at rest (Settings → Encryption) ---
+// Distinct from the content lock above: this encrypts the files on the
+// server's disk. Passwords go in the request body only.
+
+/** `{enabled, locked, pending, job}` for the notebook. */
+export function encryptionStatus(slug, f) {
+  return request('GET', `/n/${enc(slug)}/encryption`, {}, f);
+}
+
+/** What a conversion would touch: file counts, plaintext bytes, seconds. */
+export function encryptionEstimate(slug, f) {
+  return request('GET', `/n/${enc(slug)}/encryption/estimate`, {}, f);
+}
+
+function postPassword(slug, action, extra, f) {
+  return request('POST', `/n/${enc(slug)}/encryption/${action}`, {
+    headers: JSON_TYPE,
+    body: JSON.stringify(extra),
+  }, f);
+}
+
+/** Start encrypting the notebook with a new password (runs in the background). */
+export async function enableEncryption(slug, password, f) {
+  const reply = await postPassword(slug, 'enable', { password }, f);
+  // Whatever was cached for offline reading before is plaintext.
+  await purgeOfflineNotebook(slug);
+  return reply;
+}
+
+/** Load the key into server memory. A wrong password rejects with status 403. */
+export function unlockEncryption(slug, password, f) {
+  return postPassword(slug, 'unlock', { password }, f);
+}
+
+/** Wipe the key from server memory. */
+export async function lockEncryption(slug, f) {
+  const reply = await request('POST', `/n/${enc(slug)}/encryption/lock`, {}, f);
+  await purgeOfflineNotebook(slug);
+  return reply;
+}
+
+/** Start decrypting the notebook back to plain files. */
+export function disableEncryption(slug, password, f) {
+  return postPassword(slug, 'disable', { password, confirm: true }, f);
+}
+
+/**
+ * Hide the file and folder names of a notebook that was encrypted before
+ * names were hidden (runs in the background; the status reports progress).
+ */
+export function hideNames(slug, password, f) {
+  return postPassword(slug, 'hide-names', { password }, f);
+}
+
+/**
+ * Stop a running or paused conversion (for example one waiting for the object
+ * store). The run stays resumable and writes are allowed again.
+ */
+export function cancelEncryption(slug, f) {
+  return request('POST', `/n/${enc(slug)}/encryption/cancel`, {}, f);
+}
+
+/** Resume an interrupted or failed conversion. */
+export function resumeEncryption(slug, password, f) {
+  return postPassword(slug, 'resume', { password }, f);
+}
+
+/**
+ * A trashed note's read-only preview: `{name, origPath, title, html, deletedAt,
+ * expiresAt?}`. `name` is the trash entry name from listTrash(). There is no
+ * way to write to a trashed note through this API.
+ */
+export function getTrashedNote(slug, name, f) {
+  return request('GET', `/n/${enc(slug)}/trash/note?name=${enc(name)}`, {}, f);
 }

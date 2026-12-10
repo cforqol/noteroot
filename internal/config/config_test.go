@@ -548,3 +548,61 @@ func TestLoad_rejectsBadTLSCAFile(t *testing.T) {
 		t.Error("want error for a missing NOTEROOT_TLS_CA_FILE")
 	}
 }
+
+func TestLoad_drillSchedule(t *testing.T) {
+	setenv(t, "NOTEROOT_DATA_DIR", t.TempDir())
+	for _, tc := range []struct {
+		val     string
+		wantErr bool
+	}{
+		{"", false}, {"0", false}, {"168h", false}, {"soon", true}, {"-1h", true},
+	} {
+		setenv(t, "NOTEROOT_DRILL_SCHEDULE", tc.val)
+		cfg, err := Load()
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%q: err = %v, wantErr %v", tc.val, err, tc.wantErr)
+			continue
+		}
+		if err == nil && cfg.DrillSchedule != tc.val {
+			t.Errorf("%q: DrillSchedule = %q", tc.val, cfg.DrillSchedule)
+		}
+	}
+}
+
+func TestLoad_s3NotesIsOffByDefaultAndNeedsS3(t *testing.T) {
+	unsetenv(t, "NOTEROOT_S3_NOTES")
+	for _, k := range []string{"NOTEROOT_S3_ENDPOINT", "NOTEROOT_S3_BUCKET", "NOTEROOT_S3_REGION", "NOTEROOT_S3_ACCESS_KEY", "NOTEROOT_S3_SECRET_KEY"} {
+		unsetenv(t, k)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.S3Notes {
+		t.Fatalf("default: %+v %v", cfg.S3Notes, err)
+	}
+	setenv(t, "NOTEROOT_S3_NOTES", "true")
+	if _, err := Load(); err == nil {
+		t.Fatal("the opt-in without S3 must be refused")
+	}
+	for k, v := range map[string]string{"NOTEROOT_S3_ENDPOINT": "http://x", "NOTEROOT_S3_BUCKET": "b", "NOTEROOT_S3_REGION": "r", "NOTEROOT_S3_ACCESS_KEY": "a", "NOTEROOT_S3_SECRET_KEY": "s"} {
+		setenv(t, k, v)
+	}
+	if cfg, err := Load(); err != nil || !cfg.S3Notes {
+		t.Fatalf("opt-in with S3: %v %v", cfg.S3Notes, err)
+	}
+}
+
+func TestLoad_s3HealthSettingsHaveDefaultsAndCanBeSet(t *testing.T) {
+	for _, k := range []string{"NOTEROOT_S3_FAIL_AFTER", "NOTEROOT_S3_RECOVER_AFTER", "NOTEROOT_S3_PROBE_SECONDS"} {
+		unsetenv(t, k)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.S3FailAfter != 3 || cfg.S3RecoverAfter != 2 || cfg.S3ProbeSeconds != 5 {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	setenv(t, "NOTEROOT_S3_FAIL_AFTER", "7")
+	setenv(t, "NOTEROOT_S3_RECOVER_AFTER", "4")
+	setenv(t, "NOTEROOT_S3_PROBE_SECONDS", "30")
+	cfg, err = Load()
+	if err != nil || cfg.S3FailAfter != 7 || cfg.S3RecoverAfter != 4 || cfg.S3ProbeSeconds != 30 {
+		t.Fatalf("set: %+v %v", cfg, err)
+	}
+}

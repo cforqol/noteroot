@@ -11,6 +11,7 @@ import {
   createExportJob, exportJobStatus, exportJobDownloadUrl, cancelExportJob, exportNotebookReady,
   createImportJob, importJobStatus, cancelImportJob, importNotebookResumable,
   uploadImportArchive, completeImportJob,
+  getSidebarHidden, putSidebarHidden,
 } from '../../lib/notes-api.js';
 import { setOnline, isOnline, OFFLINE_CACHE_NAME } from '../../lib/offline.js';
 
@@ -443,6 +444,39 @@ describe('tags', () => {
     const f = mockFetch([{ status: 200, body: { tags: { a: ['x.md'] } } }]);
     expect(await listTags('my nb', f)).toEqual({ tags: { a: ['x.md'] } });
     expect(f.calls[0].url).toBe('/n/my%20nb/tags');
+  });
+
+  test('listTags polls a 202 build answer until the tags arrive and reports each progress', async () => {
+    const f = mockFetch([
+      { status: 202, body: { building: true, indexed: 10, total: 100 } },
+      { status: 202, body: { building: true, indexed: 60, total: 100 } },
+      { status: 200, body: { tags: { a: ['x.md'] } } },
+    ]);
+    const seen = [];
+    const sleep = jest.fn(async () => {});
+    const out = await listTags('nb', f, { onProgress: (p) => seen.push([p.indexed, p.total]), sleep });
+    expect(out).toEqual({ tags: { a: ['x.md'] } });
+    expect(seen).toEqual([[10, 100], [60, 100]]);
+    expect(f.calls).toHaveLength(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  test('listTags stops polling when the caller no longer wants the answer', async () => {
+    const f = mockFetch([
+      { status: 202, body: { building: true, indexed: 1, total: 9 } },
+      { status: 202, body: { building: true, indexed: 2, total: 9 } },
+    ]);
+    const out = await listTags('nb', f, { sleep: async () => {}, cancelled: () => true });
+    expect(out).toEqual({ tags: {} });
+    expect(f.calls).toHaveLength(1);
+  });
+
+  test('listTags surfaces a failure while polling', async () => {
+    const f = mockFetch([
+      { status: 202, body: { building: true, indexed: 1, total: 9 } },
+      { status: 500, body: { error: 'index update failed' } },
+    ]);
+    await expect(listTags('nb', f, { sleep: async () => {} })).rejects.toThrow('index update failed');
   });
 });
 
@@ -881,6 +915,24 @@ describe('offline-cache mirroring on a first, uncontrolled load (#125)', () => {
     }
   });
 
+  test('a 202 progress answer is never mirrored into the offline cache', async () => {
+    const realCaches = globalThis.caches;
+    const storage = fakeCacheStorage();
+    globalThis.caches = storage;
+    try {
+      await withServiceWorker(null, async () => {
+        const f = mockFetch([
+          { status: 202, body: { building: true, indexed: 1, total: 2 } },
+          { status: 200, body: { tags: {} } },
+        ]);
+        await listTags('nb', f, { sleep: async () => {} });
+      });
+      expect(storage.cache.put).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.caches = realCaches;
+    }
+  });
+
   test('getTree deliberately does not opt in — the hottest, most frequently re-fetched endpoint is left to the service worker alone', async () => {
     const realCaches = globalThis.caches;
     const storage = fakeCacheStorage();
@@ -917,5 +969,27 @@ describe('offline-cache mirroring on a first, uncontrolled load (#125)', () => {
     } finally {
       globalThis.caches = realCaches;
     }
+  });
+});
+
+describe('sidebar preference (#277)', () => {
+  test('getSidebarHidden reads the list and tolerates a missing one', async () => {
+    const f = mockFetch([{ status: 200, body: { hidden: ['tags'] } }, { status: 200, body: {} }]);
+    expect(await getSidebarHidden(f)).toEqual(['tags']);
+    expect(f.calls[0].url).toBe('/api/v1/user/sidebar');
+    expect(await getSidebarHidden(f)).toEqual([]);
+  });
+
+  test('putSidebarHidden PUTs the list as JSON and returns what was stored', async () => {
+    const f = mockFetch([{ status: 200, body: { hidden: ['tags'] } }]);
+    expect(await putSidebarHidden(['tags'], f)).toEqual(['tags']);
+    expect(f.calls[0].init.method).toBe('PUT');
+    expect(f.calls[0].init.headers['Content-Type']).toBe('application/json');
+    expect(JSON.parse(f.calls[0].init.body)).toEqual({ hidden: ['tags'] });
+  });
+
+  test('putSidebarHidden surfaces the refusal to hide the trash', async () => {
+    const f = mockFetch([{ status: 400, body: { error: 'the trash section is always visible and cannot be hidden' } }]);
+    await expect(putSidebarHidden(['trash'], f)).rejects.toMatchObject({ status: 400 });
   });
 });

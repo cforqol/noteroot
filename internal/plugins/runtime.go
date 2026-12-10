@@ -393,7 +393,7 @@ func (p *Plugin) Enqueue(ev platform.Event) {
 	select {
 	case p.evq <- ev:
 	default:
-		p.log.Warn("plugin event queue full, dropping", "type", ev.Type, "path", ev.Path)
+		p.log.Warn("plugin event queue full, dropping", "type", ev.Type, "path", logPath(ev))
 	}
 }
 
@@ -403,6 +403,14 @@ func (p *Plugin) eventLoop() {
 	for ev := range p.evq {
 		p.handleEvent(ev)
 	}
+}
+
+// logPath is the event path as it may appear in a log line.
+func logPath(ev platform.Event) string {
+	if ev.Redacted {
+		return "<redacted>"
+	}
+	return ev.Path
 }
 
 func (p *Plugin) handleEvent(ev platform.Event) {
@@ -430,7 +438,7 @@ func (p *Plugin) handleEvent(ev platform.Event) {
 			return callFn(L, fn, eventTable(L, ev))
 		})
 		if err != nil {
-			p.log.WarnContext(reqCtx, "plugin hook failed", "event", ev.Type, "path", ev.Path, "err", err)
+			p.log.WarnContext(reqCtx, "plugin hook failed", "event", ev.Type, "path", logPath(ev), "err", err)
 		}
 	}
 }

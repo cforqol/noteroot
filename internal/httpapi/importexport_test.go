@@ -798,13 +798,13 @@ func TestExportSelection_attachmentsToggle(t *testing.T) {
 
 	without := exportSelectionReq(t, srv, "work", []string{"a.md"}, false)
 	membersWithout := zipMembers(t, without.Body.Bytes())
-	if _, ok := membersWithout["resources/"+sha]; ok {
+	if _, ok := membersWithout["n/work/resources/"+sha]; ok {
 		t.Error("attachments=0 (default) must not include the blob")
 	}
 
 	with := exportSelectionReq(t, srv, "work", []string{"a.md"}, true)
 	membersWith := zipMembers(t, with.Body.Bytes())
-	if !bytes.Equal(membersWith["resources/"+sha], png) {
+	if !bytes.Equal(membersWith["n/work/resources/"+sha], png) {
 		t.Fatalf("attachments=1 must include the blob: %v", keys(membersWith))
 	}
 	if !strings.Contains(string(membersWith["resources.json"]), `"filename":"pic.png"`) {

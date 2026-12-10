@@ -425,12 +425,300 @@ describe('replace, insert, focus, close', () => {
     expect(ed.running).toBe(true);
   });
 
+  // :wq writes, and the save's header fix then asks for a restart while
+  // Vim is already leaving. The restart must not kill it before its exit (#285).
+  const key = (k, opts = {}) => els.input.dispatchEvent(new KeyboardEvent('keydown', { key: k, ...opts }));
+  const typeKeys = (s) => { for (const k of s) key(k); };
+
+  test.each([':wq', ':x', ':wq!', ':xit', ':wqa', ':x!'])('a write after %s is not restarted: Vim is leaving', async (cmd) => {
+    const ed = editor();
+    const closed = [];
+    ed.onClose((c) => closed.push(c));
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(cmd);
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1);
+    expect(first.cmds).not.toContain('qall!');
+    expect(ed.content).toBe('fixed');
+    first.onVimExit(0);
+    expect(closed).toEqual([{ crashed: false }]);
+  });
+
+  test('the keys are seen even though vim.wasm stops them (capture phase)', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    // vim.wasm's own listener: capture phase, stops propagation.
+    els.input.addEventListener('keydown', (e) => e.stopPropagation(), { capture: true });
+    typeKeys(':wq');
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1);
+  });
+
+  test('close removes the key listener', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    ed.close();
+    typeKeys(':wq');
+    key('Enter');
+    expect(ed.quitIntent).toBe(false);
+  });
+
+  test('ZZ is a quit too', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys('ZZ');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1);
+  });
+
+  test.each([':w', ':write', ':w newname', ':q', ':wqx', ':wq foo'])('a write after %s still restarts Vim', async (cmd) => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(cmd);
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(last()).not.toBe(first);
+    expect(first.cmds).toContain('qall!');
+  });
+
+  test('editing the command line is followed: backspace, escape, ctrl keys', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(':wqq');
+    key('Backspace');
+    key('Enter');
+    first.export('written');
+    await ed.replace('fixed');
+    expect(instances).toHaveLength(1); // :wq after the backspace
+    typeKeys(':wq');
+    key('Escape'); // abandoned
+    typeKeys(':w');
+    key('Enter');
+    first.export('written');
+    await ed.replace('again');
+    expect(instances).toHaveLength(2);
+    const second = last();
+    typeKeys(':wq');
+    key('c', { ctrlKey: true }); // Ctrl-C abandons the line
+    key('Enter');
+    second.export('written');
+    await ed.replace('third');
+    expect(instances).toHaveLength(3);
+  });
+
+  test('typing after the quit command ends the intent', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(':wq');
+    key('Enter');
+    first.export('written');
+    key('i'); // Vim did not quit after all
+    await ed.replace('fixed');
+    expect(last()).not.toBe(first);
+  });
+
+  test('a quit command without a write is not a skipped restart', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    const first = last();
+    typeKeys(':q');
+    key('Enter');
+    await ed.replace('fixed'); // e.g. a draft restore: no write seen
+    expect(last()).not.toBe(first);
+  });
+
   test('a failed replace closes the session', async () => {
     const ed = editor();
     await ed.open('a.md', 'old');
     FakeVim.mode = 'throw';
     await expect(ed.replace('x')).rejects.toThrow('cannot start');
     expect(els.container.hidden).toBe(true);
+  });
+
+  // The header fix after a save (#287) must not restart Vim while the user
+  // is typing: the restart waits until typing pauses and keeps what was typed.
+  describe('replaceWhenIdle (#287)', () => {
+    const HEAD = (u) => `---\nid: X\nupdated: ${u}\n---\n`;
+    async function setup(live) {
+      jest.useFakeTimers();
+      const ed = editor();
+      const closed = [];
+      ed.onClose((c) => closed.push(c));
+      const opened = ed.open('a.md', HEAD('old') + 'body');
+      await jest.advanceTimersByTimeAsync(1);
+      await opened;
+      const first = last();
+      first.live = live;
+      first.onCmd = (cmd) => { if (cmd === READ_COMMAND) setTimeout(() => first.export(first.live), 0); };
+      return { ed, first, closed };
+    }
+    const wait = (ms) => jest.advanceTimersByTimeAsync(ms);
+
+    test('waits for typing to pause and keeps text typed at 0, 300 and 700 ms', async () => {
+      const { ed, first } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body'); // :w
+      ed.replaceWhenIdle(HEAD('new') + 'body');
+      first.live = HEAD('old') + 'body a';
+      key('a');
+      await wait(300);
+      first.live = HEAD('old') + 'body ab';
+      key('b');
+      await wait(700);
+      first.live = HEAD('old') + 'body abc';
+      key('c');
+      await wait(1000);
+      expect(instances).toHaveLength(1); // still typing recently: no restart
+      await wait(2000);
+      expect(instances).toHaveLength(2);
+      expect(last().startOpts.files['/tmp/a.md']).toBe(HEAD('new') + 'body abc');
+      expect(first.cmds).toContain('qall!');
+    });
+
+    test('untouched buffer restarts on the fixed content as it is', async () => {
+      const { ed, first } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body');
+      ed.replaceWhenIdle(HEAD('new') + 'tidy body');
+      await wait(5000);
+      expect(last().startOpts.files['/tmp/a.md']).toBe(HEAD('new') + 'tidy body');
+    });
+
+    test('typed text without a header in the buffer gets the fixed header in front', async () => {
+      const { ed, first } = await setup('typed');
+      first.export('');
+      ed.replaceWhenIdle(HEAD('new'));
+      key('t');
+      await wait(5000);
+      expect(last().startOpts.files['/tmp/a.md']).toBe(HEAD('new') + 'typed');
+    });
+
+    test('typed text under a fixed content without header is left alone', async () => {
+      const { ed, first } = await setup('typed');
+      first.export('');
+      ed.replaceWhenIdle('fixed');
+      key('t');
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+    });
+
+    test('a write that was a quit command is never restarted', async () => {
+      const { ed, first } = await setup('x');
+      typeKeys(':wq');
+      key('Enter');
+      first.export('written');
+      ed.replaceWhenIdle('fixed');
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+      expect(ed.content).toBe('fixed');
+    });
+
+    test('a key while the buffer is being read postpones the restart', async () => {
+      const { ed, first } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body');
+      ed.replaceWhenIdle(HEAD('new') + 'body');
+      first.onCmd = (cmd) => {
+        if (cmd !== READ_COMMAND) return;
+        key('z'); // typed while the read is under way
+        setTimeout(() => first.export(HEAD('old') + 'bodyz'), 0);
+      };
+      await wait(1600);
+      expect(instances).toHaveLength(1);
+      first.onCmd = (cmd) => { if (cmd === READ_COMMAND) setTimeout(() => first.export(HEAD('old') + 'bodyz'), 0); };
+      await wait(3000);
+      expect(last().startOpts.files['/tmp/a.md']).toBe(HEAD('new') + 'bodyz');
+    });
+
+    test('close and a full replace cancel the pending restart', async () => {
+      const a = await setup(HEAD('old') + 'body');
+      a.first.export(HEAD('old') + 'body');
+      a.ed.replaceWhenIdle(HEAD('new') + 'body');
+      a.ed.close();
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+
+      instances = [];
+      dom();
+      const b = await setup(HEAD('old') + 'body');
+      b.first.export(HEAD('old') + 'body');
+      b.ed.replaceWhenIdle(HEAD('new') + 'body');
+      const full = b.ed.replace('whole new');
+      await wait(1);
+      await full;
+      await wait(5000);
+      expect(instances).toHaveLength(2);
+      expect(last().startOpts.files['/tmp/a.md']).toBe('whole new');
+    });
+
+    test('a buffer that cannot be read is never restarted (typed text would be lost); a dead Vim is left alone', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const { ed, first } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body');
+      first.onCmd = () => { throw new Error('gone'); };
+      ed.replaceWhenIdle(HEAD('new') + 'body');
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+      expect(ed.deferred).toBeNull();
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
+
+      ed.replaceWhenIdle('again');
+      ed.vim = null;
+      ed.ready = false;
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+    });
+
+    test('a newer write cancels the pending header fix (QA-1.2)', async () => {
+      const { ed, first } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body');
+      ed.replaceWhenIdle(HEAD('new') + 'body');
+      first.live = HEAD('old') + 'body 2';
+      first.export(HEAD('old') + 'body 2'); // second :w, needs no fix
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+    });
+
+    test('frontmatter edited after the write is kept, not overwritten (QA-1.4)', async () => {
+      const { ed, first } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body');
+      ed.replaceWhenIdle(HEAD('new') + 'body');
+      first.live = '---\nid: X\nupdated: old\ntags: [a]\n---\nbody';
+      key('a');
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+    });
+
+    test('a block added or removed after the write is kept too', async () => {
+      const { ed, first } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body');
+      ed.replaceWhenIdle(HEAD('new') + 'body');
+      first.live = 'body only';
+      key('a');
+      await wait(5000);
+      expect(instances).toHaveLength(1);
+    });
+
+    test('a restart that fails closes the session and reports the crash', async () => {
+      const { ed, first, closed } = await setup(HEAD('old') + 'body');
+      first.export(HEAD('old') + 'body');
+      ed.replaceWhenIdle(HEAD('new') + 'body');
+      FakeVim.mode = 'throw';
+      await wait(5000);
+      expect(closed).toHaveLength(1);
+      expect(closed[0].crashed).toBe(true);
+      expect(els.container.hidden).toBe(true);
+    });
   });
 
   // The insert first reads the live buffer (to find where a frontmatter

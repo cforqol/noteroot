@@ -21,6 +21,10 @@ type Event struct {
 	Count  int            // coalesced occurrences; set by the bus
 	Data   map[string]any // optional structured detail
 
+	// Redacted marks an event from an encrypted notebook: consumers still
+	// get the Path, but must not write it to a log line (ADR 0006).
+	Redacted bool
+
 	// RequestID is the X-Request-Id of the request that caused the event
 	// ("" for work no request started). Hook deliveries run later on the
 	// plugin's own goroutine; it lets their Debug traces name the request.

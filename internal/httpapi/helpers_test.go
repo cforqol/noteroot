@@ -14,7 +14,7 @@ func newTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func newTestServer(t *testing.T, authMode config.AuthMode, reg *notebooks.Registry) *Server {
+func newTestServer(t testing.TB, authMode config.AuthMode, reg *notebooks.Registry) *Server {
 	t.Helper()
 	if reg == nil {
 		var problems []error

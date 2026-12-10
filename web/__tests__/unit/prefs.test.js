@@ -8,10 +8,11 @@ import {
   STATUS_FIELDS, getStatusFields, setStatusField,
   isHelpSeen, markHelpSeen, resetPreferences, listDrafts, clearDrafts,
   exportPreferences, importPreferences,
-  getTagsCollapsed, setTagsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
+  getTagsCollapsed, setTagsCollapsed, getCollectionsCollapsed, setCollectionsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getBookmarks, addBookmark, removeBookmark, toggleBookmark,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
+  TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout, resetTopbarLayout,
   getLastNotebook, setLastNotebook,
   DEFAULT_KEYBINDINGS, KEYBINDING_LABELS, getKeybindings, setKeybinding,
   resetKeybindings, matchesBinding,
@@ -475,6 +476,21 @@ describe('tags section state', () => {
   });
 });
 
+describe('collections section state (#260)', () => {
+  test('open by default; the fold is remembered', () => {
+    expect(getCollectionsCollapsed()).toBe(false);
+    expect(setCollectionsCollapsed(true)).toBe(true);
+    expect(getCollectionsCollapsed()).toBe(true);
+    setCollectionsCollapsed(false);
+    expect(getCollectionsCollapsed()).toBe(false);
+  });
+  test('inaccessible storage reads as open', () => {
+    const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+    expect(getCollectionsCollapsed(broken)).toBe(false);
+    expect(setCollectionsCollapsed(true, broken)).toBe(true);
+  });
+});
+
 describe('daily notes section state (#96: same behaviour as Tags, not just the same look)', () => {
   test('open by default; the fold is remembered', () => {
     expect(getDailyNotesCollapsed()).toBe(false);
@@ -506,32 +522,38 @@ describe('trash section state (#109: same fold behaviour as Tags/Daily Notes)', 
 });
 
 describe('sidebar section order (#115)', () => {
-  test('defaults to daily-notes, tags, trash', () => {
-    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+  test('defaults to daily-notes, tags, collections, trash', () => {
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
   });
 
   test('persists a full reordering', () => {
-    expect(setSidebarSectionOrder(['trash', 'daily-notes', 'tags']))
-      .toEqual(['trash', 'daily-notes', 'tags']);
-    expect(getSidebarSectionOrder()).toEqual(['trash', 'daily-notes', 'tags']);
+    expect(setSidebarSectionOrder(['trash', 'collections', 'daily-notes', 'tags']))
+      .toEqual(['trash', 'collections', 'daily-notes', 'tags']);
+    expect(getSidebarSectionOrder()).toEqual(['trash', 'collections', 'daily-notes', 'tags']);
     setSidebarSectionOrder(SIDEBAR_SECTIONS);
   });
 
   test('unknown or duplicate entries are dropped; a missing section is appended', () => {
-    expect(setSidebarSectionOrder(['trash', 'bogus', 'trash'])).toEqual(['trash', 'daily-notes', 'tags']);
+    expect(setSidebarSectionOrder(['trash', 'bogus', 'trash'])).toEqual(['trash', 'daily-notes', 'tags', 'collections']);
+  });
+
+  test('an order saved before collections existed gets it appended', () => {
+    window.localStorage.setItem('nr.sidebarSectionOrder', JSON.stringify(['trash', 'daily-notes', 'tags']));
+    expect(getSidebarSectionOrder()).toEqual(['trash', 'daily-notes', 'tags', 'collections']);
+    window.localStorage.removeItem('nr.sidebarSectionOrder');
   });
 
   test('a corrupted stored value falls back to the default', () => {
     window.localStorage.setItem('nr.sidebarSectionOrder', 'not json');
-    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
     window.localStorage.setItem('nr.sidebarSectionOrder', JSON.stringify({ not: 'an array' }));
-    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'trash']);
+    expect(getSidebarSectionOrder()).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
     window.localStorage.removeItem('nr.sidebarSectionOrder');
   });
 
   test('inaccessible storage reads and writes as the default', () => {
-    expect(getSidebarSectionOrder(broken)).toEqual(['daily-notes', 'tags', 'trash']);
-    expect(setSidebarSectionOrder(['trash'], broken)).toEqual(['trash', 'daily-notes', 'tags']);
+    expect(getSidebarSectionOrder(broken)).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
+    expect(setSidebarSectionOrder(['trash'], broken)).toEqual(['trash', 'daily-notes', 'tags', 'collections']);
   });
 });
 
@@ -680,5 +702,92 @@ describe('keybindings', () => {
     expect(getKeybindings(brokenStore).save).toEqual(norm(DEFAULT_KEYBINDINGS.save));
     expect(setKeybinding('save', { key: 'q' }, brokenStore)).toEqual({ key: 'q', ctrl: false, shift: false, alt: false });
     expect(resetKeybindings(undefined, brokenStore)).toBeUndefined();
+  });
+});
+
+describe('top bar layout (#82, #165, #172)', () => {
+  const DEFAULT_IDS = TOPBAR_ITEMS.map((i) => i.id);
+  beforeEach(() => window.localStorage.clear());
+
+  test('only the configurable items are registered', () => {
+    expect(DEFAULT_IDS).toEqual(['theme', 'help', 'calendar', 'pomodoro']);
+    expect(new Set(DEFAULT_IDS).size).toBe(DEFAULT_IDS.length);
+    for (const i of TOPBAR_ITEMS) {
+      expect(i.id && i.label && i.icon && i.elementId).toBeTruthy();
+    }
+    expect(TOPBAR_ITEMS.filter((i) => i.plugin).map((i) => i.plugin)).toEqual(['calendar', 'pomodoro']);
+  });
+
+  test('defaults to registry order with nothing hidden', () => {
+    expect(getTopbarLayout()).toEqual({ order: DEFAULT_IDS, hidden: [] });
+  });
+
+  test('persists and restores order and visibility', () => {
+    const order = [...DEFAULT_IDS].reverse();
+    setTopbarLayout({ order, hidden: ['help', 'theme'] });
+    expect(getTopbarLayout()).toEqual({ order, hidden: ['help', 'theme'] });
+  });
+
+  test('unknown, duplicate and no-longer-configurable ids are dropped', () => {
+    const out = setTopbarLayout({ order: DEFAULT_IDS, hidden: ['settings', 'brand', 'bogus', 'help', 'help'] });
+    expect(out.hidden).toEqual(['help']);
+  });
+
+  test('a layout saved before #172 (all items) keeps only what is still configurable', () => {
+    window.localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: ['sidebar-toggle', 'search', 'help', 'settings', 'theme'], hidden: ['search', 'theme'],
+    }));
+    expect(getTopbarLayout()).toEqual({
+      order: ['help', 'calendar', 'pomodoro', 'theme'], hidden: ['theme'],
+    });
+  });
+
+  test('unknown/duplicate order entries dropped; new items keep default position', () => {
+    window.localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: ['help', 'bogus', 'help', 'calendar'], hidden: [],
+    }));
+    const { order } = getTopbarLayout();
+    expect(order.indexOf('help')).toBeLessThan(order.indexOf('calendar'));
+    expect(order).not.toContain('bogus');
+    expect([...order].sort()).toEqual([...DEFAULT_IDS].sort());
+  });
+
+  test('a missing item is inserted after its default predecessor', () => {
+    const without = DEFAULT_IDS.filter((id) => id !== 'help');
+    setTopbarLayout({ order: without, hidden: [] });
+    expect(getTopbarLayout().order).toEqual(DEFAULT_IDS);
+  });
+
+  test.each(['not json', '[1]', 'null', '{"order":5,"hidden":"x"}'])(
+    'corrupt stored value %s falls back to the default', (raw) => {
+      window.localStorage.setItem('nr.topbarLayout', raw);
+      expect(getTopbarLayout()).toEqual({ order: DEFAULT_IDS, hidden: [] });
+    });
+
+  test('invalid input to setTopbarLayout yields the default', () => {
+    expect(setTopbarLayout(null)).toEqual({ order: DEFAULT_IDS, hidden: [] });
+  });
+
+  test('reset restores the default and clears storage', () => {
+    setTopbarLayout({ order: [...DEFAULT_IDS].reverse(), hidden: ['help'] });
+    expect(resetTopbarLayout()).toEqual({ order: DEFAULT_IDS, hidden: [] });
+    expect(window.localStorage.getItem('nr.topbarLayout')).toBeNull();
+  });
+
+  test('inaccessible storage reads as default', () => {
+    const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }, removeItem() { throw new Error('denied'); } };
+    expect(getTopbarLayout(broken)).toEqual({ order: DEFAULT_IDS, hidden: [] });
+    expect(resetTopbarLayout(broken).order).toEqual(DEFAULT_IDS);
+  });
+});
+
+describe('switch-focus keybinding (#10)', () => {
+  test('defaults to Tab, is labelled, and can be rebound', () => {
+    expect(DEFAULT_KEYBINDINGS['switch-focus']).toEqual({ key: 'Tab' });
+    expect(KEYBINDING_LABELS['switch-focus']).toContain('note');
+    setKeybinding('switch-focus', { key: 'b', ctrl: true, shift: true });
+    expect(getKeybindings()['switch-focus']).toMatchObject({ key: 'b', ctrl: true, shift: true });
+    resetKeybindings('switch-focus');
+    expect(getKeybindings()['switch-focus'].key).toBe('Tab');
   });
 });

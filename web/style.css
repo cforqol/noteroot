@@ -177,8 +177,28 @@ header.topbar {
 .brand { font-weight: 650; letter-spacing: -0.02em; margin-right: 6px; }
 .brand-version { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 5px; }
 
+/* Items the user hid in Settings > Top bar (#82). Class-based so it wins
+   over each item's own display rule yet keeps its handlers alive. */
+header.topbar .topbar-hidden { display: none !important; }
+
+/* Settings > Top bar item list (#167) */
+.topbar-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.topbar-row {
+  display: flex; align-items: center; gap: 10px; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--subtle); cursor: grab;
+}
+.topbar-row:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+.topbar-row-icon { width: 1.6em; text-align: center; }
+.topbar-row-name { flex: 1; }
+
 /* Notebook selector */
 #notebooks { max-width: 220px; min-width: 0; }
+
+/* One size for the dropdown controls: notebook select and the two carets (#298) */
+:root { --dropdown-size: 28px; }
+@media (max-width: 720px), (pointer: coarse) { :root { --dropdown-size: 44px; } }
+#notebooks, .btn.small.split-main, .btn.small.split-caret { box-sizing: border-box; min-height: var(--dropdown-size); }
+.btn.small.split-caret { min-width: var(--dropdown-size); font-size: 16px; }
 
 /* Main search input */
 #q { width: 260px; background: var(--subtle); }
@@ -193,13 +213,17 @@ header.topbar.search-compact #search-btn { display: inline-flex !important; }
 /* Search popup — slides down below the topbar */
 .search-popup {
   position: fixed; top: 49px; left: 0; right: 0; z-index: 200;
-  display: flex; align-items: center; gap: 8px;
+  display: flex; flex-direction: column; gap: 8px;
   padding: 10px 14px; background: var(--bg);
   border-bottom: 2px solid var(--accent);
   box-shadow: var(--shadow);
   animation: slideDown 0.12s var(--ease);
 }
 .search-popup:not([hidden]) { display: flex; }
+.search-popup-row { display: flex; align-items: center; gap: 8px; }
+.search-popup-results { max-height: 60vh; overflow-y: auto; }
+.search-popup-results:empty { display: none; }
+.sidebar-search { display: none; }
 .search-popup input { flex: 1; min-width: 0; background: var(--subtle); }
 .search-popup input:focus { background: var(--surface); }
 .search-popup-close { flex-shrink: 0; }
@@ -336,6 +360,26 @@ article#split-note { padding: 16px 20px 28px; }
 }
 .tag-item:hover { background: var(--accent-soft); }
 .tag-item .count { margin-left: auto; color: var(--muted); font-size: 11px; }
+/* Collections (#260): saved searches. */
+.collections-section { border-top: 1px solid var(--line); flex: none; }
+.collections-header { display: flex; align-items: center; gap: 2px; padding: 2px 4px 2px 0; }
+.collections-toggle {
+  display: flex; align-items: center; gap: 6px; flex: 1; padding: 3px 10px 1px;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; text-align: left;
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+}
+.collections-list { max-height: 22vh; overflow-y: auto; padding: 2px 6px 6px; }
+.collection-row { display: flex; align-items: center; gap: 2px; }
+.collection-item {
+  flex: 1; min-width: 0; padding: 3px 6px; border: 0; border-radius: var(--radius);
+  background: transparent; color: var(--fg); cursor: pointer; font-size: 13px; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.collection-item:hover, .collection-item[aria-current="true"] { background: var(--accent-soft); }
+.collection-row .btn { opacity: 0; }
+.collection-row:hover .btn, .collection-row:focus-within .btn { opacity: 1; }
+.collection-row .btn.ghost-danger:hover { background: var(--danger-bg); color: var(--danger); }
+.collection-create-empty { margin: 0.25rem 0; }
 .daily-notes-section { border-top: 1px solid var(--line); flex: none; }
 .daily-notes-header {
   display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 10px 3px;
@@ -385,10 +429,14 @@ article#split-note { padding: 16px 20px 28px; }
    [data-sidebar-section] and so are never affected by either rule. */
 body[data-sidebar-locked="off"] #daily-notes-section .daily-notes-header,
 body[data-sidebar-locked="off"] #tags-section .tags-header,
+body[data-sidebar-locked="off"] #collections-section .collections-toggle,
 body[data-sidebar-locked="off"] #trash-section .trash-toggle {
   cursor: grab;
 }
 .sidebar-section-dragging { opacity: 0.4; }
+.sidebar-section.sidebar-section-off { display: none !important; }
+.sidebar-sections-fieldset { border: 0; margin: 0; padding: 0; }
+.sidebar-sections-fieldset legend { padding: 0; font-weight: 600; margin-bottom: 4px; }
 .tree-status { padding: 6px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .tree-empty { padding: 10px; font-size: 13px; }
 .tree-locked { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; text-align: center; }
@@ -771,6 +819,8 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 }
 .vim-loading[hidden] { display: none; }
 #banner:empty { display: none; }
+.storage-banner { margin: 0; padding: 8px 12px; }
+.capability-list { margin: 4px 0; padding-left: 20px; }
 #banner .warn { margin: 0; }
 
 /* --- status bar ------------------------------------------------------- */
@@ -994,11 +1044,13 @@ body.offline .online-dot { background: var(--danger); }
 /* --- settings --------------------------------------------------------- */
 .settings-content { max-width: 840px; }
 .settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); min-height: 0; flex: 1; }
-.settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; border-right: 1px solid var(--line); background: var(--subtle); border-bottom-left-radius: var(--radius-lg); }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; max-height: min(70vh, 640px); overflow-y: auto; border-right: 1px solid var(--line); background: var(--subtle); border-bottom-left-radius: var(--radius-lg); }
 .settings-nav button {
   text-align: left; border: 0; background: none; color: var(--muted); font: 500 14px var(--font);
   padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer;
 }
+.settings-nav-group { padding: 12px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); user-select: none; }
+.settings-nav-group:first-child { padding-top: 2px; }
 .settings-nav button:hover { background: var(--hover); color: var(--fg); }
 .settings-nav button.active { background: var(--accent-soft); color: var(--accent); }
 .settings-body { max-height: min(70vh, 640px); scroll-behavior: smooth; }
@@ -1162,16 +1214,23 @@ body.offline .online-dot { background: var(--danger); }
   #notebooks { max-width: 90px; min-width: 0; }
   #q { width: auto; flex: 1; min-width: 0; }
 }
-/* When topbar is very narrow the search input collapses to an icon button */
-@media (max-width: 480px) {
+/* Phone view (#83): search is a dialog, split view is gone, the notebook
+   picker lives in the sidebar. */
+@media (max-width: 720px) {
   #q { display: none !important; }
   #search-btn { display: inline-flex !important; }
+  #splitbtn { display: none !important; }
+  .sidebar-notebook:not(:empty) { padding: 8px; border-bottom: 1px solid var(--line); }
+  .sidebar-notebook #notebooks { max-width: none; width: 100%; }
+  .sidebar-search { display: block; padding: 8px; border-bottom: 1px solid var(--line); }
+  .sidebar-search input { width: 100%; box-sizing: border-box; }
+  .sidebar-search .search-popup-results { max-height: 40vh; margin-top: 6px; }
 }
 @media (max-width: 720px) {
   main, body[data-tree] main { grid-template-columns: minmax(0, 1fr); }
   #sidebar, body[data-tree] #sidebar {
     display: flex; position: absolute; top: 0; bottom: 0; left: 0; z-index: 60;
-    width: min(86vw, 320px); border-right: 1px solid var(--line); border-left: 0;
+    width: 100%; border-right: 1px solid var(--line); border-left: 0;
     transform: translateX(-100%); transition: transform 0.18s ease;
     box-shadow: 0 0 24px rgba(0, 0, 0, 0.3);
   }
@@ -1180,6 +1239,12 @@ body.offline .online-dot { background: var(--danger); }
     transform: translateX(100%);
   }
   body.tree-open #sidebar { transform: none; }
+  /* the path gives its room to the buttons; still read by assistive tech (#297) */
+  #note-bar { position: relative; }
+  #note-bar #note-path {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
   body.tree-open .tree-scrim {
     display: block; position: absolute; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.4);
   }
@@ -1199,8 +1264,10 @@ body.offline .online-dot { background: var(--danger); }
   .statusbar { gap: 10px; padding: 3px 8px; }
   .modal-content, .dialog .modal-content { margin: 6vh 10px; width: calc(100% - 20px); max-height: calc(100dvh - 12vh); }
   .settings-layout { grid-template-columns: minmax(0, 1fr); }
-  .settings-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px; border-radius: 0; }
+  .settings-nav { flex-direction: row; max-height: none; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px; border-radius: 0; }
   .settings-nav button { flex: none; }
+  .settings-nav-group { flex: none; align-self: center; padding: 0 4px 0 10px; }
+  .settings-nav-group:first-child { padding-top: 0; }
   .settings-body { max-height: none; }
   .setting { flex-wrap: wrap; }
   .setting > select, .setting > input[type="text"] { min-width: 0; width: 100%; }
@@ -1401,3 +1468,54 @@ body.offline .online-dot { background: var(--danger); }
   .pomo-widget.pomo-flash { animation: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
   #pomo-toggle.running::after { animation: none; }
 }
+
+/* #142: a trashed note opened for viewing */
+.trash-item .trash-path { cursor: pointer; }
+.trash-item.active { background: var(--accent-soft); }
+.trash-item.active .trash-path { font-weight: 600; color: var(--accent); }
+.trash-banner {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 10px;
+  border: 1px solid var(--warn); border-radius: var(--radius); background: var(--accent-soft); font-size: 13px;
+}
+.trash-banner-text { flex: 1; min-width: 12em; }
+
+/* #143: daily-note rows carry the same dot and ⋯ button as tree rows */
+.daily-note-item .row-menu { flex: none; }
+.daily-note-item:hover .row-menu, .daily-note-item:focus-within .row-menu { opacity: 1; }
+
+/* #144: the root row's ⋯ button */
+.root-zone { display: flex; align-items: center; gap: 4px; }
+.root-zone .root-node { flex: 1; min-width: 0; }
+.root-zone:hover .row-menu, .root-zone:focus-within .row-menu { opacity: 1; }
+
+.table-grid { overflow: auto; max-height: 55vh; margin: 8px 0; }
+.tg-table { border-collapse: separate; border-spacing: 4px; }
+.tg-cell { min-width: 90px; width: 100%; }
+.tg-align { font-size: 12px; }
+.tg-actions { display: flex; gap: 8px; margin-top: 6px; }
+
+/* Phone width: the right-aligned icons fold into the single ⋮ menu (#172). */
+#morebtn { display: none; }
+body[data-phone] #morebtn { display: inline-flex; }
+body[data-phone] #notemenu, body[data-phone] #readpanebtn, body[data-phone] #themebtn,
+body[data-phone] #helpbtn, body[data-phone] #settingsbtn,
+body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !important; }
+
+/* The note pane takes programmatic focus (Tab switch, #10) so the keyboard
+   scrolls it; it is not a tab stop and needs no focus ring. */
+#note:focus { outline: none; }
+
+/* Login mode (#88): sign-in form over the page, and the account row. */
+.setting[hidden] { display: none; }
+.login-content { max-width: 380px; margin-top: 12vh; }
+.login-field { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; font-size: 13px; font-weight: 500; }
+.login-field input { width: 100%; }
+.login-error { margin: 12px 0 0; padding: 8px 10px; border-radius: var(--radius); background: var(--danger-bg); color: var(--danger); font-size: 13px; }
+.login-error[hidden] { display: none; }
+
+/* Near-duplicate report (#263) */
+.dup-open { margin: 0.25rem 0.5rem; }
+.dup-groups { display: flex; flex-direction: column; gap: 0.75rem; }
+.dup-group { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.25rem; border: 1px solid var(--border, currentColor); border-radius: 4px; }
+.dup-note { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; text-align: left; }
+.dup-title { font-weight: 600; }

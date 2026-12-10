@@ -33,7 +33,7 @@ func StaticHandler(fsys fs.FS) http.Handler {
 		if err != nil {
 			return "", false
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }() // read-only embedded file
 		if st, err := f.Stat(); err != nil || st.IsDir() {
 			return "", false
 		}

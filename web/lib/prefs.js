@@ -215,6 +215,7 @@ export const SETTINGS = {
   readingWidth: { key: 'nr.readingWidth', choices: ['narrow', 'normal', 'wide'], fallback: 'normal' },
   headingArrowSize: { key: 'nr.headingArrowSize', choices: ['small', 'medium', 'large'], fallback: 'medium' },
   autosave: { key: 'nr.autosave', choices: ['1000', '2000', '5000', '10000', '0'], fallback: '2000' },
+  scratchMinWords: { key: 'nr.scratchMinWords', choices: ['0', '25', '50', '100', '200', '500'], fallback: '0' },
   tabKey: { key: 'nr.tabKey', choices: ['focus', '2', '4', 'tab'], fallback: '4' },
   spellcheck: { key: 'nr.spellcheck', choices: ['on', 'off'], fallback: 'off' },
   wrap: { key: 'nr.wrap', choices: ['on', 'off'], fallback: 'on' },
@@ -414,6 +415,22 @@ export function setTagsCollapsed(collapsed, storage = defaultStorage()) {
   return Boolean(collapsed);
 }
 
+const K_COLLECTIONS_COLLAPSED = 'nr.collectionsCollapsed';
+
+/** Whether the sidebar Collections section is folded away (open by default). */
+export function getCollectionsCollapsed(storage = defaultStorage()) {
+  try {
+    return storage?.getItem(K_COLLECTIONS_COLLAPSED) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setCollectionsCollapsed(collapsed, storage = defaultStorage()) {
+  writeRaw(K_COLLECTIONS_COLLAPSED, collapsed ? '1' : '0', storage);
+  return Boolean(collapsed);
+}
+
 const K_DAILY_COLLAPSED = 'nr.dailyNotesCollapsed';
 
 /** Whether the sidebar Daily Notes section is folded away (open by default). */
@@ -450,9 +467,45 @@ export function setTrashCollapsed(collapsed, storage = defaultStorage()) {
 
 /** The reorderable sidebar sections. Pins and the notebook tree are
  * fixed above/around these and excluded from reordering entirely. */
-export const SIDEBAR_SECTIONS = ['daily-notes', 'tags', 'trash'];
+export const SIDEBAR_SECTION_INFO = [
+  { id: 'daily-notes', label: 'Daily Notes' },
+  { id: 'tags', label: 'Tags' },
+  { id: 'collections', label: 'Collections' },
+  { id: 'trash', label: 'Trash', pinned: true }, // always visible (#277)
+];
+
+export const SIDEBAR_SECTIONS = SIDEBAR_SECTION_INFO.map((s) => s.id);
 
 const K_SIDEBAR_ORDER = 'nr.sidebarSectionOrder';
+const K_SIDEBAR_HIDDEN = 'nr.sidebarHidden';
+
+function sanitizeSidebarHidden(list) {
+  const pinned = new Set(SIDEBAR_SECTION_INFO.filter((s) => s.pinned).map((s) => s.id));
+  const out = [];
+  for (const id of Array.isArray(list) ? list : []) {
+    if (SIDEBAR_SECTIONS.includes(id) && !pinned.has(id) && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Browser-side copy of the hidden sidebar sections (#277). The server holds
+ * the truth per user; this copy only avoids a flash of sections at load.
+ */
+export function getSidebarHidden(storage = defaultStorage()) {
+  try {
+    const v = storage?.getItem(K_SIDEBAR_HIDDEN);
+    return sanitizeSidebarHidden(v ? JSON.parse(v) : []);
+  } catch {
+    return [];
+  }
+}
+
+export function setSidebarHidden(list, storage = defaultStorage()) {
+  const clean = sanitizeSidebarHidden(list);
+  writeJSON(K_SIDEBAR_HIDDEN, clean, storage);
+  return clean;
+}
 
 /**
  * Order to render the movable sidebar sections in. Unknown or duplicate
@@ -491,6 +544,83 @@ export function setSidebarSectionOrder(order, storage = defaultStorage()) {
   const clean = sanitizeSidebarOrder(Array.isArray(order) ? order : []);
   writeJSON(K_SIDEBAR_ORDER, clean, storage);
   return clean;
+}
+
+// --- top bar layout: item visibility & order (#82, #165) -----------------
+
+// The configurable top bar items, in default order (#82, #172). Only
+// these are listed in Settings > Top bar and can be hidden or reordered;
+// every other top bar control (sidebar toggle, status dot, name, notebook
+// picker and lock, search, note options, split, note panel, settings) is
+// fixed. `id` is the stable key stored in the layout; `elementId` is the
+// DOM node it controls. Plugin buttons carry `plugin` (its id): the plugin
+// mounts the button itself while it is enabled.
+export const TOPBAR_ITEMS = [
+  { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: '◐' },
+  { id: 'help', elementId: 'helpbtn', label: 'Help', icon: '?' },
+  { id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅', plugin: 'calendar' },
+  { id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅', plugin: 'pomodoro' },
+];
+
+const K_TOPBAR_LAYOUT = 'nr.topbarLayout';
+const TOPBAR_IDS = TOPBAR_ITEMS.map((i) => i.id);
+
+function sanitizeTopbarLayout(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const seen = new Set();
+  const order = [];
+  for (const id of Array.isArray(src.order) ? src.order : []) {
+    if (TOPBAR_IDS.includes(id) && !seen.has(id)) {
+      order.push(id);
+      seen.add(id);
+    }
+  }
+  // Items absent from the stored order (new or stale) go after their
+  // default predecessor, so they never vanish or jump to the end.
+  TOPBAR_IDS.forEach((id, i) => {
+    if (seen.has(id)) return;
+    let at = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const pos = order.indexOf(TOPBAR_IDS[j]);
+      if (pos !== -1) { at = pos + 1; break; }
+    }
+    order.splice(at, 0, id);
+    seen.add(id);
+  });
+  const hidden = [];
+  for (const id of Array.isArray(src.hidden) ? src.hidden : []) {
+    if (TOPBAR_IDS.includes(id) && !hidden.includes(id)) hidden.push(id);
+  }
+  return { order, hidden };
+}
+
+/** Saved top bar layout `{ order, hidden }`, sanitized; default when unset or corrupt. */
+export function getTopbarLayout(storage = defaultStorage()) {
+  let raw = null;
+  try {
+    const v = storage?.getItem(K_TOPBAR_LAYOUT);
+    raw = v ? JSON.parse(v) : null;
+  } catch {
+    raw = null;
+  }
+  return sanitizeTopbarLayout(raw);
+}
+
+/** Persist a top bar layout (sanitized first) and return what was stored. */
+export function setTopbarLayout(layout, storage = defaultStorage()) {
+  const clean = sanitizeTopbarLayout(layout);
+  writeJSON(K_TOPBAR_LAYOUT, clean, storage);
+  return clean;
+}
+
+/** Forget the saved layout, restoring the default order and visibility. */
+export function resetTopbarLayout(storage = defaultStorage()) {
+  try {
+    storage?.removeItem(K_TOPBAR_LAYOUT);
+  } catch {
+    /* ignore: preferences are best-effort */
+  }
+  return sanitizeTopbarLayout(null);
 }
 
 const K_LAST_NOTEBOOK = 'nr.lastNotebook';
@@ -573,6 +703,7 @@ export const DEFAULT_KEYBINDINGS = {
   'help':           { key: '?' },
   'edit':           { key: 'e' },
   'new-note':       { key: 'n' },
+  'new-note-named': { key: 'n', shift: true },
   'next-note':      { key: 'j' },
   'prev-note':      { key: 'k' },
   'close-note':     { key: 'Escape' },
@@ -583,6 +714,7 @@ export const DEFAULT_KEYBINDINGS = {
   'settings':       { key: ',', ctrl: true },
   'focus-sidebar':  { key: 'b', ctrl: true },
   'toggle-sidebar': { key: '\\' },
+  'switch-focus':   { key: 'Tab' },
 };
 
 /** Human-readable label for every action (shown in the keybindings table). */
@@ -592,7 +724,8 @@ export const KEYBINDING_LABELS = {
   'search-mod':     'Focus search (⌘/Ctrl)',
   'help':           'Open guide',
   'edit':           'Edit open note',
-  'new-note':       'New note',
+  'new-note':       'New note (scratchpad)',
+  'new-note-named': 'New note with a name',
   'next-note':      'Next note (reader)',
   'prev-note':      'Previous note (reader)',
   'close-note':     'Close / back',
@@ -603,6 +736,7 @@ export const KEYBINDING_LABELS = {
   'settings':       'Open settings',
   'focus-sidebar':  'Focus sidebar',
   'toggle-sidebar': 'Toggle sidebar',
+  'switch-focus':   'Switch focus: note ↔ sidebar',
 };
 
 /**

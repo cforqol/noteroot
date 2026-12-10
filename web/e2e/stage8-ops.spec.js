@@ -120,7 +120,7 @@ test.beforeAll(async () => {
 
 test.afterAll(() => {
   if (serverProc) { serverProc.kill(); serverProc = null; }
-  if (dataDir) { rmSync(dataDir, { recursive: true, force: true }); dataDir = null; }
+  if (dataDir) { rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); dataDir = null; }
 });
 
 // --- rename / move -------------------------------------------------------

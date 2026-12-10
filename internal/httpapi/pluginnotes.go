@@ -23,7 +23,7 @@ type pluginNoteStore struct {
 }
 
 func (a *pluginNoteStore) Read(ctx context.Context, rel string) (string, error) {
-	v, ok := a.s.vaultFor(a.slug)
+	v, ok := a.s.vaultFor(ctx, a.slug)
 	if !ok {
 		return "", plugins.ErrNotFound
 	}
@@ -42,7 +42,10 @@ func (a *pluginNoteStore) Write(ctx context.Context, wr plugins.WriteRequest) er
 	if !ok {
 		return errors.New("unknown notebook")
 	}
-	v := vault.Open(nb.Layout.Vault())
+	v, err := a.s.vaultForWrite(ctx, nb)
+	if err != nil {
+		return err
+	}
 	body := []byte(wr.Content)
 
 	fm := frontmatter.Parse(body)

@@ -52,6 +52,7 @@ Note links use `/n/{slug}/media/{sha}` — a neutral URL segment, so the word
 - The store is self-verifying — the filename is the checksum, so integrity
   checking is hash-and-compare with no manifest.
 - Offload to object storage later needs no note changes, since links are
-  app-relative.
+  app-relative. The wider S3 design (notes, git, state) is
+  [ADR 0007](0007-s3-durable-store-local-cache.md).
 - **A single disk is a single point of loss**, so the nightly local snapshot is
   not optional in v1.

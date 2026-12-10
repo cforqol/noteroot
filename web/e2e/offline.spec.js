@@ -101,7 +101,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (serverProc) serverProc.kill();
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test.beforeEach(async ({ page }) => {
@@ -469,4 +469,48 @@ test('the heartbeat is wired up at boot, and its ping is never cached (#127)', a
     return false;
   });
   expect(cachedHealthz).toBe(false);
+});
+
+test('after editing and Done the note shows the new text and its dot is fresh (#284)', async ({ page }) => {
+  await put('edit-refresh.md', '# Edit refresh\n\nBefore the edit.\n');
+  await openApp(page);
+  const dot = page.locator('#tree [data-path="edit-refresh.md"] .cache-dot');
+  await page.locator('#tree [data-path="edit-refresh.md"]').click();
+  await expect(page.locator('#note')).toContainText('Before the edit.');
+  await expect(dot).toHaveClass(/cache-fresh/);
+
+  await page.click('#editbtn');
+  await expect(page.locator('#editor')).toBeVisible();
+  await page.fill('#editbody', '# Edit refresh\n\nAfter the edit.\n');
+  await page.click('#closebtn');
+  await expect(page.locator('#editor')).toBeHidden();
+  await expect(page.locator('#note')).toContainText('After the edit.');
+  await expect(page.locator('#note')).not.toContainText('Before the edit.');
+  await expect(dot).toHaveClass(/cache-fresh/);
+  // A later tree reload (new mtime) must not turn it stale either.
+  await page.reload();
+  await selectNotebookAndWaitForTree(page);
+  await expect(dot).toHaveClass(/cache-fresh/);
+});
+
+test('the toolbar Paste converts rich text to Markdown (#286)', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+  await put('paste-rich.md', '# Paste rich\n\nBody.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="paste-rich.md"]').click();
+  await expect(page.locator('#note')).toContainText('Body.');
+  await page.click('#editbtn');
+  await expect(page.locator('#editor')).toBeVisible();
+  await page.evaluate(async () => {
+    const blob = (t, type) => new Blob([t], { type });
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html': blob('<h2>Pasted heading</h2><p><strong>bold</strong> words</p>', 'text/html'),
+      'text/plain': blob('Pasted heading bold words', 'text/plain'),
+    })]);
+  });
+  await page.locator('#editbody').focus();
+  await page.click('#edit-pastebtn');
+  await expect(page.locator('#editbody')).toHaveValue(/## Pasted heading/);
+  await expect(page.locator('#editbody')).toHaveValue(/\*\*bold\*\* words/);
+  await expect(page.locator('#editbody')).not.toHaveValue(/<h2>/);
 });

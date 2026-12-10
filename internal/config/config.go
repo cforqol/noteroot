@@ -16,6 +16,14 @@ type AuthMode string
 const (
 	AuthForward AuthMode = "forward"
 	AuthNone    AuthMode = "none"
+	// AuthLogin is the built-in single-user login (ADR 0005).
+	AuthLogin AuthMode = "login"
+)
+
+// Defaults for NOTEROOT_SESSION_IDLE and NOTEROOT_SESSION_MAX.
+const (
+	DefaultSessionIdle = 8 * time.Hour
+	DefaultSessionMax  = 7 * 24 * time.Hour
 )
 
 type Config struct {
@@ -24,6 +32,13 @@ type Config struct {
 	LogLevel     string
 	AuthMode     AuthMode
 	PublicOrigin string
+	// Login mode (AuthLogin): the one account and its session lifetimes.
+	// LoginPasswordHash is an argon2id hash from `noteroot hash-password`;
+	// the clear password is never configured. Never log it.
+	LoginUser         string
+	LoginPasswordHash string
+	SessionIdle       time.Duration
+	SessionMax        time.Duration
 	// TrustedProxies (NOTEROOT_TRUSTED_PROXIES) limits which connecting
 	// peers may supply X-Forwarded-For, X-Real-IP and X-Auth-User. Unset
 	// trusts every peer; see ProxyTrust.
@@ -44,6 +59,18 @@ type Config struct {
 	S3SSE string
 	// S3SSEKeyID is the KMS key ID used when S3SSE is "aws:kms". Empty = AWS-managed key.
 	S3SSEKeyID string
+	// S3Notes is the explicit opt-in (NOTEROOT_S3_NOTES, off by default) to
+	// keep every notebook's notes in the object store (#251). Without it S3
+	// holds attachments and backups only, so an upgrade never changes where
+	// notes are written.
+	S3Notes bool
+	// S3FailAfter, S3RecoverAfter and S3ProbeSeconds tune the read-only
+	// switch of the notes store (#231): consecutive failed calls that make
+	// notes read-only, consecutive successes that bring writes back, and the
+	// base seconds between probes while read-only (doubling up to a cap).
+	S3FailAfter    int
+	S3RecoverAfter int
+	S3ProbeSeconds int
 
 	// Karakeep integration. When KarakeepURL and KarakeepKey are both set,
 	// the proxy endpoint is active and the editor archives pasted URLs automatically.
@@ -58,6 +85,25 @@ type Config struct {
 	// BackupSchedule is the interval between automatic backups (e.g. "24h").
 	// Empty or "0" disables scheduled backups.
 	BackupSchedule string
+
+	// DrillSchedule is the interval between restore drills of each
+	// notebook's latest saved backup (e.g. "168h"). Empty or "0" disables
+	// them.
+	DrillSchedule string
+
+	// PlatformSnapshotSchedule is the interval between sealed snapshots of
+	// each notebook's platform.db to the object store (#230); "0" disables
+	// them and the snapshot on shutdown. They also need S3 and a backup
+	// signing key, the secret the sealing key is derived from.
+	// PlatformSnapshotKeep is how many snapshots are kept per notebook.
+	PlatformSnapshotSchedule string
+	PlatformSnapshotKeep     int
+
+	// BackupSigningKey (NOTEROOT_BACKUP_SIGNING_KEY, or the file named by
+	// NOTEROOT_BACKUP_SIGNING_KEY_FILE) signs backup manifests with an HMAC.
+	// It is a dedicated secret: never a note encryption key or an
+	// authentication secret. Empty means backups are written unsigned.
+	BackupSigningKey string
 
 	// TLS trust and mTLS for outbound requests this server makes to other
 	// services (Karakeep, Slink, S3-compatible storage): most deployments
@@ -173,6 +219,11 @@ func Load() (Config, error) {
 		S3PresignTTL: env("NOTEROOT_S3_PRESIGN_TTL", ""),
 		S3SSE:        env("NOTEROOT_S3_SSE", ""),
 		S3SSEKeyID:   env("NOTEROOT_S3_SSE_KEY_ID", ""),
+		S3Notes:      envBool("NOTEROOT_S3_NOTES", false),
+
+		S3FailAfter:    envInt("NOTEROOT_S3_FAIL_AFTER", 3),
+		S3RecoverAfter: envInt("NOTEROOT_S3_RECOVER_AFTER", 2),
+		S3ProbeSeconds: envInt("NOTEROOT_S3_PROBE_SECONDS", 5),
 
 		KarakeepURL: env("NOTEROOT_KARAKEEP_URL", ""),
 		KarakeepKey: env("NOTEROOT_KARAKEEP_KEY", ""),
@@ -181,6 +232,10 @@ func Load() (Config, error) {
 		SlinkKey: env("NOTEROOT_SLINK_KEY", ""),
 
 		BackupSchedule: env("NOTEROOT_BACKUP_SCHEDULE", ""),
+		DrillSchedule:  env("NOTEROOT_DRILL_SCHEDULE", ""),
+
+		PlatformSnapshotSchedule: env("NOTEROOT_PLATFORM_SNAPSHOT_SCHEDULE", "1h"),
+		PlatformSnapshotKeep:     envInt("NOTEROOT_PLATFORM_SNAPSHOT_KEEP", 8),
 
 		TLSCAFile:         env("NOTEROOT_TLS_CA_FILE", ""),
 		TLSClientCertFile: env("NOTEROOT_TLS_CLIENT_CERT_FILE", ""),
@@ -204,6 +259,10 @@ func Load() (Config, error) {
 	}
 	switch c.AuthMode {
 	case AuthForward, AuthNone:
+	case AuthLogin:
+		if err := loadLogin(&c); err != nil {
+			return c, err
+		}
 	default:
 		return c, fmt.Errorf("unknown NOTEROOT_AUTH_MODE %q", c.AuthMode)
 	}
@@ -241,6 +300,30 @@ func Load() (Config, error) {
 		if _, err := time.ParseDuration(c.BackupSchedule); err != nil {
 			return c, fmt.Errorf("bad NOTEROOT_BACKUP_SCHEDULE %q: %w", c.BackupSchedule, err)
 		}
+	}
+	if c.DrillSchedule != "" && c.DrillSchedule != "0" {
+		d, err := time.ParseDuration(c.DrillSchedule)
+		if err != nil {
+			return c, fmt.Errorf("bad NOTEROOT_DRILL_SCHEDULE %q: %w", c.DrillSchedule, err)
+		}
+		if d <= 0 {
+			return c, fmt.Errorf("NOTEROOT_DRILL_SCHEDULE must be positive, got %q", c.DrillSchedule)
+		}
+	}
+	if c.PlatformSnapshotSchedule != "0" {
+		d, err := time.ParseDuration(c.PlatformSnapshotSchedule)
+		if err != nil {
+			return c, fmt.Errorf("bad NOTEROOT_PLATFORM_SNAPSHOT_SCHEDULE %q: %w", c.PlatformSnapshotSchedule, err)
+		}
+		if d <= 0 {
+			return c, fmt.Errorf("NOTEROOT_PLATFORM_SNAPSHOT_SCHEDULE must be positive, got %q", c.PlatformSnapshotSchedule)
+		}
+	}
+	if c.PlatformSnapshotKeep < 1 {
+		return c, fmt.Errorf("NOTEROOT_PLATFORM_SNAPSHOT_KEEP must be >= 1, got %d", c.PlatformSnapshotKeep)
+	}
+	if err := loadBackupSigningKey(&c); err != nil {
+		return c, err
 	}
 	if c.BreakerThreshold < 1 {
 		return c, fmt.Errorf("NOTEROOT_BREAKER_THRESHOLD must be >= 1, got %d", c.BreakerThreshold)
@@ -280,6 +363,9 @@ func Load() (Config, error) {
 	}
 	if set > 0 && set != len(s3Fields) {
 		return c, fmt.Errorf("NOTEROOT_S3_* must be set together (got %d of %d)", set, len(s3Fields))
+	}
+	if c.S3Notes && set == 0 {
+		return c, fmt.Errorf("NOTEROOT_S3_NOTES needs the NOTEROOT_S3_* settings")
 	}
 	return c, nil
 }

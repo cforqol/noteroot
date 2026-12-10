@@ -111,7 +111,7 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildDiagnosticsReport(ctx context.Context, nb *notebooks.Notebook) diagnosticsReport {
 	report := diagnosticsReport{
 		GeneratedAt: time.Now().UTC(),
-		Version:     version.V,
+		Version:     version.String(),
 		GoVersion:   runtime.Version(),
 		OS:          runtime.GOOS,
 		Arch:        runtime.GOARCH,
@@ -130,7 +130,7 @@ func (s *Server) buildDiagnosticsReport(ctx context.Context, nb *notebooks.Noteb
 		},
 	}
 
-	if db, _, err := state.Open(ctx, nb.Layout.StateDB()); err != nil {
+	if db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault()); err != nil {
 		s.log.Warn("diagnostics: state open failed", "notebook", nb.Manifest.Slug, "err", err)
 	} else {
 		defer func() { _ = db.Close() }()
@@ -240,7 +240,7 @@ th { background: #f4f4f4; }
 %s</tbody>
 </table>
 </body>
-</html>`, html.EscapeString(version.V), globalLine, rowsHTML.String())
+</html>`, html.EscapeString(version.String()), globalLine, rowsHTML.String())
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -256,7 +256,7 @@ func (s *Server) adminHealthRows(ctx context.Context) []adminHealthRow {
 			BreakerOpen: br.Open, Strikes: br.Strikes, Trips: br.Trips, LastError: br.LastError,
 			QuotaBytes: s.cfg.QuotaBytes,
 		}
-		if db, _, err := state.Open(ctx, nb.Layout.StateDB()); err == nil {
+		if db, _, err := state.OpenFor(ctx, nb.Layout.StateDB(), nb.Layout.Vault()); err == nil {
 			if used, reserved, err := resources.NewJournal(db.DB).QuotaSnapshot(ctx, s.quotaCutoff()); err == nil {
 				row.UsedBytes, row.ReservedBytes = used, reserved
 			}

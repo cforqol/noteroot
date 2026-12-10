@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/frontmatter"
 	"noteroot/internal/vault"
 )
@@ -15,11 +17,21 @@ import (
 // mapping; the same uid on a different path is rejected by the unique
 // index.
 func (db *DB) UpsertIdentity(ctx context.Context, p, uid string) error {
-	_, err := db.ExecContext(ctx, `
+	stored, err := db.enc(p)
+	if err != nil {
+		return err
+	}
+	if db.names != nil {
+		// A plain row of the same path (conversion not there yet) goes.
+		if _, err := db.ExecContext(ctx, `DELETE FROM note_identity WHERE path = ?`, p); err != nil {
+			return fmt.Errorf("upsert identity: %w", err)
+		}
+	}
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO note_identity(path, uid, first_seen, last_seen)
 		VALUES (?, ?, strftime('%s','now'), strftime('%s','now'))
 		ON CONFLICT(path) DO UPDATE SET uid=excluded.uid, last_seen=excluded.last_seen`,
-		p, uid)
+		stored, uid)
 	if err != nil {
 		return fmt.Errorf("upsert identity %s: %w", p, err)
 	}
@@ -33,6 +45,9 @@ func (db *DB) UpsertIdentity(ctx context.Context, p, uid string) error {
 // left alone — the write path mints on next save. Returns the number of
 // rows written.
 func (db *DB) SyncIdentityFromVault(ctx context.Context, v *vault.Vault) (int, error) {
+	if db.locked {
+		return 0, crypt.ErrLocked
+	}
 	t, err := v.Tree()
 	if err != nil {
 		return 0, err
@@ -67,6 +82,7 @@ func (db *DB) SyncIdentityFromVault(ctx context.Context, v *vault.Vault) (int, e
 			_ = rows.Close()
 			return 0, err
 		}
+		p = db.dec(p)
 		if !live[p] {
 			gone = append(gone, p)
 		}
@@ -139,9 +155,13 @@ func (db *DB) syncNoteIdentity(ctx context.Context, p, id string) (bool, error) 
 	if id == "" {
 		return false, nil
 	}
+	forms, err := db.forms(p)
+	if err != nil {
+		return false, err
+	}
 	var existing string
-	err := db.QueryRowContext(ctx,
-		`SELECT uid FROM note_identity WHERE path = ?`, p).Scan(&existing)
+	err = db.QueryRowContext(ctx,
+		`SELECT uid FROM note_identity WHERE path IN (`+placeholders(len(forms))+`)`, forms...).Scan(&existing)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// missing: insert below
@@ -169,6 +189,9 @@ func (db *DB) syncNoteIdentity(ctx context.Context, p, id string) (bool, error) 
 // use it to resolve wikilink targets that are exact ids (design §5.1);
 // entries whose path no longer exists are the caller's to ignore.
 func (db *DB) IdentityMap(ctx context.Context) (map[string]string, error) {
+	if db.locked {
+		return nil, crypt.ErrLocked
+	}
 	rows, err := db.QueryContext(ctx, `SELECT uid, path FROM note_identity`)
 	if err != nil {
 		return nil, err
@@ -180,7 +203,7 @@ func (db *DB) IdentityMap(ctx context.Context) (map[string]string, error) {
 		if err := rows.Scan(&uid, &p); err != nil {
 			return nil, err
 		}
-		out[uid] = p
+		out[uid] = db.dec(p)
 	}
 	return out, rows.Err()
 }
@@ -188,8 +211,12 @@ func (db *DB) IdentityMap(ctx context.Context) (map[string]string, error) {
 // DeleteIdentity removes the durable mapping for a path. Missing rows
 // are not an error: callers use this to forget deleted notes.
 func (db *DB) DeleteIdentity(ctx context.Context, p string) error {
+	forms, err := db.forms(p)
+	if err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx,
-		`DELETE FROM note_identity WHERE path = ?`, p); err != nil {
+		`DELETE FROM note_identity WHERE path IN (`+placeholders(len(forms))+`)`, forms...); err != nil {
 		return fmt.Errorf("delete identity %s: %w", p, err)
 	}
 	return nil
@@ -198,9 +225,13 @@ func (db *DB) DeleteIdentity(ctx context.Context, p string) error {
 // UIDByPath looks up the durable identity for a path. ok=false when the
 // path is unknown or has no valid id yet.
 func (db *DB) UIDByPath(ctx context.Context, p string) (string, bool, error) {
+	forms, err := db.forms(p)
+	if err != nil {
+		return "", false, err
+	}
 	var uid string
-	err := db.QueryRowContext(ctx,
-		`SELECT uid FROM note_identity WHERE path = ?`, p).Scan(&uid)
+	err = db.QueryRowContext(ctx,
+		`SELECT uid FROM note_identity WHERE path IN (`+placeholders(len(forms))+`)`, forms...).Scan(&uid)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", false, nil
@@ -215,8 +246,17 @@ func (db *DB) UIDByPath(ctx context.Context, p string) (string, bool, error) {
 // re-created on the next index sync). A conflict with newPath (duplicate
 // path) returns an error.
 func (db *DB) RenameIdentity(ctx context.Context, oldPath, newPath string) error {
-	_, err := db.ExecContext(ctx,
-		`UPDATE note_identity SET path = ? WHERE path = ?`, newPath, oldPath)
+	stored, err := db.enc(newPath)
+	if err != nil {
+		return err
+	}
+	forms, err := db.forms(oldPath)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx,
+		`UPDATE note_identity SET path = ? WHERE path IN (`+placeholders(len(forms))+`)`,
+		append([]any{stored}, forms...)...)
 	if err != nil {
 		return fmt.Errorf("rename identity %s → %s: %w", oldPath, newPath, err)
 	}
@@ -230,6 +270,12 @@ func (db *DB) RenameIdentity(ctx context.Context, oldPath, newPath string) error
 // identity is rebuildable, and the index sync re-points the stale row
 // on its next pass.
 func (db *DB) RenameIdentityPrefix(ctx context.Context, fromDir, toDir string) error {
+	if db.locked {
+		return crypt.ErrLocked
+	}
+	if db.names != nil {
+		return db.renameIdentityPrefixSealed(ctx, fromDir, toDir)
+	}
 	_, err := db.ExecContext(ctx, `
 		UPDATE note_identity AS n
 		SET path = ?1 || SUBSTR(n.path, LENGTH(?2) + 1)
@@ -247,6 +293,9 @@ func (db *DB) RenameIdentityPrefix(ctx context.Context, fromDir, toDir string) e
 // PathByUID resolves an identity to its current path. ok=false when the
 // uid is unknown.
 func (db *DB) PathByUID(ctx context.Context, uid string) (string, bool, error) {
+	if db.locked {
+		return "", false, crypt.ErrLocked
+	}
 	var p string
 	err := db.QueryRowContext(ctx,
 		`SELECT path FROM note_identity WHERE uid = ?`, uid).Scan(&p)
@@ -256,5 +305,74 @@ func (db *DB) PathByUID(ctx context.Context, uid string) (string, bool, error) {
 	case err != nil:
 		return "", false, err
 	}
-	return p, true, nil
+	return db.dec(p), true, nil
+}
+
+// renameIdentityPrefixSealed is RenameIdentityPrefix for sealed paths,
+// where SQL cannot compute on the stored value: it decodes every row,
+// rewrites those under fromDir and skips a target that already exists, just
+// like the SQL form.
+func (db *DB) renameIdentityPrefixSealed(ctx context.Context, fromDir, toDir string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT path FROM note_identity`)
+	if err != nil {
+		return err
+	}
+	type row struct{ stored, plain string }
+	var all []row
+	exists := map[string]bool{}
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		p := db.dec(s)
+		all = append(all, row{s, p})
+		exists[p] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	for _, r := range all {
+		if !strings.HasPrefix(r.plain, fromDir+"/") {
+			continue
+		}
+		np := toDir + r.plain[len(fromDir):]
+		if exists[np] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE note_identity SET path = ? WHERE path = ?`,
+			db.names.Seal(np), r.stored); err != nil {
+			return fmt.Errorf("rename identity prefix %s → %s: %w", fromDir, toDir, err)
+		}
+		exists[np] = true
+	}
+	return tx.Commit()
+}
+
+// IdentityPassDone reports whether the full identity backfill already ran
+// against this database. A recreated state.db answers false.
+func (db *DB) IdentityPassDone(ctx context.Context) (bool, error) {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM identity_pass`).Scan(&n); err != nil {
+		return false, fmt.Errorf("identity pass marker: %w", err)
+	}
+	return n > 0, nil
+}
+
+// MarkIdentityPass records that the full identity backfill completed.
+func (db *DB) MarkIdentityPass(ctx context.Context) error {
+	_, err := db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO identity_pass(id, done_at) VALUES (1, strftime('%s','now'))`)
+	if err != nil {
+		return fmt.Errorf("mark identity pass: %w", err)
+	}
+	return nil
 }

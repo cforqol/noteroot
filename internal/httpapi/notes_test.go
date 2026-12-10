@@ -21,7 +21,7 @@ import (
 
 // notesFixture builds a registry with one notebook "work" whose vault
 // contains the given files (vault-relative path -> content).
-func notesFixture(t *testing.T, files map[string]string) *notebooks.Registry {
+func notesFixture(t testing.TB, files map[string]string) *notebooks.Registry {
 	t.Helper()
 	dataDir := t.TempDir()
 	nbDir := filepath.Join(dataDir, "notebooks", "work")

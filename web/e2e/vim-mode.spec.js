@@ -63,7 +63,7 @@ test.afterAll(async () => {
     serverProc = null;
   }
   if (dataDir) {
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     dataDir = null;
   }
 });
@@ -132,7 +132,7 @@ test.describe('Editor mode detection', () => {
     await page.waitForSelector('.node');
     await page.click('.node');
 
-    await page.click('#editbtn');
+    await page.click('#noteactionsbtn'); await page.click('.ctx-item:has-text("Edit")'); // phone view: Edit is in the dropdown (#83)
     await expect(page.locator('#editormode')).toHaveText('plain text');
     await expect(page.locator('#editbody')).toBeVisible();
     await expect(page.locator('#vim-container')).toBeHidden();
@@ -170,7 +170,7 @@ test.describe('Editor mode detection', () => {
     await page.waitForSelector('.node');
     await page.click('.node');
 
-    await page.click('#editbtn');
+    await page.click('#noteactionsbtn'); await page.click('.ctx-item:has-text("Edit")'); // phone view: Edit is in the dropdown (#83)
     // Should attempt vim even on narrow viewport
     await expect(page.locator('#editormode')).toHaveText('vim', { timeout: 10000 });
   });
@@ -321,4 +321,110 @@ test.describe('Circuit breaker fallback', () => {
     await expect(page.locator('#editormode')).toHaveText('plain text');
     await expect(page.locator('#editbody')).toBeVisible();
   });
+});
+
+test.describe('Vim :wq and :w (#285)', () => {
+  async function openVim(page, path) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(BASE);
+    await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+    await page.selectOption('#notebooks', 'e2enote');
+    await page.waitForSelector('.node');
+    await page.click(`.node[data-path="${path}"]`);
+    await page.click('#editbtn');
+    await expect(page.locator('#vim-container')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+  }
+
+  test(':wq saves and closes the editor like Done, showing the new text', async ({ page }) => {
+    await fetch(`${BASE}/n/e2enote/note?path=wq.md`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: 'Before the edit.\n',
+    });
+    await openVim(page, 'wq.md');
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type('ggOAfter the edit.');
+    await page.keyboard.press('Escape');
+    await page.keyboard.type(':wq');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#editor')).toBeHidden({ timeout: 10000 });
+    await expect(page.locator('#note')).toContainText('After the edit.');
+    await expect(page.locator('#tree [data-path="wq.md"] .cache-dot')).toHaveClass(/cache-fresh/);
+  });
+
+  test(':x closes the editor too', async ({ page }) => {
+    await fetch(`${BASE}/n/e2enote/note?path=x.md`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: 'Before the edit.\n',
+    });
+    await openVim(page, 'x.md');
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type('ggOExit saved.');
+    await page.keyboard.press('Escape');
+    await page.keyboard.type(':x');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#editor')).toBeHidden({ timeout: 10000 });
+    await expect(page.locator('#note')).toContainText('Exit saved.');
+  });
+
+  test(':w saves but keeps the editor open', async ({ page }) => {
+    await fetch(`${BASE}/n/e2enote/note?path=w.md`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: 'Before the edit.\n',
+    });
+    await openVim(page, 'w.md');
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type('ggOSaved only.');
+    await page.keyboard.press('Escape');
+    await page.keyboard.type(':w');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#savestate')).toContainText('Saved', { timeout: 10000 });
+    await expect(page.locator('#editor')).toBeVisible();
+  });
+});
+
+test.describe('Vim text typed after :w survives the header fix (#287)', () => {
+  for (const delay of [0, 300, 700]) {
+    test(`typing ${delay} ms after :w is kept`, async ({ page }) => {
+      const name = `late${delay}.md`;
+      await fetch(`${BASE}/n/e2enote/note?path=${name}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+        body: 'Plain body without a header.\n',
+      });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(BASE);
+      await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+      await page.selectOption('#notebooks', 'e2enote');
+      await page.waitForSelector('.node');
+      await page.click(`.node[data-path="${name}"]`);
+      await page.click('#editbtn');
+      await expect(page.locator('#vim-container')).toBeVisible({ timeout: 15000 });
+      await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+      await page.locator('#vim-input').focus();
+      await page.keyboard.type('Gofirst');
+      await page.keyboard.press('Escape');
+      await page.keyboard.type(':w');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(delay);
+      await page.keyboard.type('Gosecond');
+      await page.keyboard.press('Escape');
+      // let the deferred restart happen, then save and close
+      await expect(page.locator('#savestate')).toContainText('Saved', { timeout: 10000 });
+      // the header fix restarts Vim once typing paused (1.5 s); wait for the editor to be usable again
+      await page.waitForTimeout(3500);
+      await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+      await page.locator('#vim-input').focus();
+      await page.keyboard.type(':wq');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#editor')).toBeHidden({ timeout: 15000 });
+      const res = await fetch(`${BASE}/n/e2enote/raw?path=${name}`);
+      const text = await res.text();
+      expect(text).toContain('first');
+      expect(text).toContain('second');
+    });
+  }
 });

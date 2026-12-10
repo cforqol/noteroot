@@ -9,8 +9,13 @@
 BIN  := bin/noteroot
 PKG  := ./cmd/noteroot
 DATA := $(NOTEROOT_DATA_DIR)
-# Stamped into internal/version.V; dev builds fall back to "dev".
-VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
+# Version = the VERSION file ("X.Y.Z+N", the single source of truth).
+# Stamped into internal/version.V and exported as APP_VERSION /
+# APP_BUILD_NUMBER (N only).
+VERSION_SRC := $(strip $(shell cat internal/version/VERSION))
+VERSION     ?= $(VERSION_SRC)
+export APP_VERSION      := $(VERSION)
+export APP_BUILD_NUMBER := $(word 2,$(subst +, ,$(VERSION_SRC)))
 # Compose CLI: v2 plugin by default; set COMPOSE=docker-compose for v1.
 COMPOSE ?= docker compose
 
@@ -52,6 +57,10 @@ lint:
 ## test: run tests with the race detector
 test:
 	go test -race -count=1 ./...
+
+## test-minio: object-store contract and probe tests against a MinIO container (needs docker)
+test-minio:
+	bash scripts/minio-test.sh
 
 test-web:
 	cd web && npm test
@@ -101,11 +110,11 @@ data-wipe: guard
 
 ## docker-build: build the container image
 docker-build:
-	NOTEROOT_VERSION=$(VERSION) $(COMPOSE) -f deploy/compose.yaml build
+	NOTEROOT_VERSION=$(VERSION) NOTEROOT_IMAGE_TAG=$(subst +,_,$(VERSION)) $(COMPOSE) -f deploy/compose.yaml build
 
 ## docker-up: start the stack
 docker-up:
-	$(COMPOSE) -f deploy/compose.yaml up -d --build
+	NOTEROOT_VERSION=$(VERSION) NOTEROOT_IMAGE_TAG=$(subst +,_,$(VERSION)) $(COMPOSE) -f deploy/compose.yaml up -d --build
 
 ## docker-down: stop the stack
 docker-down:

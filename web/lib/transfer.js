@@ -9,8 +9,51 @@ export function isArchive(name) {
   return /\.(tar\.gz|tgz)$/i.test(String(name ?? ''));
 }
 
+/** Archives from other apps (#140): zip, tar. (.tar.gz is also tried; see isArchive.) */
+export function isForeignArchive(name) {
+  return /\.(zip|tar)$/i.test(String(name ?? ''));
+}
+
+/**
+ * True when a notebook-import dry run recognised at least one note or
+ * attachment, i.e. the .tar.gz really is a noteroot export. A .tar.gz
+ * from another app yields only errors and is retried as a foreign archive.
+ */
+export function looksLikeNoterootExport(entries = []) {
+  return entries.some((e) => e && e.status !== 'error');
+}
+
 export function isMarkdown(name) {
   return /\.(md|markdown)$/i.test(String(name ?? ''));
+}
+
+export function isTextFile(name) {
+  return /\.txt$/i.test(String(name ?? ''));
+}
+
+/** The `accept` list of every import file picker (sidebar and settings). */
+export const IMPORT_ACCEPT = '.zip,.tar,.gz,.tgz,.md,.markdown,.txt,'
+  + 'application/zip,application/x-zip-compressed,application/x-tar,application/gzip,'
+  + 'application/x-gzip,text/markdown,text/plain';
+
+/**
+ * Decide how a picked/dropped selection is imported: a zip/tar from
+ * another app, a noteroot .tar.gz export, notes (.md/.txt, other files
+ * being attachment companions), or unsupported.
+ */
+export function classifyImport(files) {
+  const list = files ? [...files] : [];
+  const foreign = list.find((f) => isForeignArchive(f.name));
+  if (foreign) return { kind: 'foreign-archive', file: foreign };
+  const archive = list.find((f) => isArchive(f.name));
+  if (archive) return { kind: 'archive', file: archive };
+  if (list.some((f) => isMarkdown(f.name) || isTextFile(f.name))) return { kind: 'markdown', files: list };
+  return { kind: 'unsupported', files: list };
+}
+
+/** Name, size and type of each file, for diagnostics; never the content. */
+export function describeImportFiles(files) {
+  return (files ? [...files] : []).map((f) => ({ name: f.name, size: f.size, type: f.type }));
 }
 
 /** "notes-2026-10-17.tar.gz" */
@@ -48,6 +91,30 @@ export function summarizeImport(entries = []) {
     }
   }
   return s;
+}
+
+/**
+ * Plan entries (the shape summarizeImport/planNode understand) for the
+ * response of POST /n/{slug}/import/archive. A note's attachment and
+ * skipped-link counts ride along as its message.
+ */
+export function archiveEntries(resp = {}) {
+  return (resp.notes || []).map((n) => {
+    const bits = [];
+    if (n.attachments) bits.push(`${n.attachments} attachment${n.attachments === 1 ? '' : 's'}`);
+    if (n.skippedRefs?.length) bits.push(`${n.skippedRefs.length} link${n.skippedRefs.length === 1 ? '' : 's'} skipped`);
+    return { path: n.path, status: n.status, message: n.message || bits.join(', ') };
+  });
+}
+
+/** "2 new notes, 3 attachments, 1 link skipped, 1 failed" (dry run: future tense). */
+export function describeArchiveImport(summary = {}, { dryRun = false } = {}) {
+  const parts = [];
+  if (summary.notes) parts.push(plural(summary.notes, 'new note'));
+  if (summary.attachments) parts.push(`${plural(summary.attachments, 'attachment')}${dryRun ? ' to add' : ' added'}`);
+  if (summary.skippedRefs) parts.push(`${plural(summary.skippedRefs, 'link')} skipped`);
+  if (summary.errors) parts.push(`${summary.errors} ${dryRun ? 'cannot be imported' : 'failed'}`);
+  return parts.length ? parts.join(', ') : 'Nothing to import in this archive';
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

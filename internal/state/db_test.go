@@ -118,3 +118,37 @@ func TestNeedsRebuild_populatedDB(t *testing.T) {
 		t.Error("NeedsRebuild = true when DB has a row matching disk count, want false")
 	}
 }
+
+func TestNeedsRebuild_noIDVaultAfterIdentityPass(t *testing.T) {
+	ctx := context.Background()
+	db, _, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// The full pass ran and found no note with an id: an empty map is
+	// the correct state, not a lost one (#256).
+	if err := db.MarkIdentityPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if needs, reason := NeedsRebuild(ctx, db, 5); needs {
+		t.Errorf("NeedsRebuild = true (%q) for a vault without ids after the identity pass", reason)
+	}
+}
+
+func TestNeedsRebuild_markerUnreadable(t *testing.T) {
+	ctx := context.Background()
+	db, _, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE identity_pass`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	needs, reason := NeedsRebuild(ctx, db, 5)
+	if !needs || reason == "" {
+		t.Errorf("NeedsRebuild = %v,%q for an unreadable marker, want true with a reason", needs, reason)
+	}
+}

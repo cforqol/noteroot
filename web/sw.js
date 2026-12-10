@@ -29,6 +29,7 @@ const STATIC_ASSETS = [
   "/icon.svg",
   "/lib/attach.js",
   "/lib/dialog.js",
+  "/lib/duplicates.js",
   "/lib/error-log.js",
   "/lib/frame.js",
   "/lib/frontmatter.js",
@@ -49,6 +50,7 @@ const STATIC_ASSETS = [
   "/lib/trash.js",
   "/lib/tree.js",
   "/lib/tree-view.js",
+  "/lib/daily-notes.js",
   "/lib/ui-plugins.js",
   "/lib/upload.js",
   "/lib/vim-editor.js",
@@ -122,7 +124,9 @@ async function networkFirstOffline(request) {
     if (lockProtected) {
       const cache = await caches.open(OFFLINE_CACHE);
       await cache.delete(request);
-    } else if (response.ok) {
+    } else if (response.ok && response.status !== 202) {
+      // 202 is a progress answer (tags while the index builds, #222),
+      // not content worth serving offline.
       const cache = await caches.open(OFFLINE_CACHE);
       await cache.put(request, response.clone());
     }

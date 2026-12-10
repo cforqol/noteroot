@@ -59,6 +59,8 @@ async function fakeFetch(url, init = {}) {
     case 'GET /n/nb/tree': return respond(200, buildTree());
     case 'GET /n/nb/tags': return respond(200, { tags: {} });
     case 'GET /api/v1/integrations/status': return respond(200, { slink: false, karakeep: true, s3: false });
+    // A configured integration whose check passes is enabled (#197).
+    case 'GET /api/v1/integrations/karakeep/test': return respond(200, { ok: true });
     case 'POST /api/v1/integrations/karakeep/archive': {
       const body = JSON.parse(init.body);
       return respond(200, { bookmarkUrl: `https://karakeep.example/bookmarks/${encodeURIComponent(body.url)}` });
@@ -167,7 +169,7 @@ describe('New note from URL (#103)', () => {
   });
 
   test('a note without url: frontmatter hides the Source section', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'plain' });
     await until(() => notes.has('plain.md'), 'plain note created');
     await until(() => q('#tree [data-path="plain.md"]'), 'plain note in tree');

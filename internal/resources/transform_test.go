@@ -274,13 +274,13 @@ func TestFFmpegTransformer_resizeNonExistentFile(t *testing.T) {
 
 func TestDetectKind(t *testing.T) {
 	cases := map[string]string{
-		"image/png":      "image",
-		"image/jpeg":     "image",
-		"video/mp4":      "video",
-		"video/webm":     "video",
+		"image/png":       "image",
+		"image/jpeg":      "image",
+		"video/mp4":       "video",
+		"video/webm":      "video",
 		"application/pdf": "other",
-		"text/plain":     "other",
-		"":               "other",
+		"text/plain":      "other",
+		"":                "other",
 	}
 	for mime, want := range cases {
 		if got := DetectKind(mime); got != want {

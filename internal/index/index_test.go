@@ -12,6 +12,11 @@ import (
 
 func writeNote(t *testing.T, root, rel, content string) {
 	t.Helper()
+	writeNoteTB(t, root, rel, content)
+}
+
+func writeNoteTB(t testing.TB, root, rel, content string) {
+	t.Helper()
 	p := filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)

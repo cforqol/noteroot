@@ -33,7 +33,7 @@ const PNG_1X1 = Buffer.from(
 // startFakeS3 runs a minimal S3-compatible server with CORS enabled.
 async function startFakeS3() {
   const objects = new Map();
-  const state = { objects, puts: 0, gets: 0 };
+  const state = { objects, puts: 0, putKeys: [], gets: 0 };
 
   const server = createServer((req, res) => {
     const cors = {
@@ -62,6 +62,7 @@ async function startFakeS3() {
       req.on('end', () => {
         objects.set(key, Buffer.concat(chunks));
         state.puts++;
+        state.putKeys.push(key);
         res.writeHead(200, cors);
         res.end();
       });
@@ -160,7 +161,7 @@ test.afterAll(async () => {
     s3 = null;
   }
   if (dataDir) {
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     dataDir = null;
   }
 });
@@ -178,7 +179,7 @@ async function openEditor(page) {
   await page.waitForSelector('.node', { timeout: 10000 });
   await page.click('.node');
   await expect(page.locator('#note')).toContainText('Direct-to-S3 uploads', { timeout: 10000 });
-  await page.click('#editbtn');
+  await page.click('#noteactionsbtn'); await page.click('.ctx-item:has-text("Edit")'); // phone view: Edit is in the dropdown (#83)
   await expect(page.locator('#editbody')).toBeVisible({ timeout: 10000 });
   await expect(page.locator('#editormode')).toHaveText('plain text');
 }
@@ -229,7 +230,8 @@ test.describe('direct-to-S3 browser upload', () => {
     // The bytes are in the fake S3 — keyed by content hash.
     expect(s3.objects.has(sha)).toBe(true);
     expect(s3.objects.get(sha).toString()).toBe(content);
-    expect(s3.puts).toBe(1);
+    // The server also writes its store marker and health probes; count the blob only.
+    expect(s3.putKeys.filter((k) => k === sha || k.endsWith(`/${sha}`)).length).toBe(1);
 
     // Autosave persists the note.
     await expect(page.locator('#savestate')).toHaveText('Saved.', { timeout: 15000 });

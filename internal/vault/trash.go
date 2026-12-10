@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"noteroot/internal/crypt"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,9 +48,19 @@ func (t *Trash) Put(rel string, opts WriteOpts) ([]TrashEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	mu := stripeFor(clean)
+	mu := t.vault.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
+
+	idx, err := t.vault.index()
+	if err != nil {
+		return nil, err
+	}
+	if idx != nil {
+		if out, handled, err := t.putOpaque(idx, clean, opts); handled {
+			return out, err
+		}
+	}
 
 	root, err := filepath.EvalSymlinks(t.vault.root)
 	if err != nil {
@@ -78,7 +90,10 @@ func (t *Trash) Put(rel string, opts WriteOpts) ([]TrashEntry, error) {
 	}
 
 	if opts.BaseSha != "" {
-		cur, err := os.ReadFile(target)
+		cur, err := t.vault.ReadFile(target)
+		if errors.Is(err, crypt.ErrLocked) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, ErrConflict
 		}
@@ -144,6 +159,44 @@ func (t *Trash) putDir(root, abs, clean, actor string) ([]TrashEntry, error) {
 // callers may hold a stripe while taking it, never the reverse.
 var trashMoveMu sync.Mutex
 
+// trashReserved holds the trash paths a move has picked but not yet filled.
+// Picking happens under trashMoveMu, which is released before any object
+// store call: a slow or hung store must not hold up moves in other
+// notebooks.
+var trashReserved = map[string]bool{}
+
+// reserveTrash claims p when nothing exists or is claimed there. release
+// gives the claim back; it is safe to call once the file exists.
+func reserveTrash(p string) (release func(), ok bool, err error) {
+	trashMoveMu.Lock()
+	defer trashMoveMu.Unlock()
+	if trashReserved[p] {
+		return nil, false, nil
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return nil, false, nil
+	} else if !os.IsNotExist(err) {
+		return nil, false, err
+	}
+	trashReserved[p] = true
+	return func() {
+		trashMoveMu.Lock()
+		delete(trashReserved, p)
+		trashMoveMu.Unlock()
+	}, true, nil
+}
+
+// collisionName is the i-th name for a note trashed again in the same
+// second: the counter goes before the extension, so the name stays one the
+// listing accepts.
+func collisionName(flat string, i int) string {
+	if i == 0 {
+		return flat
+	}
+	base := strings.TrimSuffix(flat, ".md")
+	return base + "-" + strconv.Itoa(i) + path.Ext(flat)
+}
+
 func (t *Trash) move(abs, rel, actor string) (TrashEntry, error) {
 	if err := os.MkdirAll(t.dir, 0o755); err != nil {
 		return TrashEntry{}, err
@@ -152,7 +205,7 @@ func (t *Trash) move(abs, rel, actor string) (TrashEntry, error) {
 	if err != nil {
 		return TrashEntry{}, err
 	}
-	sum, err := shaFile(abs)
+	sum, err := t.shaFile(abs)
 	if err != nil {
 		return TrashEntry{}, err
 	}
@@ -166,16 +219,22 @@ func (t *Trash) move(abs, rel, actor string) (TrashEntry, error) {
 		DeletedAt: time.Now(),
 	}
 	// A same-second double delete of one path must not collide.
-	base := strings.ReplaceAll(rel, "/", "_")
-	trashMoveMu.Lock()
-	defer trashMoveMu.Unlock()
-	for i := 1; ; i++ {
-		if _, err := os.Lstat(filepath.Join(t.dir, e.Name)); os.IsNotExist(err) {
-			break
-		} else if err != nil {
+	flat := strings.ReplaceAll(rel, "/", "_")
+	for i := 0; ; i++ {
+		e.Name = collisionName(flat, i)
+		release, ok, err := reserveTrash(filepath.Join(t.dir, e.Name))
+		if err != nil {
 			return TrashEntry{}, err
 		}
-		e.Name = base + "-" + strconv.Itoa(i)
+		if ok {
+			defer release()
+			break
+		}
+	}
+	if rm := t.vault.remote; rm != nil {
+		if err := rm.trashAway(abs, rel, "", e); err != nil {
+			return TrashEntry{}, err
+		}
 	}
 	if err := os.Rename(abs, filepath.Join(t.dir, e.Name)); err != nil {
 		return TrashEntry{}, err
@@ -187,8 +246,8 @@ func (t *Trash) move(abs, rel, actor string) (TrashEntry, error) {
 	return e, nil
 }
 
-func shaFile(abs string) (string, error) {
-	b, err := os.ReadFile(abs)
+func (t *Trash) shaFile(abs string) (string, error) {
+	b, err := t.vault.ReadFile(abs)
 	if err != nil {
 		return "", err
 	}
@@ -203,9 +262,16 @@ func writeSidecar(p string, e TrashEntry) error {
 	return os.WriteFile(p, b, 0o644)
 }
 
+// sidecarBytes is the plain record writeSidecar stores.
+func sidecarBytes(e TrashEntry) ([]byte, error) { return json.Marshal(e) }
+
 // List returns trash entries newest first. Files without a readable sidecar
 // are listed with best-effort metadata and an empty OrigPath.
 func (t *Trash) List() ([]TrashEntry, error) {
+	// A locked opaque vault lists nothing, not even ids.
+	if _, err := t.vault.index(); err != nil {
+		return nil, err
+	}
 	files, err := os.ReadDir(t.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -215,7 +281,7 @@ func (t *Trash) List() ([]TrashEntry, error) {
 	}
 	var out []TrashEntry
 	for _, f := range files {
-		if f.IsDir() || !strings.HasSuffix(f.Name(), ".md") {
+		if f.IsDir() || !trashName(f.Name()) {
 			continue
 		}
 		out = append(out, t.entry(f.Name()))
@@ -233,10 +299,12 @@ func (t *Trash) List() ([]TrashEntry, error) {
 // sidecar is described from the file itself, with an empty OrigPath.
 func (t *Trash) entry(name string) TrashEntry {
 	e := TrashEntry{Name: name}
-	if b, err := os.ReadFile(filepath.Join(t.dir, name+".json")); err == nil {
-		if err := json.Unmarshal(b, &e); err != nil {
+	if _, err := os.Stat(filepath.Join(t.dir, name+".json")); err == nil {
+		rec, err := t.readSidecar(filepath.Join(t.dir, name+".json"))
+		if err != nil {
 			report(slog.LevelWarn, "trash: unreadable sidecar", "name", name, "err", err)
 		}
+		e = rec
 		e.Name = name
 	} else if fi, err := os.Stat(filepath.Join(t.dir, name)); err == nil {
 		e.Size = fi.Size()
@@ -248,7 +316,17 @@ func (t *Trash) entry(name string) TrashEntry {
 // validName reports whether name can only refer to a note this trash
 // directory owns: a bare file name, as List reports them.
 func validName(name string) bool {
-	return name != "" && name == path.Base(name) && strings.HasSuffix(name, ".md")
+	return name != "" && name == path.Base(name) && trashName(name)
+}
+
+// legacyCollision matches the names older versions gave a note trashed
+// twice in one second (note.md-1). They are still entries.
+var legacyCollision = regexp.MustCompile(`\.md-[0-9]+$`)
+
+// trashName reports whether name has the shape of a trash entry: a note
+// file, a note file with an old collision counter, or an id.
+func trashName(name string) bool {
+	return strings.HasSuffix(name, ".md") || legacyCollision.MatchString(name) || validID(name)
 }
 
 // Read returns a trashed note's record and contents, for previewing it
@@ -257,7 +335,7 @@ func (t *Trash) Read(name string) (TrashEntry, []byte, error) {
 	if !validName(name) {
 		return TrashEntry{}, nil, errors.New("invalid trash name")
 	}
-	b, err := os.ReadFile(filepath.Join(t.dir, name))
+	b, err := t.vault.ReadFile(filepath.Join(t.dir, name))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return TrashEntry{}, nil, ErrNotFound
@@ -332,16 +410,15 @@ func (t *Trash) Restore(name string) (string, error) {
 		return "", errors.New("invalid trash name")
 	}
 	src := filepath.Join(t.dir, name)
-	b, err := os.ReadFile(src + ".json")
+	e, err := t.readSidecar(src + ".json")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", ErrNotFound
 		}
 		return "", err
 	}
-	var e TrashEntry
-	if err := json.Unmarshal(b, &e); err != nil {
-		return "", err
+	if validID(name) {
+		return t.restoreOpaque(name, src, e)
 	}
 	clean, err := Rel(e.OrigPath)
 	if err != nil || clean == "" {
@@ -366,7 +443,7 @@ func (t *Trash) Restore(name string) (string, error) {
 	// Hold the destination stripe across the occupied check and the rename
 	// so a concurrent Write or Restore to the same path cannot slip in
 	// between and lose a note.
-	mu := stripeFor(clean)
+	mu := t.vault.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 	if _, err := os.Lstat(filepath.Join(parent, path.Base(clean))); err == nil {
@@ -374,10 +451,18 @@ func (t *Trash) Restore(name string) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
+	if rm := t.vault.remote; rm != nil {
+		if err := rm.restoreBack(src, clean, ""); err != nil {
+			return "", err
+		}
+	}
 	if err := os.Rename(src, filepath.Join(parent, path.Base(clean))); err != nil {
 		return "", err
 	}
 	removeSidecar(src + ".json")
+	if rm := t.vault.remote; rm != nil {
+		rm.restoreDone(name)
+	}
 	return clean, nil
 }
 
@@ -398,6 +483,18 @@ func (t *Trash) Empty() (int, error) {
 func (t *Trash) Delete(name string) error {
 	if !validName(name) {
 		return errors.New("invalid trash name")
+	}
+	if _, err := os.Lstat(filepath.Join(t.dir, name)); err != nil {
+		if os.IsNotExist(err) {
+			return ErrNotFound
+		}
+		return err
+	}
+	// S3 first: an entry S3 still has must stay listed locally.
+	if rm := t.vault.remote; rm != nil {
+		if err := rm.delTrash(name); err != nil {
+			return err
+		}
 	}
 	if err := os.Remove(filepath.Join(t.dir, name)); err != nil {
 		if os.IsNotExist(err) {
@@ -422,6 +519,12 @@ func (t *Trash) removeWhere(due func(TrashEntry) bool) (int, error) {
 	for _, e := range entries {
 		if !due(e) {
 			continue
+		}
+		if rm := t.vault.remote; rm != nil {
+			if err := rm.delTrash(e.Name); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		if err := os.Remove(filepath.Join(t.dir, e.Name)); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)

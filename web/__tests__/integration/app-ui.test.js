@@ -93,6 +93,12 @@ async function fakeFetch(url, init = {}) {
     case 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }] });
     case 'GET /n/nb/tree': return respond(200, buildTree());
     case 'GET /n/nb/plugins/panels': return respond(200, {});
+    // Same field names as the Go API's plugins.Info (#176).
+    case 'GET /n/nb/plugins': return respond(200, [
+      { name: 'word-count', description: 'Counts words', enabled: true, loaded: true },
+      { name: 'bad-one', enabled: true, loaded: false, problem: 'manifest: version is required' },
+      { name: 'tagger', description: 'Tags notes', enabled: false, loaded: false },
+    ]);
     case 'GET /n/nb/tags': return respond(200, { tags: { alpha: ['welcome.md'], beta: ['welcome.md', 'fresh-start.md'] } });
     case 'GET /n/nb/note':
       if (!notes.has(p)) return respond(404, { error: 'not found' });
@@ -394,7 +400,7 @@ describe('plain-text Tab', () => {
 
 describe('CRUD', () => {
   test('new note: validated dialog, create-only PUT, opens in the editor', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: '../escape' });
     expect(q('.dialog-error').hidden).toBe(false);
     await submitDialog({ name: 'journal/day one' });
@@ -414,13 +420,127 @@ describe('CRUD', () => {
   test('creating an existing note reports a conflict and changes nothing', async () => {
     // Context folder is the open note's folder ("journal").
     const before = new Map(notes);
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'day one' });
     await until(() => !$('toast').hidden, 'toast');
     expect($('toast').className).toContain('error');
     expect($('toast').textContent).toMatch(/already exists/);
     expect(notes).toEqual(before);
     expect($('editor').hidden).toBe(true);
+  });
+
+  describe('scratchpad (#22, #187, #188)', () => {
+    const type = (text) => { $('editbody').value = text; $('editbody').dispatchEvent(new Event('input')); };
+    const press = (key, init = {}) => { document.activeElement?.blur?.(); document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })); };
+    const openScratch = async () => {
+      press('n');
+      await until(() => !$('editor').hidden && $('editbody').value === '# ', 'scratchpad');
+    };
+    const cancelDialog = () => [...qa('.dialog button')].find((b) => b.textContent === 'Discard').click();
+    const writes = () => requests.filter((r) => r.startsWith('PUT /n/nb/note'));
+
+    afterEach(async () => {
+      if (!$('editor').hidden) { type(''); $('closebtn').click(); await until(() => $('editor').hidden && !q('.dialog'), 'closed'); }
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    test('N opens a scratchpad without creating anything; empty is dropped silently', async () => {
+      const before = writes().length;
+      await openScratch();
+      expect($('editbody').value).toBe('# ');
+      expect(writes().length).toBe(before);
+      $('closebtn').click();
+      await until(() => $('editor').hidden, 'closed');
+      expect(q('.dialog')).toBeNull();
+      expect(writes().length).toBe(before);
+    });
+
+    test('leaving a non-empty scratchpad asks; Discard drops it without a write', async () => {
+      const before = writes().length;
+      await openScratch();
+      type('# Idea\n\nwords');
+      $('closebtn').click();
+      await until(() => q('.dialog'), 'save or discard');
+      expect(q('.dialog').textContent).toContain('Save this scratchpad?');
+      cancelDialog();
+      await until(() => $('editor').hidden, 'closed');
+      expect(writes().length).toBe(before);
+    });
+
+    test('Save names the note after its H1 and creates it once, create-only', async () => {
+      await openScratch();
+      type('# Scratch idea\n\nbody words');
+      $('savebtn')?.click();
+      await until(() => q('.dialog [name="name"]'), 'name dialog');
+      expect(q('.dialog [name="name"]').value).toBe('Scratch idea');
+      await submitDialog({});
+      await until(() => [...notes.keys()].some((k) => k.endsWith('Scratch idea.md')), 'note created');
+      const path = [...notes.keys()].find((k) => k.endsWith('Scratch idea.md'));
+      expect(notes.get(path)).toContain('# Scratch idea');
+      await until(() => !$('editor').hidden && !/Scratchpad/.test($('lockstate').textContent), 'editor continues on the note');
+    });
+
+    test('without an H1 the dialog asks for a name that becomes the heading; cancel keeps the scratchpad', async () => {
+      await openScratch();
+      type('just words, no heading');
+      $('savebtn')?.click();
+      await until(() => q('.dialog [name="name"]'), 'name dialog');
+      expect(q('.dialog [name="name"]').value).toBe('');
+      [...qa('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+      await until(() => !q('.dialog'), 'dialog closed');
+      expect($('editbody').value).toBe('just words, no heading');
+      $('savebtn')?.click();
+      await submitDialog({ name: 'named-from-dialog' });
+      await until(() => [...notes.keys()].some((k) => k.endsWith('named-from-dialog.md')), 'note created');
+      const path = [...notes.keys()].find((k) => k.endsWith('named-from-dialog.md'));
+      expect(notes.get(path)).toContain('# named-from-dialog');
+      expect(notes.get(path)).toContain('just words, no heading');
+      await until(() => !$('editor').hidden && !/Scratchpad/.test($('lockstate').textContent), 'editor continues on the note');
+    });
+
+    test('an existing name is refused and the scratchpad stays open', async () => {
+      await openScratch();
+      type('# day one\n\nclash');
+      $('savebtn')?.click();
+      await until(() => q('.dialog [name="name"]'), 'name dialog');
+      await submitDialog({ folder: 'journal' });
+      await until(() => !$('toast').hidden && /already exists/.test($('toast').textContent), 'conflict toast');
+      expect($('editbody').value).toBe('# day one\n\nclash');
+    });
+
+    test('the word-count setting offers to save once, and never when off (#189)', async () => {
+      await openScratch();
+      type('# Long\n\n' + 'word '.repeat(40));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q('.dialog')).toBeNull(); // default is Never
+      $('closebtn').click();
+      await until(() => q('.dialog'), 'leave prompt');
+      cancelDialog();
+      await until(() => $('editor').hidden, 'closed');
+
+      localStorage.setItem('nr.scratchMinWords', '25');
+      await openScratch();
+      type('# Short\n\nfew words');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q('.dialog')).toBeNull();
+      type('# Long\n\n' + 'word '.repeat(40));
+      await until(() => q('.dialog [name="name"]'), 'automatic save dialog');
+      expect(q('.dialog [name="name"]').value).toBe('Long');
+      [...qa('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+      await until(() => !q('.dialog'), 'dialog closed');
+      type('# Long\n\n' + 'word '.repeat(60));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q('.dialog')).toBeNull(); // once per scratchpad
+      expect($('editbody').value).toContain('word word');
+      localStorage.removeItem('nr.scratchMinWords');
+    });
+
+    test('Shift+N still opens the name-first dialog', async () => {
+      press('N', { shiftKey: true });
+      await until(() => q('.dialog [name="name"]'), 'named dialog');
+      expect($('editor').hidden).toBe(true);
+      [...qa('.dialog button')].find((b) => b.textContent === 'Cancel').click();
+    });
   });
 
   test('new folder inside the selected folder', async () => {
@@ -552,6 +672,71 @@ describe('theme', () => {
   });
 });
 
+describe('top bar layout (#82, #166, #172)', () => {
+  const FIXED = ['treebtn', 'settingsbtn'];
+  const domOrder = () => ['themebtn', 'helpbtn']
+    .map((id) => [id, [...document.querySelector('header.topbar').children].indexOf($(id))])
+    .sort((a, b) => a[1] - b[1]).map(([id]) => id);
+
+  afterEach(() => {
+    localStorage.removeItem('nr.topbarLayout');
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+  });
+
+  test('with no saved layout the top bar is unchanged', () => {
+    expect(domOrder()).toEqual(['themebtn', 'helpbtn']);
+    expect(document.querySelector('header.topbar .topbar-hidden')).toBeNull();
+  });
+
+  test('a saved layout reorders and hides configurable items live, and shortcuts still work', () => {
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({ order: ['help', 'theme'], hidden: ['help'] }));
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    expect(domOrder()).toEqual(['helpbtn', 'themebtn']);
+    expect($('helpbtn').classList.contains('topbar-hidden')).toBe(true);
+    // Hidden items keep their handlers: theme still cycles when clicked.
+    $('themebtn').click();
+    expect(localStorage.getItem('nr.theme')).toBeTruthy();
+  });
+
+  test('fixed items cannot be hidden, whatever a stored layout says', () => {
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: ['settings', 'sidebar-toggle'], hidden: ['settings', 'sidebar-toggle', 'search'],
+    }));
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    for (const id of [...FIXED, 'q', 'splitbtn', 'readpanebtn', 'notebooks']) {
+      expect($(id).classList.contains('topbar-hidden')).toBe(false);
+    }
+  });
+
+  test('Settings > Top bar lists only the configurable items, flat, and edits the live top bar', () => {
+    $('settingsbtn').click();
+    const row = (id) => q(`#topbar-settings .topbar-row[data-id="${id}"]`);
+    expect(qa('#topbar-settings .topbar-row').map((r) => r.dataset.id)).toEqual(['theme', 'help']);
+    expect(q('#topbar-settings h4, #topbar-settings .topbar-group')).toBeNull();
+
+    const cb = row('help').querySelector('input[type=checkbox]');
+    cb.checked = false;
+    cb.dispatchEvent(new Event('change'));
+    expect($('helpbtn').classList.contains('topbar-hidden')).toBe(true);
+    expect(JSON.parse(localStorage.getItem('nr.topbarLayout')).hidden).toEqual(['help']);
+
+    row('help').querySelector('.topbar-up').click();
+    expect(domOrder()).toEqual(['helpbtn', 'themebtn']);
+
+    q('#topbar-settings .topbar-reset').click();
+    expect(localStorage.getItem('nr.topbarLayout')).toBeNull();
+    expect(domOrder()).toEqual(['themebtn', 'helpbtn']);
+    expect($('helpbtn').classList.contains('topbar-hidden')).toBe(false);
+    $('settings-close').click();
+  });
+
+  test('a corrupt saved layout falls back to the default', () => {
+    localStorage.setItem('nr.topbarLayout', 'not json');
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    expect(domOrder()).toEqual(['themebtn', 'helpbtn']);
+  });
+});
+
 describe('tree placement', () => {
   test('defaults to left; settings can move it right or hide it', () => {
     expect(document.body.dataset.tree).toBe('left');
@@ -631,7 +816,7 @@ describe('view transitions', () => {
   });
 
   test('a note that auto-opens in the editor hides the Edit action', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'fresh-start' });
     await until(() => !$('editor').hidden, 'editor opened');
     expect($('editbtn').hidden).toBe(true);
@@ -847,7 +1032,7 @@ describe('trash sidebar section (#109)', () => {
   // "Days until delete" option, which only appears while retention is on.
   test('two notes land in the sidebar section, sorted by title numeric-aware, with days left shown', async () => {
     for (const name of ['zz13', 'zz2']) {
-      $('new-note').click();
+      $('new-note-named').click();
       await submitDialog({ name });
       await until(() => notes.has(`${name}.md`), `${name} created`);
       $('closebtn').click();
@@ -1133,7 +1318,7 @@ describe('templates settings', () => {
 
 describe('editor title/H1 rename sync', () => {
   test('editing the H1 syncs the frontmatter title and, once confirmed, renames the file', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'rename-sync-demo' });
     await until(() => notes.has('rename-sync-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1162,7 +1347,7 @@ describe('editor title/H1 rename sync', () => {
   });
 
   test('editing only the frontmatter title syncs the H1; declining the rename keeps the filename', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'decline-rename-demo' });
     await until(() => notes.has('decline-rename-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1186,7 +1371,7 @@ describe('editor title/H1 rename sync', () => {
 
   test('autosave never offers a rename, even when the H1 changed', async () => {
     localStorage.setItem('nr.autosave', '1000'); // smallest valid choice; real timer, not mocked
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'autosave-no-rename-demo' });
     await until(() => notes.has('autosave-no-rename-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1213,7 +1398,7 @@ describe('localization settings', () => {
   test('a timezone preference changes how dates are displayed, server default shown first', async () => {
     // A throwaway note, trashed so it lands on the fake server's fixed
     // deletedAt (1700000000) to compare formatted output against.
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'tz-demo' });
     await until(() => notes.has('tz-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1306,7 +1491,7 @@ describe('url frontmatter (#103)', () => {
   });
 
   test('Set source URL… adds, changes and removes the url: field, and the note panel follows it', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'set-url-demo' });
     await until(() => notes.has('set-url-demo.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1344,7 +1529,7 @@ describe('frontmatter from an imported note (#110)', () => {
   // standing in for "this is what actually landed on disk from an
   // import" — the test then opens it exactly like a user would.
   test('created_at/updated_at are migrated and reformatted instead of losing the original moment', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'imported-1' });
     await until(() => notes.has('imported-1.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1383,7 +1568,7 @@ describe('frontmatter from an imported note (#110)', () => {
   });
 
   test('an already-canonical key with a non-canonical format (trailing Z) is reformatted on open', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'imported-2' });
     await until(() => notes.has('imported-2.md'), 'note created');
     await until(() => !$('editor').hidden, 'editor opened');
@@ -1438,7 +1623,7 @@ describe('sidebar multi-select', () => {
 
     // Bulk delete uses the regular delete API, one note at a time.
     const make = async (name) => {
-      $('new-note').click();
+      $('new-note-named').click();
       await submitDialog({ name });
       await until(() => !$('editor').hidden, 'new note editor');
       $('closebtn').click();
@@ -1468,7 +1653,7 @@ describe('sidebar multi-select', () => {
 
     // Create two fresh notes to move
     const make = async (name) => {
-      $('new-note').click();
+      $('new-note-named').click();
       await submitDialog({ name });
       await until(() => !$('editor').hidden, 'new note editor');
       $('closebtn').click();
@@ -1547,7 +1732,7 @@ describe('sidebar multi-select', () => {
     // when both are targeted at the notebook root. Clicking the folder pins
     // contextDir() for the new-note dialog.
     node('starred').click();
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'move-a' });
     await until(() => !$('editor').hidden, 'new note editor');
     $('closebtn').click();
@@ -1591,7 +1776,7 @@ describe('line-number gutter', () => {
   const gutterLines = (id) => [...qa(`#${id} .ln`)].map((s) => s.textContent);
 
   test('the plain editor gutter tracks the line count as you edit', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'gutter-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     const ta = $('editbody');
@@ -1620,7 +1805,7 @@ describe('paste image upload', () => {
   };
 
   test('pasting a clipboard image into the editor uploads and embeds it', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     pasteImage($('editbody'));
@@ -1635,7 +1820,7 @@ describe('paste image upload', () => {
   // alongside HTML that still has the real <img src> — recover the
   // original filename from that instead of uploading it as "image.png".
   test('pasting a copied web image recovers its original filename from the paste HTML', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-source-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     pasteImage(
@@ -1652,7 +1837,7 @@ describe('paste image upload', () => {
   });
 
   test('pasting a genuinely named clipboard image is left untouched', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-named-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     pasteImage(
@@ -1668,7 +1853,7 @@ describe('paste image upload', () => {
   });
 
   test('falls back to the generic name if the File cannot be reconstructed', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'paste-unreconstructible-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     // Build the clipboard File with the real constructor first; only
@@ -1708,7 +1893,7 @@ describe('drop image upload (#111)', () => {
   };
 
   test('dropping a dragged web image recovers its original filename from the drop HTML', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'drop-source-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     dropFile(
@@ -1725,7 +1910,7 @@ describe('drop image upload (#111)', () => {
   });
 
   test('dropping a real file (OS drag) keeps its own filename', async () => {
-    $('new-note').click();
+    $('new-note-named').click();
     await submitDialog({ name: 'drop-named-note' });
     await until(() => !$('editor').hidden, 'editor opened');
     dropFile($('editor'), 'report.png');
@@ -1859,5 +2044,438 @@ describe('history window', () => {
     expect($('history-position').textContent).toBe('2 of 3');
     diffDelays = [];
     $('history-close').click();
+  });
+});
+
+describe('keyboard focus: sidebar arrows and the Tab switch (#185, #10)', () => {
+  const key = (el, k, init = {}) => {
+    const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+    el.dispatchEvent(e);
+    return e;
+  };
+  const tab = () => key(document.activeElement || document.body, 'Tab');
+  const rowLabel = () => document.activeElement?.textContent.trim();
+
+  beforeEach(async () => {
+    $('help-modal').hidden = true; // an earlier test may have left the guide open
+    node('welcome.md').click();
+    await until(() => !$('note').hidden && $('note').textContent.includes('welcome.md'), 'note open');
+    document.activeElement?.blur?.();
+  });
+
+  test('Tab from the note moves to the sidebar (the open note\'s row), and back again', () => {
+    expect(tab().defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(node('welcome.md'));
+    expect(node('welcome.md').tabIndex).toBe(0);
+    expect(tab().defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe($('note'));
+  });
+
+  test('arrow keys, Home and End move between sidebar rows; Tab goes back to the note', () => {
+    tab();
+    key(document.activeElement, 'Home');
+    const first = document.activeElement;
+    expect(first.closest('#sidebar')).not.toBeNull();
+    key(first, 'ArrowDown');
+    expect(document.activeElement).not.toBe(first);
+    key(document.activeElement, 'End');
+    key(document.activeElement, 'ArrowUp');
+    expect(document.activeElement.closest('#sidebar')).not.toBeNull();
+    expect(tab().defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe($('note'));
+  });
+
+  test('Left and Right fold and unfold a folder through the real tree', async () => {
+    tab();
+    const dir = qa('#tree .node.dir')[0];
+    const path = dir.dataset.path;
+    const folder = () => q(`#tree .node.dir[data-path="${path}"]`);
+    if (folder().getAttribute('aria-expanded') === 'false') {
+      folder().click();
+      await until(() => folder().getAttribute('aria-expanded') === 'true', 'folder open');
+    }
+    const before = qa('#tree .node').length;
+    folder().focus();
+    key(folder(), 'ArrowLeft'); // collapse
+    await until(() => folder().getAttribute('aria-expanded') === 'false', 'folder collapsed');
+    expect(qa('#tree .node').length).toBeLessThanOrEqual(before);
+    key(folder(), 'ArrowRight'); // expand again
+    await until(() => folder().getAttribute('aria-expanded') === 'true', 'folder expanded');
+    expect(qa('#tree .node').length).toBe(before);
+  });
+
+  test('Tab is left alone while a dialog is open, while editing, and from the top bar', async () => {
+    $('themebtn').focus();
+    expect(tab().defaultPrevented).toBe(false);
+
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor');
+    $('editbody').focus();
+    expect(key($('editbody'), 'Tab').defaultPrevented).toBe(true); // the editor's own indent, not the switch
+    expect(document.activeElement).toBe($('editbody'));
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+
+    $('settingsbtn').click();
+    document.activeElement?.blur?.();
+    expect(tab().defaultPrevented).toBe(false);
+    $('settings-close').click();
+  });
+
+  test('the switch can be rebound in Settings > Shortcuts storage', () => {
+    localStorage.setItem('nr.keybindings', JSON.stringify({ 'switch-focus': null }));
+    expect(tab().defaultPrevented).toBe(false);
+    localStorage.removeItem('nr.keybindings');
+  });
+});
+
+describe('Settings lists server-side (Lua) plugins (#176)', () => {
+  test('loaded, broken and disabled plugins get the right badge and text', async () => {
+    $('settingsbtn').click();
+    await until(() => qa('#lua-plugins-list .plugin-row').length === 3, 'lua plugin rows');
+    const rows = qa('#lua-plugins-list .plugin-row').map((r) => [
+      r.querySelector('.plugin-name').textContent,
+      r.querySelector('.plugin-badge').textContent,
+      r.querySelector('.plugin-desc').textContent,
+    ]);
+    expect(rows).toEqual([
+      ['word-count', 'loaded', 'Counts words'],
+      ['bad-one', 'error', 'Error: manifest: version is required'],
+      ['tagger', 'disabled', 'Tags notes'],
+    ]);
+    $('settings-close').click();
+  });
+});
+
+describe('plugin buttons in the top bar layout (#82, #168)', () => {
+  const rowFor = (id) => q(`#topbar-settings .topbar-row[data-id="${id}"]`);
+  const pluginToggle = (name) => qa('#ui-plugins-list .plugin-row')
+    .find((r) => r.textContent.toLowerCase().includes(name)).querySelector('input[type=checkbox]');
+  const setPlugin = async (name, on, mount) => {
+    const cb = pluginToggle(name);
+    cb.checked = on;
+    cb.dispatchEvent(new Event('change'));
+    await until(() => Boolean($(mount)) === on, `${name} ${on ? 'mounted' : 'removed'}`);
+  };
+
+  afterAll(() => { window.__phone = false; });
+
+  // One scenario: setup.js clears localStorage between tests, and both the
+  // plugin's enabled flag and the layout live there.
+  test('rows follow the enabled plugins; hidden stays hidden; phone folds them into one menu', async () => {
+    $('settingsbtn').click();
+    expect($('cal-toggle')).toBeNull();
+    expect(rowFor('calendar')).toBeNull();
+
+    await setPlugin('calendar', true, 'cal-toggle');
+    await until(() => rowFor('calendar'), 'calendar row');
+    expect(rowFor('pomodoro')).toBeNull();
+
+    // Hiding in Settings hides the button but keeps the plugin running.
+    const cb = () => rowFor('calendar').querySelector('input[type=checkbox]');
+    cb().checked = false;
+    cb().dispatchEvent(new Event('change'));
+    expect($('cal-toggle').classList.contains('topbar-hidden')).toBe(true);
+
+    // Phone width: one ⋮ icon; its menu lists the visible icons, not the hidden plugin.
+    window.__phone = true;
+    window.dispatchEvent(new Event('nr:topbar-layout'));
+    $('morebtn').click();
+    const labels = () => qa('.ctx-menu .ctx-item').map((b) => b.textContent);
+    expect(labels()).toContain('⚙ Settings');
+    expect(labels().some((l) => l.endsWith('Calendar'))).toBe(false);
+    document.body.click();
+
+    // Shown again => the plugin is in the menu; choosing it activates it.
+    cb().checked = true;
+    cb().dispatchEvent(new Event('change'));
+    $('morebtn').click();
+    expect(labels()).toContain('📅 Calendar');
+    let clicks = 0;
+    $('cal-toggle').addEventListener('click', () => { clicks += 1; });
+    qa('.ctx-menu .ctx-item').find((b) => b.textContent.endsWith('Calendar')).click();
+    expect(clicks).toBe(1);
+    window.__phone = false;
+
+    // Disabling the plugin removes its button and its row.
+    await setPlugin('calendar', false, 'cal-toggle');
+    await until(() => rowFor('calendar') === null, 'row removed');
+    $('settings-close').click();
+  });
+});
+
+describe('edit toolbar Table menu (#86, #170)', () => {
+  const TBL = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const menuItems = () => qa('.ctx-menu .ctx-item');
+  const pick = (label) => menuItems().find((b) => b.textContent === label).click();
+
+  beforeEach(async () => {
+    notes.set('welcome.md', `intro\n\n${TBL}\n\noutro`);
+    node('welcome.md').click();
+    await until(() => !$('note').hidden && !$('editbtn').hidden, 'note open');
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor');
+  });
+  afterEach(async () => {
+    document.body.click();
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('the Table button shows in the plain editor and opens the menu: seven tools plus the aid', () => {
+    expect($('tablebtn').hidden).toBe(false);
+    $('tablebtn').click();
+    expect(menuItems().map((b) => b.textContent)).toEqual([
+      'Add row above', 'Add row below', 'Add column before', 'Add column after',
+      'Delete row', 'Delete column', 'Delete table', 'Edit table…',
+    ]);
+  });
+
+  test('entries are disabled outside a table', () => {
+    const ta = $('editbody');
+    ta.setSelectionRange(0, 0);
+    $('tablebtn').click();
+    const tools = menuItems().filter((b) => b.textContent !== 'Edit table…');
+    expect(tools).toHaveLength(7);
+    expect(tools.every((b) => b.disabled)).toBe(true);
+  });
+
+  test('Add row below acts on the table under the cursor and marks the note dirty', () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| 1 |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    pick('Add row below');
+    expect(ta.value).toBe('intro\n\n| A   | B   |\n| --- | --- |\n| 1   | 2   |\n|     |     |\n\noutro');
+    expect($('savestate').textContent).toMatch(/Editing/);
+  });
+
+  test('deleting the header row is refused with a message and changes nothing', () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| A |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    expect(menuItems().find((b) => b.textContent === 'Delete row').disabled).toBe(true);
+  });
+
+  test('Delete table removes it', () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| 1 |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    pick('Delete table');
+    expect(ta.value).toBe('intro\n\noutro');
+  });
+
+  test('Edit table… opens the grid for the table under the cursor and Apply writes it back', async () => {
+    const ta = $('editbody');
+    const at = ta.value.indexOf('| 1 |');
+    ta.setSelectionRange(at, at);
+    $('tablebtn').click();
+    pick('Edit table…');
+    await until(() => q('.dialog .table-grid'), 'grid dialog');
+    q('.dialog input[aria-label="Row 1, column 2"]').value = 'two';
+    q('.dialog form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await until(() => ta.value.includes('two'), 'applied');
+    expect(ta.value).toBe('intro\n\n| A   | B   |\n| --- | --- |\n| 1   | two |\n\noutro');
+  });
+
+  test('Edit table… with Cancel changes nothing', async () => {
+    const ta = $('editbody');
+    const before = ta.value;
+    $('tablebtn').click();
+    pick('Edit table…');
+    await until(() => q('.dialog .table-grid'), 'grid dialog');
+    q('.dialog .dialog-buttons .btn:not(.primary)').click();
+    expect(ta.value).toBe(before);
+  });
+
+  test('Edit table… in a note without tables says so', async () => {
+    const ta = $('editbody');
+    ta.value = 'no tables here';
+    $('tablebtn').click();
+    pick('Edit table…');
+    await until(() => $('toast').textContent === 'No tables found in this note.', 'message');
+    expect($('toast').className).toContain('error');
+  });
+
+  test('the button is hidden again once the editor closes', async () => {
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+    expect($('tablebtn').hidden).toBe(true);
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor reopened');
+  });
+});
+
+describe('edit toolbar Copy and Paste (#11)', () => {
+  let written;
+  let clip;
+  function setClipboard(impl) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: impl });
+  }
+  beforeEach(async () => {
+    written = null;
+    clip = 'pasted text';
+    setClipboard({ writeText: async (t) => { written = t; }, readText: async () => clip });
+    notes.set('welcome.md', 'Hello brave world');
+    node('welcome.md').click();
+    await until(() => !$('note').hidden && !$('editbtn').hidden, 'note open');
+    $('editbtn').click();
+    await until(() => !$('editor').hidden, 'editor');
+  });
+  afterEach(async () => {
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+  });
+
+  test('both buttons live in the edit toolbar only', () => {
+    expect($('edit-copybtn').closest('#editor .toolbar')).not.toBeNull();
+    expect($('edit-pastebtn').closest('#editor .toolbar')).not.toBeNull();
+    expect($('copybtn').closest('#editor')).toBeNull();
+  });
+
+  test('Copy sends the selection when there is one', async () => {
+    const ta = $('editbody');
+    ta.value = 'alpha beta gamma';
+    ta.setSelectionRange(6, 10);
+    $('edit-copybtn').click();
+    await until(() => written !== null, 'copied');
+    expect(written).toBe('beta');
+    await until(() => $('toast').textContent === 'Selection copied.', 'selection toast');
+  });
+
+  test('Copy sends the whole note when nothing is selected', async () => {
+    const ta = $('editbody');
+    ta.value = 'alpha beta';
+    ta.setSelectionRange(3, 3);
+    $('edit-copybtn').click();
+    await until(() => written !== null, 'copied');
+    expect(written).toBe('alpha beta');
+    await until(() => $('toast').textContent === 'Note copied.', 'note toast');
+  });
+
+  test('Paste inserts the clipboard text at the cursor', async () => {
+    const ta = $('editbody');
+    ta.value = 'ab';
+    ta.setSelectionRange(1, 1);
+    $('edit-pastebtn').click();
+    await until(() => ta.value === 'apasted textb', 'pasted');
+    await until(() => !$('edit-pastebtn').disabled, 'button re-enabled');
+  });
+
+  test('Paste inserts rich-looking text verbatim, with no conversion', async () => {
+    clip = '<b>bold</b> **x**';
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value !== '', 'pasted');
+    expect(ta.value).toBe('<b>bold</b> **x**');
+  });
+
+  // #286: the button reads typed clipboard items, like the paste event.
+  const clipItem = (parts) => ({
+    types: Object.keys(parts),
+    // jsdom's Blob has no text(); real browsers do.
+    getType: async (t) => Object.assign(new Blob([parts[t]], { type: t }), { text: async () => parts[t] }),
+  });
+
+  test('Paste converts rich text on the clipboard to Markdown', async () => {
+    setClipboard({
+      read: async () => [clipItem({ 'text/html': '<h2>Heading</h2><p><strong>bold</strong></p>', 'text/plain': 'Heading bold' })],
+      readText: async () => 'Heading bold',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value !== '', 'pasted');
+    expect(ta.value).toContain('## Heading');
+    expect(ta.value).toContain('**bold**');
+    expect(ta.value).not.toContain('<h2>');
+  });
+
+  test('Paste uploads a clipboard image and embeds it', async () => {
+    setClipboard({
+      read: async () => [clipItem({ 'image/png': '\x89PNG' })],
+      readText: async () => '',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    const link = `![image.png](/n/nb/resources/${'a'.repeat(64)})`;
+    await until(() => ta.value.includes(link), 'image embedded');
+    expect(requests.filter((r) => r.startsWith('POST /n/nb/resources?filename=image.png'))).not.toHaveLength(0);
+    await until(() => !$('edit-pastebtn').disabled, 'button re-enabled');
+  });
+
+  test('Paste inserts plain text from a typed clipboard as it is', async () => {
+    setClipboard({
+      read: async () => [clipItem({ 'text/plain': 'just <b>text</b>' })],
+      readText: async () => 'unused',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value !== '', 'pasted');
+    expect(ta.value).toBe('just <b>text</b>');
+  });
+
+  test('Paste falls back to readText when typed reading is refused', async () => {
+    setClipboard({
+      read: async () => { throw new Error('refused'); },
+      readText: async () => 'plain fallback',
+    });
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    $('edit-pastebtn').click();
+    await until(() => ta.value === 'plain fallback', 'fallback pasted');
+  });
+
+  test('a paste event with rich text and no image is converted to Markdown (#286)', async () => {
+    const ta = $('editbody');
+    ta.value = '';
+    ta.setSelectionRange(0, 0);
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    const data = { 'text/html': '<h2>Event</h2><ul><li>one</li></ul>', 'text/plain': 'Event one' };
+    e.clipboardData = { items: [], getData: (t) => data[t] || '' };
+    ta.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true); // decided synchronously, or the browser pastes it too
+    await until(() => ta.value.includes('## Event'), 'converted');
+    expect(ta.value).toMatch(/-\s+one/);
+  });
+
+  test('an empty clipboard reports it and changes nothing', async () => {
+    clip = '';
+    const ta = $('editbody');
+    ta.value = 'keep';
+    $('edit-pastebtn').click();
+    await until(() => $('toast').textContent === 'Clipboard is empty.', 'empty message');
+    expect(ta.value).toBe('keep');
+  });
+
+  test('a denied clipboard shows an error and leaves the note unchanged', async () => {
+    setClipboard({ readText: async () => { throw new Error('Read permission denied.'); } });
+    const ta = $('editbody');
+    ta.value = 'keep';
+    $('edit-pastebtn').click();
+    await until(() => $('toast').textContent === 'Read permission denied.', 'error toast');
+    expect($('toast').className).toContain('error');
+    expect(ta.value).toBe('keep');
+    await until(() => !$('edit-pastebtn').disabled, 'button re-enabled');
+  });
+
+  test('Copy reports an unreachable clipboard', async () => {
+    setClipboard({ writeText: async () => { throw new Error('nope'); } });
+    const exec = document.execCommand;
+    document.execCommand = () => false;
+    $('edit-copybtn').click();
+    await until(() => $('toast').textContent === 'Could not reach the clipboard.', 'error toast');
+    expect($('toast').className).toContain('error');
+    document.execCommand = exec;
   });
 });

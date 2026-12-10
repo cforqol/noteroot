@@ -96,11 +96,11 @@ func TestPolicy_mimeCaseInsensitive(t *testing.T) {
 
 func TestSanitizeName_stripsPath(t *testing.T) {
 	cases := map[string]string{
-		"../../etc/passwd":  "passwd",
-		"/absolute/path.png": "path.png",
+		"../../etc/passwd":    "passwd",
+		"/absolute/path.png":  "path.png",
 		`C:\windows\evil.exe`: "evil.exe",
-		"normal.txt":         "normal.txt",
-		"nested/dir/file.md": "file.md",
+		"normal.txt":          "normal.txt",
+		"nested/dir/file.md":  "file.md",
 	}
 	for in, want := range cases {
 		if got := SanitizeName(in, 0); got != want {
@@ -168,14 +168,14 @@ func TestValidate_emptyNameAfterSanitize(t *testing.T) {
 
 func TestSniffMIME(t *testing.T) {
 	cases := map[string]string{
-		"photo.jpg":  "image/jpeg",
-		"photo.jpeg": "image/jpeg",
-		"doc.pdf":    "application/pdf",
-		"clip.mp4":   "video/mp4",
-		"song.mp3":   "audio/mpeg",
-		"note.txt":   "text/plain; charset=utf-8",
+		"photo.jpg":   "image/jpeg",
+		"photo.jpeg":  "image/jpeg",
+		"doc.pdf":     "application/pdf",
+		"clip.mp4":    "video/mp4",
+		"song.mp3":    "audio/mpeg",
+		"note.txt":    "text/plain; charset=utf-8",
 		"unknown.xyz": "application/octet-stream",
-		"noext":      "application/octet-stream",
+		"noext":       "application/octet-stream",
 	}
 	for name, want := range cases {
 		if got := SniffMIME(name); got != want {

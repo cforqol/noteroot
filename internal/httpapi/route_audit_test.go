@@ -19,10 +19,14 @@ import (
 //	GET /healthz, GET /readyz  open probes
 //	/                          static shell (web/ assets, no note data)
 //	POST /hooks/{slug}/{name}  HMAC-signed inbound webhook
+//	GET /api/v1/auth/session   tells the UI whether to show the login form
+//	POST /api/v1/auth/login    the sign-in itself (ADR 0005); throttled
 var openRoutes = map[string]bool{
-	"GET /healthz": true,
-	"GET /readyz":  true,
-	"/":            true,
+	"GET /healthz":             true,
+	"GET /readyz":              true,
+	"/":                        true,
+	"GET /api/v1/auth/session": true,
+	"POST /api/v1/auth/login":  true,
 }
 
 const hookRoute = "POST /hooks/{slug}/{name}"
@@ -34,6 +38,17 @@ var pathVarRE = regexp.MustCompile(`\{[a-z]+\}`)
 // forward-auth mode, must be refused unless it is on the openRoutes
 // list. A new route that forgets its auth wrapper fails here.
 func TestRoutes_everyRouteRequiresCredentialsExceptTheOpenList(t *testing.T) {
+	auditRoutes(t, newTestServer(t, config.AuthForward, openTestRegistry(t, "work")))
+}
+
+// The same audit in login mode: only a session cookie opens a route.
+func TestRoutes_loginModeRequiresASessionExceptTheOpenList(t *testing.T) {
+	srv, _ := newLoginServer(t, nil)
+	auditRoutes(t, srv)
+}
+
+func auditRoutes(t *testing.T, srv *Server) {
+	t.Helper()
 	src, err := os.ReadFile("server.go")
 	if err != nil {
 		t.Fatal(err)
@@ -42,8 +57,6 @@ func TestRoutes_everyRouteRequiresCredentialsExceptTheOpenList(t *testing.T) {
 	if len(matches) < 80 {
 		t.Fatalf("parsed only %d routes from server.go; the pattern is stale", len(matches))
 	}
-	srv := newTestServer(t, config.AuthForward, openTestRegistry(t, "work"))
-
 	seen := map[string]bool{}
 	for _, m := range matches {
 		pattern := m[1]
@@ -59,7 +72,9 @@ func TestRoutes_everyRouteRequiresCredentialsExceptTheOpenList(t *testing.T) {
 
 		switch {
 		case openRoutes[pattern]:
-			if rec.Code == http.StatusUnauthorized {
+			// The sign-in route may refuse bad credentials; what an open
+			// route must never say is "unauthenticated".
+			if rec.Code == http.StatusUnauthorized && !strings.Contains(rec.Body.String(), "invalid credentials") {
 				t.Errorf("%s is listed open but answered 401", pattern)
 			}
 		case pattern == hookRoute:

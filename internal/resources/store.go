@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"noteroot/internal/crypt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -106,6 +108,17 @@ func (s *LocalStore) Put(r io.Reader) (string, int64, bool, error) {
 // hashing, then renames into place. It returns the sha, size, and created
 // flag. This is the path the HTTP upload handler uses.
 func (s *LocalStore) PutBuffered(r io.Reader) (string, int64, bool, error) {
+	st := crypt.Keys.Lookup(s.root)
+	var key crypt.Key
+	if st.Enabled {
+		k, err := st.Require()
+		if err != nil {
+			return "", 0, false, err
+		}
+		key = k
+		defer key.Zero()
+	}
+
 	// Write to a temp file in the store root, hashing as we go.
 	tmp, err := os.CreateTemp(s.root, ".upload-*")
 	if err != nil {
@@ -114,8 +127,23 @@ func (s *LocalStore) PutBuffered(r io.Reader) (string, int64, bool, error) {
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }() // no-op if renamed
 
+	// The sha is always of the plaintext so content addressing and dedup
+	// behave the same whether or not the notebook is encrypted.
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), r)
+	var sink io.Writer = tmp
+	var ew *crypt.Writer
+	if st.Enabled {
+		ew, err = crypt.NewWriter(tmp, key)
+		if err != nil {
+			_ = tmp.Close()
+			return "", 0, false, fmt.Errorf("resources: encrypt: %w", err)
+		}
+		sink = ew
+	}
+	n, err := io.Copy(io.MultiWriter(sink, h), r)
+	if err == nil && ew != nil {
+		err = ew.Close()
+	}
 	if err != nil {
 		_ = tmp.Close()
 		return "", 0, false, fmt.Errorf("resources: write: %w", err)
@@ -145,6 +173,10 @@ func (s *LocalStore) PutBuffered(r io.Reader) (string, int64, bool, error) {
 	if err := os.Rename(tmpName, target); err != nil {
 		return "", 0, false, fmt.Errorf("resources: rename: %w", err)
 	}
+	if st.Enabled {
+		// The upload time is sealed in the header; the disk shows none.
+		_ = os.Chtimes(target, crypt.NormalizedTime, crypt.NormalizedTime)
+	}
 	// fsync the fan-out directory so the rename is durable.
 	if d, err := os.Open(filepath.Dir(target)); err == nil {
 		_ = d.Sync()
@@ -167,8 +199,37 @@ func (s *LocalStore) Get(sha string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	s.Touch(sha)
-	return f, nil
+
+	var hdr [7]byte
+	hn, _ := io.ReadFull(f, hdr[:])
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !crypt.IsEncrypted(hdr[:hn]) {
+		return f, nil
+	}
+	k, err := crypt.Keys.Lookup(s.root).Require()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	defer k.Zero()
+	dr, err := crypt.NewReader(f, k)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return &decryptedBlob{Reader: dr, f: f}, nil
 }
+
+// decryptedBlob streams plaintext from an encrypted blob file.
+type decryptedBlob struct {
+	io.Reader
+	f *os.File
+}
+
+func (d *decryptedBlob) Close() error { return d.f.Close() }
 
 // Has reports whether the blob exists on disk.
 func (s *LocalStore) Has(sha string) bool {
@@ -192,6 +253,12 @@ func (s *LocalStore) Size(sha string) (int64, error) {
 			return 0, ErrNotFound
 		}
 		return 0, err
+	}
+	if !crypt.Keys.Lookup(s.root).Enabled {
+		return fi.Size(), nil
+	}
+	if info, ok := crypt.Keys.Lookup(s.root).InspectFile(p, fi.Size()); ok {
+		return info.PlainSize, nil
 	}
 	return fi.Size(), nil
 }
@@ -221,7 +288,55 @@ func (s *LocalStore) Touch(sha string) {
 		return
 	}
 	now := time.Now()
+	if crypt.Keys.Lookup(s.root).Enabled {
+		// An encrypted blob's disk mtime must stay normalized, so the use is
+		// remembered in memory only; the sweep honours it (see blobOlderThan).
+		touched.Store(p, now)
+		return
+	}
 	_ = os.Chtimes(p, now, now)
+}
+
+// touched remembers, per encrypted blob path, when it was last used. The
+// grace period of a deduplicated re-upload would otherwise be lost, since
+// the disk mtime cannot carry it.
+var touched sync.Map
+
+// blobOlderThan reports whether the blob at p is older than cutoff. A plain
+// blob ages by its disk mtime. An encrypted one ages by the upload time
+// sealed in its header, or by its last use if later; one that cannot be
+// dated (store locked, header unreadable) is never reported old, so a sweep
+// cannot delete what it cannot read.
+func (s *LocalStore) blobOlderThan(p string, info os.FileInfo, cutoff time.Time) bool {
+	st := crypt.Keys.Lookup(s.root)
+	if !st.Enabled {
+		return info.ModTime().Before(cutoff)
+	}
+	if st.Key == nil {
+		return false
+	}
+	defer st.Key.Zero()
+	ci, ok := st.InspectFile(p, info.Size())
+	if !ok {
+		// A plain file inside an encrypted store: the disk is the truth.
+		if f, err := os.Open(p); err == nil {
+			var hdr [6]byte
+			n, _ := io.ReadFull(f, hdr[:])
+			_ = f.Close()
+			if !crypt.IsEncrypted(hdr[:n]) {
+				return info.ModTime().Before(cutoff)
+			}
+		}
+		return false
+	}
+	t := ci.Meta.MTime
+	if t.IsZero() { // version 1: the disk still has the truth
+		t = info.ModTime()
+	}
+	if u, ok := touched.Load(p); ok && u.(time.Time).After(t) {
+		t = u.(time.Time)
+	}
+	return t.Before(cutoff)
 }
 
 // GC walks the store and removes blobs that are not in keep and whose
@@ -265,8 +380,9 @@ func (s *LocalStore) GC(grace time.Duration, keep map[string]bool) (int, error) 
 			if err != nil {
 				continue
 			}
-			if info.ModTime().Before(cutoff) {
+			if s.blobOlderThan(bp, info, cutoff) {
 				if err := os.Remove(bp); err == nil {
+					touched.Delete(bp)
 					removed++
 				}
 			}
@@ -288,4 +404,48 @@ func NewStore(localRoot string, s3Cfg S3Config) (Store, error) {
 		return NewS3Store(s3Cfg)
 	}
 	return NewLocalStore(localRoot)
+}
+
+// Convert rewrites one blob in place as ciphertext (encrypt) or plaintext
+// (!encrypt) using the store's loaded key. The blob's sha, which is of
+// the plaintext, does not change. It is a no-op when already converted.
+func (s *LocalStore) Convert(sha string, encrypt bool) (bool, error) {
+	p, err := s.pathFor(sha)
+	if err != nil {
+		return false, err
+	}
+	k, err := crypt.Keys.Lookup(s.root).Require()
+	if err != nil {
+		return false, err
+	}
+	defer k.Zero()
+	changed, err := crypt.ConvertFile(p, k, encrypt)
+	if os.IsNotExist(err) {
+		return false, ErrNotFound
+	}
+	return changed, err
+}
+
+// ConvertSHAs lists every blob Convert applies to.
+func (s *LocalStore) ConvertSHAs() ([]string, error) {
+	var out []string
+	dirs, err := os.ReadDir(s.root)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		blobs, err := os.ReadDir(filepath.Join(s.root, d.Name()))
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range blobs {
+			if b.Type().IsRegular() && validSHA(b.Name()) {
+				out = append(out, b.Name())
+			}
+		}
+	}
+	return out, nil
 }

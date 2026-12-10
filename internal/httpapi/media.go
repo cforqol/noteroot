@@ -59,9 +59,8 @@ func embedMedia(html []byte, slug string, mimeBySHA map[string]string) []byte {
 			return m
 		}
 		url := string(sub[1])
-		sha := string(sub[2])
 		label := string(sub[3])
-		mime := mimeBySHA[sha]
+		mime := mimeBySHA[string(sub[2])]
 		switch {
 		case strings.HasPrefix(mime, "video/"):
 			return []byte(fmt.Sprintf(

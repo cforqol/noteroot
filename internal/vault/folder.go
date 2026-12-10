@@ -2,6 +2,7 @@ package vault
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,6 +35,13 @@ func (v *Vault) Mkdir(rel string) error {
 	if err := checkFolderPath(clean); err != nil {
 		return err
 	}
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil {
+		return v.mkdirOpaque(idx, clean)
+	}
 	parent, err := v.resolveParent(clean)
 	if err != nil {
 		return err
@@ -44,7 +52,7 @@ func (v *Vault) Mkdir(rel string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	mu := stripeFor(clean)
+	mu := v.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 	if err := os.Mkdir(abs, 0o755); err != nil {
@@ -80,6 +88,19 @@ func (v *Vault) RenameDir(src, dst string) error {
 		return fmt.Errorf("dst: %w", err)
 	}
 
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil {
+		if _, isNote := idx.Lookup(cleanSrc); isNote {
+			return ErrNotFile
+		}
+		if idx.IsDir(cleanSrc) {
+			return v.renameDirOpaque(idx, cleanSrc, cleanDst)
+		}
+	}
+
 	srcAbs, err := v.resolve(cleanSrc)
 	if err != nil {
 		return err
@@ -95,36 +116,63 @@ func (v *Vault) RenameDir(src, dst string) error {
 		return ErrNotFile
 	}
 
-	dstParent, err := v.resolveParent(cleanDst)
+	dstParent, made, err := v.resolveParentMade(cleanDst)
 	if err != nil {
+		unmake(made)
 		return err
 	}
+	renamed := false
+	defer func() {
+		if !renamed { // a failed move leaves no empty folders of its own
+			unmake(made)
+		}
+	}()
 	dstAbs := filepath.Join(dstParent, path.Base(cleanDst))
 
-	muSrc, muDst := stripeFor(cleanSrc), stripeFor(cleanDst)
-	if muSrc == muDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-	} else if cleanSrc < cleanDst {
-		muSrc.Lock()
-		defer muSrc.Unlock()
-		muDst.Lock()
-		defer muDst.Unlock()
-	} else {
-		muDst.Lock()
-		defer muDst.Unlock()
-		muSrc.Lock()
-		defer muSrc.Unlock()
+	if v.remote != nil {
+		// Every note of the folder must be in the cache before it moves.
+		if err := v.WarmFromRemote(); err != nil {
+			return err
+		}
 	}
+	defer v.lockPair(cleanSrc, cleanDst)()
 
 	if _, err := os.Lstat(dstAbs); err == nil {
 		return ErrConflict
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	var moved *movedObjects
+	if v.remote != nil {
+		moved = &movedObjects{r: v.remote}
+		err := filepath.WalkDir(srcAbs, func(abs string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() || !d.Type().IsRegular() {
+				return nil
+			}
+			relOS, err := filepath.Rel(srcAbs, abs)
+			if err != nil {
+				return err
+			}
+			within := filepath.ToSlash(relOS)
+			if Ignored(cleanSrc + "/" + within) {
+				return nil
+			}
+			return moved.copy(abs, cleanSrc+"/"+within, cleanDst+"/"+within)
+		})
+		if err != nil {
+			moved.rollback()
+			return err
+		}
+	}
 	if err := os.Rename(srcAbs, dstAbs); err != nil {
+		moved.rollback()
 		return err
 	}
+	renamed = true
+	moved.retire()
 	syncDir(dstParent)
 	srcParent := filepath.Dir(srcAbs)
 	if srcParent != dstParent {
@@ -139,6 +187,18 @@ func (v *Vault) IsDir(rel string) (bool, error) {
 	clean, err := Rel(rel)
 	if err != nil {
 		return false, err
+	}
+	idx, err := v.index()
+	if err != nil {
+		return false, err
+	}
+	if idx != nil {
+		if idx.IsDir(clean) {
+			return true, nil
+		}
+		if _, isNote := idx.Lookup(clean); isNote {
+			return false, nil
+		}
 	}
 	abs, err := v.resolve(clean)
 	if err != nil {
@@ -164,6 +224,18 @@ func (v *Vault) RemoveDir(rel string) error {
 	if err != nil {
 		return err
 	}
+	idx, err := v.index()
+	if err != nil {
+		return err
+	}
+	if idx != nil && idx.IsDir(clean) {
+		return v.removeDirOpaque(idx, clean)
+	}
+	return v.removeDirPlain(clean)
+}
+
+// removeDirPlain is RemoveDir for a plain folder.
+func (v *Vault) removeDirPlain(clean string) error {
 	abs, err := v.resolve(clean)
 	if err != nil {
 		return err
@@ -178,7 +250,7 @@ func (v *Vault) RemoveDir(rel string) error {
 	if !fi.IsDir() {
 		return ErrNotFile
 	}
-	mu := stripeFor(clean)
+	mu := v.stripe(clean)
 	mu.Lock()
 	defer mu.Unlock()
 

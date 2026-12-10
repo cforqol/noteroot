@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/resources"
 )
@@ -33,8 +34,33 @@ func transformCacheKey(sha, kind string, params ...string) string {
 // stores the result. It is safe against concurrent callers: the write
 // uses temp+rename so readers never see a partial file.
 func cachedTransform(ctx context.Context, dir, key string, gen func() ([]byte, error)) ([]byte, bool, error) {
+	return cachedTransformKeyed(ctx, dir, key, nil, gen)
+}
+
+// readTransformCache returns a cached transform. With k set (an encrypted
+// notebook) entries are authenticated and decrypted, and anything that is
+// not valid ciphertext under k is a miss, so a plaintext leftover is never
+// served and never trusted.
+func readTransformCache(dir, key string, k *crypt.Key) ([]byte, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, key))
+	if err != nil || len(b) == 0 {
+		return nil, false
+	}
+	if k == nil {
+		return b, true
+	}
+	pt, err := crypt.Open(*k, b)
+	if err != nil {
+		return nil, false
+	}
+	return pt, true
+}
+
+// cachedTransformKeyed is cachedTransform for notebooks that may be
+// encrypted: with k non-nil the entry is stored as ciphertext.
+func cachedTransformKeyed(ctx context.Context, dir, key string, k *crypt.Key, gen func() ([]byte, error)) ([]byte, bool, error) {
 	path := filepath.Join(dir, key)
-	if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+	if b, ok := readTransformCache(dir, key, k); ok {
 		return b, true, nil
 	}
 	out, err := gen()
@@ -51,7 +77,14 @@ func cachedTransform(ctx context.Context, dir, key string, gen func() ([]byte, e
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(out); err != nil {
+	stored := out
+	if k != nil {
+		if stored, err = crypt.Seal(*k, out); err != nil {
+			_ = tmp.Close()
+			return out, false, nil
+		}
+	}
+	if _, err := tmp.Write(stored); err != nil {
 		_ = tmp.Close()
 		return out, false, nil
 	}
@@ -103,6 +136,14 @@ func (s *Server) thumbResource(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := resources.DetectKind(mime)
 
+	cacheKey, kerr := encryptionKeyFor(nb)
+	if kerr != nil {
+		writeEncryptionLocked(w)
+		return
+	}
+	if cacheKey != nil {
+		defer cacheKey.Zero()
+	}
 	cacheDir := transformCacheDir(nb)
 	cache := transformCacheKey(sha, "thumb", strconv.Itoa(maxW), strconv.Itoa(maxH))
 	if kind == "video" {
@@ -113,7 +154,7 @@ func (s *Server) thumbResource(w http.ResponseWriter, r *http.Request) {
 	// the pixels on disk stay valid even when the blob itself is gone
 	// (reclaimed by an older sweep, or a vault restored without its
 	// store), and a picture must keep rendering in read mode.
-	if b, err := os.ReadFile(filepath.Join(cacheDir, cache)); err == nil && len(b) > 0 {
+	if b, ok := readTransformCache(cacheDir, cache, cacheKey); ok {
 		writeTransformed(w, b, cache, true)
 		return
 	}
@@ -150,7 +191,18 @@ func (s *Server) thumbResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve source to a temp file (store.Get gives a reader; ffmpeg needs a path).
-	srcPath, srcCleanup, err := materializeSource(store, sha)
+	tmpDir, tmpOK := secureTempDir(nb)
+	if !tmpOK {
+		// An encrypted notebook's plaintext must not be spooled to a disk
+		// temp directory, and there is no RAM-backed one on this host.
+		if kind == "image" {
+			serveOriginal()
+			return
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "transformer unavailable for encrypted notebooks on this host"})
+		return
+	}
+	srcPath, srcCleanup, err := materializeSourceIn(tmpDir, store, sha)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "source unavailable"})
 		return
@@ -164,12 +216,12 @@ func (s *Server) thumbResource(w http.ResponseWriter, r *http.Request) {
 
 	switch kind {
 	case "image":
-		out, hit, err = cachedTransform(r.Context(), cacheDir, cache, func() ([]byte, error) {
+		out, hit, err = cachedTransformKeyed(r.Context(), cacheDir, cache, cacheKey, func() ([]byte, error) {
 			b, _, _, e := tr.ResizeImage(r.Context(), srcPath, maxW, maxH)
 			return b, e
 		})
 	case "video":
-		out, hit, err = cachedTransform(r.Context(), cacheDir, cache, func() ([]byte, error) {
+		out, hit, err = cachedTransformKeyed(r.Context(), cacheDir, cache, cacheKey, func() ([]byte, error) {
 			return tr.VideoPoster(r.Context(), srcPath, 0)
 		})
 	default:
@@ -216,13 +268,19 @@ func (s *Server) posterResource(w http.ResponseWriter, r *http.Request) {
 // materializeSource copies a blob to a temp file so ffmpeg can seek it.
 // Returns the path and a cleanup func. Source size is capped at 100 MiB.
 func materializeSource(store resources.Store, sha string) (string, func(), error) {
+	return materializeSourceIn("", store, sha)
+}
+
+// materializeSourceIn is materializeSource with the temp file created in
+// dir ("" = the system default).
+func materializeSourceIn(dir string, store resources.Store, sha string) (string, func(), error) {
 	rc, err := store.Get(sha)
 	if err != nil {
 		return "", nil, err
 	}
 	defer func() { _ = rc.Close() }()
 
-	tmp, err := os.CreateTemp("", "nr-src-*")
+	tmp, err := os.CreateTemp(dir, "nr-src-*")
 	if err != nil {
 		return "", nil, err
 	}
@@ -241,4 +299,42 @@ func materializeSource(store resources.Store, sha string) (string, func(), error
 		return "", nil, errors.New("source too large")
 	}
 	return tmpName, cleanup, nil
+}
+
+// secureTmpRoot is the RAM-backed directory plaintext of an encrypted
+// notebook may be spooled to. A variable so tests can point it elsewhere.
+var secureTmpRoot = "/dev/shm"
+
+// secureTempDir picks where a temp copy of a blob may live. A plain
+// notebook uses the system default (""); an encrypted one only ever a
+// RAM-backed directory, and ok is false when the host has none, so the
+// caller declines rather than writing plaintext to disk.
+func secureTempDir(nb *notebooks.Notebook) (dir string, ok bool) {
+	if !nb.Manifest.Encrypted() {
+		return "", true
+	}
+	if fi, err := os.Stat(secureTmpRoot); err != nil || !fi.IsDir() {
+		return "", false
+	}
+	probe, err := os.CreateTemp(secureTmpRoot, ".nr-probe-*")
+	if err != nil {
+		return "", false
+	}
+	_ = probe.Close()
+	_ = os.Remove(probe.Name())
+	return secureTmpRoot, true
+}
+
+// encryptionKeyFor returns a private copy of the notebook's key: nil
+// for a plain notebook, crypt.ErrLocked for an encrypted one that is
+// locked. The caller zeroes it.
+func encryptionKeyFor(nb *notebooks.Notebook) (*crypt.Key, error) {
+	if !nb.Manifest.Encrypted() {
+		return nil, nil
+	}
+	k, err := crypt.Keys.Lookup(nb.Layout.Vault()).Require()
+	if err != nil {
+		return nil, err
+	}
+	return &k, nil
 }

@@ -15,6 +15,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+
+	"noteroot/internal/crypt"
 )
 
 // Pref is one folder's user-assigned emoji and name color.
@@ -44,17 +47,33 @@ func lockFile(path string) (unlock func()) {
 	return mu.Unlock
 }
 
+// The file names folders, so in an encrypted notebook it is sealed with the
+// notebook's key (ADR 0006). root is the vault root the keyring knows the
+// notebook by; an empty root means a plain notebook. A sealed file read
+// without the key is an error, never an empty map: the next save would
+// replace the user's data with nothing.
+
 // Load reads every folder's decoration, keyed by folder path. A
-// missing or corrupt file degrades to empty rather than erroring —
+// missing or corrupt plain file degrades to empty rather than erroring —
 // the same best-effort rule the browser-side version followed for a
 // corrupt localStorage entry.
-func Load(path string) (map[string]Pref, error) {
+func Load(path, root string) (map[string]Pref, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return map[string]Pref{}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if crypt.IsEncrypted(raw) {
+		k, err := crypt.Keys.Lookup(root).Require()
+		if err != nil {
+			return nil, err
+		}
+		defer k.Zero()
+		if raw, err = crypt.Open(k, raw); err != nil {
+			return nil, err
+		}
 	}
 	var out map[string]Pref
 	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
@@ -65,7 +84,7 @@ func Load(path string) (map[string]Pref, error) {
 
 // save writes prefs atomically: a temp file in the same directory,
 // fsynced, then renamed over the target.
-func save(path string, prefs map[string]Pref) error {
+func save(path, root string, prefs map[string]Pref) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -73,6 +92,16 @@ func save(path string, prefs map[string]Pref) error {
 	raw, err := json.Marshal(prefs)
 	if err != nil {
 		return err
+	}
+	if st := crypt.Keys.Lookup(root); st.Enabled {
+		k, err := st.Require()
+		if err != nil {
+			return err
+		}
+		defer k.Zero()
+		if raw, err = crypt.SealMeta(k, raw, crypt.Meta{MTime: time.Now()}); err != nil {
+			return err
+		}
 	}
 	f, err := os.CreateTemp(dir, ".folder-prefs-*")
 	if err != nil {
@@ -96,10 +125,10 @@ func save(path string, prefs map[string]Pref) error {
 
 // Set stores (or, when both fields are empty, clears) one folder's
 // decoration. Returns every folder's decoration after the change.
-func Set(path, folder string, pref Pref) (map[string]Pref, error) {
+func Set(path, root, folder string, pref Pref) (map[string]Pref, error) {
 	unlock := lockFile(path)
 	defer unlock()
-	prefs, err := Load(path)
+	prefs, err := Load(path, root)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +137,7 @@ func Set(path, folder string, pref Pref) (map[string]Pref, error) {
 	} else {
 		prefs[folder] = pref
 	}
-	if err := save(path, prefs); err != nil {
+	if err := save(path, root, prefs); err != nil {
 		return nil, err
 	}
 	return prefs, nil
@@ -116,10 +145,10 @@ func Set(path, folder string, pref Pref) (map[string]Pref, error) {
 
 // RenamePrefix moves a folder's decoration — and every descendant's —
 // after the folder was renamed or moved. A missing file is a no-op.
-func RenamePrefix(path, fromDir, toDir string) error {
+func RenamePrefix(path, root, fromDir, toDir string) error {
 	unlock := lockFile(path)
 	defer unlock()
-	prefs, err := Load(path)
+	prefs, err := Load(path, root)
 	if err != nil {
 		return err
 	}
@@ -138,15 +167,15 @@ func RenamePrefix(path, fromDir, toDir string) error {
 			out[k] = v
 		}
 	}
-	return save(path, out)
+	return save(path, root, out)
 }
 
 // DeletePrefix forgets a folder's decoration — and every descendant's
 // — after the folder was deleted. A missing file is a no-op.
-func DeletePrefix(path, dir string) error {
+func DeletePrefix(path, root, dir string) error {
 	unlock := lockFile(path)
 	defer unlock()
-	prefs, err := Load(path)
+	prefs, err := Load(path, root)
 	if err != nil {
 		return err
 	}
@@ -161,5 +190,5 @@ func DeletePrefix(path, dir string) error {
 		}
 		out[k] = v
 	}
-	return save(path, out)
+	return save(path, root, out)
 }
