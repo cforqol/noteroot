@@ -1,0 +1,437 @@
+# ADR 0009 — Offline editing with an IndexedDB store and an outbox
+
+**Status:** accepted for the architecture; two parts are **proposed, pending
+owner decision**: conflict handling (#175) and the local data at rest
+mechanism (#158). Both are marked in the text. Supersedes
+[ADR 0001](0001-no-local-first.md).
+**Date:** 2026-12
+**Issue:** #149. Epic: #148. The tickets #148 and #149 call this record
+"ADR 0005"; that number is taken (login auth mode) and ADR 0006 and 0008 are
+used too, so this record uses the next free number, 0009. Decision records: #175 (conflicts), #158 (data at
+rest). Builds on #118 (read-only offline cache), #119, #125, #127.
+Related: ADR 0004 and ADR 0006 (encrypted notebooks), #88 (login mode),
+#290 (installable PWA shell), #177/#180 (plugin precache).
+
+## Context
+
+Offline today is read-only (#118):
+
+- `web/sw.js` keeps opened notes, the tree, tags, folder prefs, resized
+  thumbnails and the notebook list in the Cache Storage bucket
+  `noteroot-offline-v1` (network first, cached copy only when the network
+  fails, served with `X-Noteroot-Served-From: offline-cache`). Static assets
+  are precached in `noteroot-static-v1`.
+- `web/lib/notes-api.js` `request()` is the mutation chokepoint: every
+  non-GET call made while `isOnline()` is false throws `OfflineError`
+  (`OFFLINE_WRITE_MESSAGE`, `web/lib/offline.js`) before reaching the network.
+  The chunked import upload (`appendImportChunk`) has its own `isOnline()`
+  guard; imports are excluded from offline editing anyway.
+  A failed request never flips the app offline by itself.
+- Notes are saved through `saveNote(slug, path, content, {baseSha, createOnly,
+  force})`, which sends `If-Match: "<sha256>"` (or `If-None-Match: *`). The
+  server's ETag is the sha256 of the exact bytes served; a mismatch answers
+  412 with `currentSha`. There is no merge and no diff3 anywhere; the editor
+  shows a conflict banner with force overwrite.
+- The only local write buffer is the localStorage crash pad
+  (`nr.pad.<slug>.<path>`, `web/lib/prefs.js`).
+
+ADR 0001 deferred local-first and said to revisit "if editing happens
+regularly on mobile or flaky networks". That is now the goal (#148). ADR 0001
+also split the term in two: local **write buffering** and a full local
+**replica**. This ADR takes the first and rejects the second. ADR 0001's two
+cheap-option constraints held: all writes go through `saveNote`, and writes
+use a content-hash `If-Match`. The design below relies on both.
+
+Constraints: files on disk remain the source of truth and git autocommit is
+unchanged; auth is forward-auth (or login mode, #88), so an expired session
+may redirect a replayed request to a login page; `web/lib` has no bundler and
+keeps its 100% function/line and 95% branch coverage gate.
+
+## Decision
+
+Users can create, edit, rename, move and delete notes and folders offline.
+Changes are written to an **IndexedDB local store** and an **outbox** of
+operations, and replayed on reconnect **once per operation, in order**. The
+server stays the source of truth; the browser holds a cache of the notes it
+has seen plus pending changes, not a replica of the vault.
+
+1. **Local store.** A `web/lib` module (vanilla ES module, fake-IndexedDB
+   testable) owns the stores below (#150).
+2. **Chokepoint.** The `saveNote` chokepoint (and the structural calls of
+   #152) queues instead of throwing when offline or when a request fails with
+   a network error; it resolves with a distinguishable `queued` result (#151).
+   Online behaviour (If-Match, 412 `currentSha`) is unchanged. Non-note
+   mutations (settings, tokens, plugins, trash empty, imports, locks) keep
+   throwing `OfflineError`.
+3. **Exactly once.** Each outbox operation has a client operation id. The
+   server de-duplicates on it (#159), so a retry after a lost response has
+   its effect once. Header name: `Idempotency-Key`, on note PUT, PATCH,
+   DELETE and folder routes; optional, so requests without it behave as
+   today. The server keeps the id and the first result for a bounded
+   retention in `internal/state` (proposed: 7 days, configurable); after
+   expiry a replay is a normal request, which the `If-Match` / `If-None-Match`
+   preconditions still make safe. The CSRF Origin/Referer check and auth run
+   before the key is looked at; the key is not a secret but is never logged
+   with note content. Update (#237): the AI sidecar no longer needs this
+   header; this feature stands on its own.
+4. **No change cursor in v1.** The sync engine does not need a "changes since"
+   endpoint: it replays its own outbox and refreshes the tree and the cached
+   notes through the existing GET routes. Not added (#159 stays limited to
+   idempotency).
+5. **Guard.** Updates carry `If-Match` with the `baseSha` the edit started
+   from (kept across coalescing, see below). Creates carry `If-None-Match: *`
+   (`createOnly`). Deletes are guarded by the sha they were issued against.
+   Force overwrite is never sent by the engine; it stays a manual action
+   behind a confirmation.
+
+### Data model (#150)
+
+Database `noteroot-offline`, integer schema version with an `onupgradeneeded`
+upgrade path per version (records preserved; a `meta` store holds the
+version and the per-device record counters). Stores:
+
+| Store | Key | Holds |
+| --- | --- | --- |
+| `notes` | random record id (index on `slug`; the path is inside the sealed payload, see data at rest) | `content` (markdown source), `baseSha` (sha the copy was fetched or last synced at), `baseContent` (only while the copy is dirty and the merge option below is adopted), `dirty`, `tempId` (offline-created, no server id yet), `serverId` (ULID once known), `updatedAt` |
+| `tree` | `slug` | last tree and tags snapshot, for rendering the sidebar offline (#156) |
+| `outbox` | `seq` (auto increment) | one record per pending operation (shape below) |
+| `conflicts` | `id` | unresolved conflicts with all versions involved (#154) |
+| `meta` | name | schema version, wrapped key record (see data at rest) |
+
+Outbox record:
+
+```
+{ seq, opId,                       // opId: client generated, unique, becomes the Idempotency-Key
+  type,                            // create | update | rename | move | delete (note or folder)
+  slug, path, newPath?, tempId?,   // identity the operation started from; path and newPath are
+                                   // part of the sealed payload (see data at rest), slug is in clear
+  baseSha?, createOnly?,           // guards sent on replay
+  state,                           // pending | inflight | paused | conflict | failed
+  attempts, nextAttemptAt, lastError?: {kind, status},
+  createdAt }
+```
+
+Content is not duplicated in the outbox: an `update` or `create` points at
+the `notes` record, which holds the latest text. No note content, paths or
+tokens go to logs; log lines carry `opId`, `type` and a run id only.
+
+Rules:
+
+- **Coalescing.** Consecutive edits to a note with a *pending* (not
+  in-flight) update keep one operation: latest content, original `baseSha`.
+  An in-flight operation is never edited; a later edit queues a successor
+  whose `baseSha` is filled in from the in-flight response's new sha. Edits
+  to an unsynced offline-created note update the pending create in place.
+  Create then delete cancels out; create then rename folds into the create.
+- **Identity.** An offline-created note or folder gets a `tempId` and a
+  temporary path. The server assigns the ULID on the first successful write;
+  replay reconciles the response `{path, id, sha}` into the `notes` record
+  and into any queued follow-up operations, and drops the `tempId`.
+- **Quota and unavailability.** A write to the stores is one IndexedDB
+  transaction, so a `QuotaExceededError` leaves nothing partial; it surfaces
+  as a typed error and the editor keeps the text in memory. Dirty copies and
+  outbox records are never evicted automatically. Clean cached copies may be
+  evicted (least recently used) and are covered by Settings → Offline →
+  Clear cache (the button is from #118, the size readout from #126). Today it
+  only deletes the Cache Storage copy; extending it to the local store is new
+  design here: it keeps unsynced changes unless the user confirms.
+  When IndexedDB is unavailable (private mode, blocked), the app falls back
+  to today's online-only behaviour with `OfflineError` and one informational
+  message.
+- **Crash pad.** On first open the localStorage crash pad entries are
+  imported as dirty copies; the old key is removed only after the import is
+  confirmed.
+
+### Tab safety
+
+Exactly one tab drains the outbox. The primary mechanism is **Web Locks**
+(`navigator.locks.request('noteroot-outbox', ...)`), held while draining;
+where Web Locks is missing the engine falls back to **BroadcastChannel**
+leader election with a heartbeat, taking over when the leader goes silent.
+Other tabs observe state through the channel and the store. The lock is an
+efficiency measure, not the correctness guarantee: an operation is removed
+from the outbox in the same transaction that records its result, only after a
+successful response, and the server de-duplicates by operation id, so a
+double delivery (a leader dying mid-request, a fallback election race) is
+harmless. Local writes from several tabs are IndexedDB transactions on the
+same records; the editor tab compares the record's `updatedAt` before
+overwriting it.
+
+### Sync engine rules (#153)
+
+- **Triggers:** `whenOnline`, the connectivity heartbeat (#127), app start,
+  and Background Sync where available (feature detected, never required).
+- **Ordering:** operations of one note replay in `seq` order. A folder create
+  precedes operations on its children (parent before child). An operation
+  that needs attention (conflict, failed, paused on one note) stops *that
+  note's* queue only; other notes continue. Operations are removed only after
+  a successful response and never dropped on error.
+- **Retries:** network errors and 5xx back off exponentially with jitter;
+  429 honours `Retry-After`; the operation stays queued between attempts and
+  `attempts` / `nextAttemptAt` are persisted so a reload does not reset the
+  schedule. Other 4xx are not retried: the operation moves to `failed` with
+  the error and waits for the user (retry or discard). Tests never sleep in
+  real time: the engine takes an injected clock, scheduler (`setTimeout`
+  replacement) and random source, so Jest advances time explicitly.
+- **Auth expiry:** a replayed request answered by a login redirect, a
+  non-JSON (HTML) body on an API route, or 401 is treated as **paused,
+  needs login**. The outbox is unchanged, the engine stops, the status says
+  "sign in again" and offers a sign-in action; the in-flight operation is
+  kept as it was and replayed after login (its operation id makes this safe).
+  This covers forward-auth redirects and the login mode of #88 alike. It is
+  never counted as success, never as a conflict, and a 403 that carries a
+  JSON error body (a CSRF or permission refusal) is a normal `failed`
+  operation. Session expiry does **not** wipe local data; only an explicit
+  sign-out does (see data at rest).
+- **Never silent loss:** every outcome either applies the operation, keeps it
+  queued, or preserves the local text in a visible conflict or failed entry.
+  Discarding an operation needs confirmation and offers to keep the local
+  text as a new note.
+- **Logging:** per the logging standard, with a correlation id per run and no
+  content or tokens.
+
+### Conflict handling (#154, #175) — proposed, pending owner decision in #175
+
+The strategy is **not decided**. Options in #175:
+
+1. **Conflict copy.** On 412 keep the remote version and save the local one
+   as `<name> (conflict <date>).md`. No merge logic and nothing lost; the user
+   reconciles by hand. Needs no base content stored.
+2. **Three-way merge (diff3).** Base = content at the queued `baseSha`,
+   local, remote; clean merges apply automatically, overlaps become
+   conflicts. Needs the base stored per dirty note, a merge implementation
+   (a library or small in-house diff3; there is none in the repo today) and a
+   resolution UI.
+3. **Both.** Try diff3; fall back to a conflict copy when the base is missing
+   or the merge is not clean.
+
+**Recommendation: option 1 first, option 3 as an extension.** The conflict
+copy delivers the "never silently lose data" invariant with the least code
+and no new dependency, and it can ship in v1 of the engine. diff3 is then an
+additive step on top (store `baseContent`, try the merge before falling back
+to the copy), not a redesign. If #175 picks otherwise, only this section and
+the `baseContent` field change.
+
+Collision outcomes under the recommendation (the invariant holds for every
+row: no text from either side is dropped without an explicit user choice):
+
+| Collision | Replay sees | Outcome (proposed) |
+| --- | --- | --- |
+| edit-edit | 412 `currentSha` on update | Remote stays. Local text saved as a conflict copy next to it. A conflict entry records both and shows in the pending list. With diff3 adopted: merge first, copy on overlap or missing base. |
+| edit-delete (local edit, remote deleted) | 404 / note in trash | Local text recreated as a new note (conflict copy name if the path is taken); the user is told. |
+| delete-edit (local delete, remote changed) | 412 on guarded delete | The delete is **not** applied. The note stays; a conflict entry asks "delete anyway" or "keep". |
+| rename-edit (local edit, remote renamed) | 404 on the old path | Treated like edit-delete: the local text is saved as a conflict copy at the original path's name. Following the rename through the note id is an open question. |
+| rename-edit (local rename, remote edit) | 412 or success | Renames do not change content, so nothing is lost: applied; a target path collision (409/412) becomes a `failed` operation shown to the user. |
+| create-create | 412 on `If-None-Match: *` | The remote note is untouched. The offline note is saved under a non-colliding name (conflict copy name) and the user is told. |
+
+Unresolved conflicts persist in the `conflicts` store with all versions, so a
+reload or a closed tab loses nothing. Force overwrite stays available behind
+a confirmation and is never automatic.
+
+### Local data at rest — mechanism proposed; protection itself is required (#158)
+
+Owner decision: local browser data (note store, outbox, cached copies) must
+be protected at rest. The mechanism below is **proposed, pending owner
+decision**.
+
+- **Key.** At sign-in the page generates an AES-GCM 256 `CryptoKey` with
+  WebCrypto, `extractable: false`, and keeps it in IndexedDB (a `CryptoKey`
+  can be stored there without its bytes ever being exposed to script).
+- **What is sealed.** The record payload (content, path, names, operation
+  fields) of `notes`, `tree`, `outbox` and `conflicts` is sealed per record
+  with a fresh 96-bit IV; the stored index fields are only what lookups need
+  (random record id, slug, state, timestamps). The tree and local search
+  decrypt into memory on demand. Cache Storage entries written by the service
+  worker (#118) are not covered by this and have their own rules (below).
+- **Lifetime.** The key and every record are wiped on explicit sign-out (after
+  a confirmation when unsynced changes exist), on notebook delete and on
+  notebook lock, and with Settings → Offline → Clear cache. The key does not
+  expire with the server session, otherwise a session that lapses while the
+  user is offline would strand queued edits; expiry pauses the engine (above)
+  and nothing is lost.
+- **What unlocks it.** Forward-auth provides no user secret, so in this
+  proposal **nothing unlocks it**: the key is device-held and the browser
+  profile is the trust boundary.
+- **Limits, stated plainly.** This is obfuscation-grade protection, not a
+  defence against a determined local attacker. The statements below follow
+  from how browsers store keys and have not been tested in a browser:
+  - **Protects against:** reading note text in the stored records by casual
+    inspection (DevTools, storage viewers; acceptance test: no note text is
+    readable in the stored records), and access from other origins (the
+    same-origin policy).
+  - **Does not protect against a copy of the browser profile files.** A
+    non-extractable `CryptoKey` stored in the origin's IndexedDB is persisted
+    by the engine in the same profile storage as the data, so a copy of the
+    origin's IndexedDB directory very likely carries the key too, and
+    whoever can run that profile can decrypt. Whether the key is additionally
+    wrapped by an OS keystore is browser dependent and not relied on. Backups
+    and sync tools that copy the profile are in the same position.
+  - **Does not protect against XSS.** Any script running in the origin can use
+    the key to decrypt. The CSP (#130) is only a partial mitigation:
+    `script-src` allows `https://cdn.jsdelivr.net` and `'wasm-unsafe-eval'`
+    and `img-src` allows `https:` (`internal/httpapi/middleware.go`), so it
+    does not close this gap; the sanitising rules in #158's threat-model section
+    are the other control.
+  - **In clear:** `slug`, record count, outbox `state`, timestamps and the
+    random record id. Paths (`path`, `newPath`), names and content are inside
+    the sealed payload. Consequently the `notes` store cannot be keyed or
+    looked up by path: a lookup by path goes through the in-memory index built
+    by decrypting the notebook's records (acceptable at the size of a personal
+    vault; the alternative is a keyed hash of the path as a store key, which
+    leaks equality of paths but not their text, and is an open question).
+  - **Shared devices:** wipe on sign-out is the control; a user who never signs
+    out leaves the data in place, as with any logged-in web app.
+  - **Alternatives that would change the file-copy case, for the owner to
+    weigh (not decided, #158):** (a) a key derived from a user secret, for
+    example an optional passphrase through PBKDF2 or similar in WebCrypto
+    that wraps the key, which gives a real unlock step at the price of a
+    prompt on every cold start; (b) not persisting the key at all and
+    re-deriving or re-fetching it after each login, which cannot work while
+    the user is offline with an expired session and would strand queued edits
+    unless a secret is available locally. Without one of these, the honest
+    claim is the first bullet only.
+- **Service-worker cache.** The read cache keeps its existing policy: a
+  response with `X-Noteroot-Offline-Cache: deny` or a 423 is never stored and
+  evicts earlier copies (`purgeOfflineNotebook`). Cache Storage holds server
+  responses as served and is not sealed by this scheme; note that offline
+  editing reads the sealed local store, not Cache Storage. Notes opened online
+  sit unsealed in the read cache, but explicit sign-out already deletes that
+  cache (`caches.delete` of `noteroot-offline-v1`, `web/app.js`; the Settings
+  text says so). What is not covered: a plain-notebook delete, a session that
+  expires without a sign-out, and a user who never signs out (open question 4).
+
+### Exclusions (v1)
+
+- **Encrypted and locked notebooks (#158, #93).** A notebook answering 423 or
+  carrying `X-Noteroot-Offline-Cache: deny` is not cached, not queued and not
+  editable offline: the write is refused with an explanation and nothing is
+  stored. Ciphertext and locked plaintext never enter the local store. On
+  lock, enabling encryption and notebook delete, local records of that
+  notebook are removed after warning about unsynced changes.
+- **Attachments (#157)**: out of v1, deferred to a later version (owner
+  decision, labelled `deferred`). A note that references an attachment can
+  still be edited; uploading while offline stays unavailable and keeps
+  failing as today (a chunked upload waits on `whenOnline`, #117).
+- **Settings, tokens, plugins, trash empty, notebook-level operations,
+  imports and exports**: not offline; they keep throwing `OfflineError`.
+- **Search.** Server FTS5 is unavailable offline. A **local title and content
+  search over cached notes** with the label "offline: cached notes only" is in
+  v1 (#156, owner decision). Ranking is simple; no FTS parity.
+- **Multi-notebook:** each notebook's records are separate; excluded
+  notebooks are skipped individually.
+- **Real-time collaboration and a change-feed:** not built.
+
+### Service worker upgrade safety (#160)
+
+- New `web/lib` modules are added to `STATIC_ASSETS` in `web/sw.js`
+  (`cache.addAll` is all-or-nothing, so a missing entry breaks install for
+  every file); the static cache version is bumped and old caches are removed
+  in `activate`. The plugin precache list generated by #180 must keep these
+  modules in it.
+- IndexedDB lives outside Cache Storage; `activate` only deletes cache keys
+  other than the two known names and never touches the database.
+- Mutating requests (POST, PUT, PATCH, DELETE) are never cached and never
+  served from a cache, and the login redirect page is never cached or served
+  for a note URL.
+- A new worker does not interrupt a running replay: it activates after the
+  replay finishes or after the user accepts a reload (today `install` calls
+  `skipWaiting()`, which this changes). The database schema is versioned; a
+  page loaded from old assets against a newer schema prompts for a reload
+  instead of writing.
+
+## Consequences
+
+- Supersedes ADR 0001: its Status becomes "superseded by 0009". The README
+  list of ADRs gains this entry. The 0001 "revisit" trigger is met (mobile and
+  flaky networks).
+- Adds an IndexedDB layer, an outbox, a sync engine, tab coordination and
+  idempotent server writes: the "roughly 1500+ lines" ADR 0001 estimated,
+  now accepted. Not a replica: no batch `/sync`, no delta protocol, no
+  leader-elected full vault.
+- Divergence becomes normal, so conflict handling is part of the product, not
+  an edge case (and is the open decision of this ADR).
+- Notes are stored in the browser for as long as they are cached or dirty;
+  the threat model (`docs/threat-model.md`) needs a browser-at-rest section
+  (#158, #162).
+- A single note's server state can advance while the browser holds an older
+  `baseSha`; the 412 path is the only place it is reconciled.
+- The server gains one optional header and a small bounded table of operation
+  ids; requests without it are unchanged.
+- `web/lib` coverage gate and `-race` Go tests apply to all of it.
+
+## Alternatives considered
+
+- **Stay online-only (ADR 0001).** Cheapest; but offline is read-only, the
+  crash pad is the only buffer, and mobile and flaky networks are the stated
+  reason to revisit. Rejected by #148.
+- **Full local-first replica.** The browser holds the whole vault, with a
+  delta protocol, batch `/sync`, and leader election. Large, duplicates the
+  server's index, and conflicts with "files on disk are the source of truth",
+  encrypted notebooks and the quota of mobile browsers. ADR 0001's rejection
+  stands for this variant.
+- **CRDT notes (for example Yjs).** Merges without conflicts but changes the
+  storage model: notes are plain markdown files edited by other tools and
+  committed to git, so the document would need a parallel CRDT state that can
+  diverge from the file. Heavy dependency and server component for a
+  single-user tool. Rejected; diff3 on plain text is the extension path.
+- **Last-writer-wins / force overwrite on replay.** Simple; silently loses
+  data. Rejected by the invariant.
+- **Outbox in localStorage.** Synchronous, 5 MB, no transactions, no index.
+  Rejected; the crash pad is migrated away from it.
+- **Background Sync as the only trigger.** Not available on every browser;
+  used as an additional, feature-detected trigger only.
+
+## Downstream tickets
+
+| Ticket | Section it implements |
+| --- | --- |
+| #149 | this ADR |
+| #150 | Data model: stores, schema versioning, quota, crash pad import |
+| #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing |
+| #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules |
+| #153 | Sync engine rules; Tab safety |
+| #154 | Conflict handling (blocked on #175; proposed) |
+| #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
+| #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
+| #157 | Exclusions: deferred, out of v1 |
+| #158 | Exclusions (encrypted and locked notebooks); Local data at rest (proposed) |
+| #159 | Decision 3 and 4 (`Idempotency-Key`, retention, no change cursor) |
+| #160 | Service worker upgrade safety |
+| #161 | Tested end to end across all sections (Playwright); depends on #160 |
+| #162 | Documentation (README, architecture, api, ui-guide, threat-model) of all sections |
+| #175 | Conflict handling: the decision this ADR waits for |
+
+Scope changes forced on tickets: #154 stays blocked on #175 and its
+acceptance criteria follow the owner's decision there (the three-way-merge
+criteria apply only if diff3 is adopted); #158 implements the at-rest
+mechanism the owner decides (proposed above), and its "optional" and "out of scope" lines are
+superseded by the owner's decision on #158; #159 is limited to
+`Idempotency-Key` handling (no change cursor); #160 changes `skipWaiting()`
+behaviour; #157 is deferred.
+
+## Open questions
+
+1. **Conflict strategy (#175):** conflict copy, diff3, or both. Proposed: copy
+   first, diff3 as an extension. Owner decision pending; blocks #154. Also
+   open there: merge library versus in-house diff3, resolution UI shape.
+2. **At-rest mechanism (#158):** is the proposed non-extractable AES-GCM key
+   in IndexedDB, wiped on sign-out, acceptable given that it does not stop a
+   copy of the profile files? Is a stronger variant wanted (a passphrase
+   wrapper, i.e. a key derived from a user secret, at the price of a prompt on
+   every cold start)? Paths sealed (proposed) or a keyed hash of the path as
+   store key? Which index fields stay in clear?
+3. **Rename-edit:** follow a remote rename through the note id, or treat as
+   edit-delete (proposed)?
+4. **Service-worker cache at rest:** sign-out already wipes the read cache.
+   Should a plain-notebook delete and a session expiry without sign-out wipe
+   it as well, or is that accepted as server-served content?
+5. **Idempotency retention:** 7 days proposed; configurable? Maximum body
+   size stored with the first result?
+6. **Quota policy numbers:** eviction threshold for clean cached copies, and
+   whether to warn before dirty data approaches the quota.
+7. **`skipWaiting()` change (#160):** wait for replay end, or prompt the user
+   in every case?
+8. **Folders:** rename or delete of a folder with unsynced children: queue as
+   one operation or expand to per-note operations?
+9. **Deferred:** offline attachment upload (#157) to a later version; a
+   change feed and a full replica not planned.

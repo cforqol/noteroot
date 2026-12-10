@@ -643,7 +643,9 @@ cache* is `caches.delete('noteroot-offline-v1')` from the page — Cache
 Storage is shared with the worker, so no message round-trip is needed.
 Cross-origin requests (the CDN-loaded highlight.js and Mermaid) are not
 handled by the worker at all. This is a read cache, not a replica: no
-outbox, no offline writes, ADR 0001 unchanged.
+outbox, no offline writes today. [ADR 0009](adr/0009-offline-editing-and-sync.md)
+supersedes ADR 0001 and designs offline editing (#149; implementation
+#150-#162), which this section describes only once it lands.
 
 **Connectivity and cache-status indicators (#119)** — two read-only UI
 additions on top of the above, no server changes. A persistent dot by the

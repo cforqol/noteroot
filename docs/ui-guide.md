@@ -723,7 +723,7 @@ offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
 
 What you have already read stays readable without a connection, **read-only**.
 Nothing is edited, queued or synced offline — the server stays the only place
-a write can land (ADR 0001).
+a write can land (today; offline editing is designed, not built: ADR 0009).
 
 - **What is kept**: the app itself, the notebook list and — every time you
   open them while online — a note, its notebook's folder tree, tags and folder
