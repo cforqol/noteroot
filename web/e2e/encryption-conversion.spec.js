@@ -114,7 +114,9 @@ function filesUnder(dir) {
   return out;
 }
 const notGit = (p) => !p.split('/').includes('.git');
-const filesContaining = (dir, text) => filesUnder(dir).filter(notGit).filter((p) => readFileSync(p).includes(text));
+// SQLite's -shm/-wal files may vanish between the listing and the read: skip them.
+const readIfThere = (p) => { try { return readFileSync(p); } catch (e) { if (e.code === 'ENOENT') return Buffer.alloc(0); throw e; } };
+const filesContaining = (dir, text) => filesUnder(dir).filter(notGit).filter((p) => readIfThere(p).includes(text));
 const vaultFiles = () => filesUnder(join(nbDir(), 'vault')).filter(notGit).filter((p) => !p.endsWith('.nr-manifest'));
 const blobFiles = () => filesUnder(join(nbDir(), '.notebook', 'resources'));
 
