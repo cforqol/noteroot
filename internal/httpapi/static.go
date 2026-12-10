@@ -67,6 +67,9 @@ func StaticHandler(fsys fs.FS) http.Handler {
 		}
 		w.Header().Set("ETag", tag)
 		w.Header().Set("Cache-Control", "no-cache")
+		if name == "manifest.json" {
+			w.Header().Set("Content-Type", "application/manifest+json")
+		}
 		if etagMatches(r.Header.Get("If-None-Match"), tag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
