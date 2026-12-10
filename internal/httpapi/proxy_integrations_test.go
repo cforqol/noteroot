@@ -35,7 +35,7 @@ func newServerWithInteg(t *testing.T, karakeepSrv, slinkSrv *httptest.Server) *S
 		cfg.SlinkURL = slinkSrv.URL
 		cfg.SlinkKey = "sl-test-key"
 	}
-	return New(cfg, newTestLogger(), reg)
+	return stopBackgroundOnCleanup(t, New(cfg, newTestLogger(), reg))
 }
 
 func integGet(t *testing.T, s *Server, path string) *httptest.ResponseRecorder {
@@ -320,7 +320,7 @@ func newServerWithS3(t *testing.T, s3Srv *httptest.Server) *Server {
 		cfg.S3SecretKey = "secret"
 		cfg.S3PathStyle = true
 	}
-	return New(cfg, newTestLogger(), reg)
+	return stopBackgroundOnCleanup(t, New(cfg, newTestLogger(), reg))
 }
 
 // --- S3 test endpoint ---

@@ -90,7 +90,7 @@ func TestVaultError_storeIdentityRefusalsAre423WithStableCodes(t *testing.T) {
 				line["request_id"] != rec.Header().Get("X-Request-Id") || line["request_id"] == "" {
 				t.Errorf("log line = %v", line)
 			}
-			assertNoLeak(t, "log", buf.String(), "private-bucket", "s3.internal")
+			assertNoLeak(t, "log", string(lockedBytes(buf)), "private-bucket", "s3.internal")
 		})
 	}
 }

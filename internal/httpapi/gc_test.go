@@ -89,7 +89,7 @@ func newQuotaServer(t *testing.T, quotaBytes int64) *Server {
 		QuotaBytes: quotaBytes,
 		GCInterval: "999h",
 	}
-	return New(cfg, newTestLogger(), resourceFixture(t))
+	return stopBackgroundOnCleanup(t, New(cfg, newTestLogger(), resourceFixture(t)))
 }
 
 func TestQuota_uploadExceeds507(t *testing.T) {

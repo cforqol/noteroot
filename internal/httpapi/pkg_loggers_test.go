@@ -47,7 +47,7 @@ func TestNew_debugTracesReachTheServerLog(t *testing.T) {
 		S3Endpoint: f.srv.URL, S3Bucket: "testbucket", S3Region: "us-east-1",
 		S3AccessKey: "AKIDEXAMPLE", S3SecretKey: "SECRETKEY", S3PathStyle: true,
 	}
-	srv := New(cfg, l, notesFixture(t, map[string]string{"a.md": "about gardening"}))
+	srv := stopBackgroundOnCleanup(t, New(cfg, l, notesFixture(t, map[string]string{"a.md": "about gardening"})))
 
 	if rec := get(t, srv, "/n/work/search?q=gardening", nil); rec.Code != http.StatusOK {
 		t.Fatalf("search = %d: %s", rec.Code, rec.Body)
@@ -58,5 +58,5 @@ func TestNew_debugTracesReachTheServerLog(t *testing.T) {
 	}
 
 	assertLogged(t, buf, `"msg":"index: update"`, `"msg":"index: search"`, `"msg":"git"`, `"msg":"s3 request"`)
-	assertNoLeak(t, "debug log", buf.String(), "X-Amz-Signature", "AKIDEXAMPLE", "SECRETKEY", "gardening")
+	assertNoLeak(t, "debug log", string(lockedBytes(buf)), "X-Amz-Signature", "AKIDEXAMPLE", "SECRETKEY", "gardening")
 }

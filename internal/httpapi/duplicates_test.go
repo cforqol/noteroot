@@ -144,9 +144,7 @@ func TestDuplicates_lockedEncryptedNotebookAnswers423AndLogsNoNames(t *testing.T
 	if rec.Code != http.StatusLocked {
 		t.Fatalf("locked: %d %s", rec.Code, rec.Body)
 	}
-	capturedLogMu.Lock()
-	out := buf.String()
-	capturedLogMu.Unlock()
+	out := string(lockedBytes(buf))
 	if strings.Contains(out, "Alpha") || strings.Contains(out, "a.md") {
 		t.Errorf("log leaks names:\n%s", out)
 	}

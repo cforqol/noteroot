@@ -23,7 +23,7 @@ import (
 // the returned buffer.
 func captureServerLog(srv *Server) *bytes.Buffer {
 	var buf bytes.Buffer
-	srv.log = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv.log = slog.New(slog.NewJSONHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return &buf
 }
 
@@ -41,8 +41,8 @@ func assertNoLeak(t *testing.T, what, text string, secrets ...string) {
 func assertLogged(t *testing.T, buf *bytes.Buffer, wants ...string) {
 	t.Helper()
 	for _, w := range wants {
-		if !strings.Contains(buf.String(), w) {
-			t.Errorf("log missing %q: %s", w, buf)
+		if !strings.Contains(string(lockedBytes(buf)), w) {
+			t.Errorf("log missing %q: %s", w, lockedBytes(buf))
 		}
 	}
 }
@@ -97,7 +97,7 @@ func TestServerError_namesCausesTheClientCanActOn(t *testing.T) {
 	if rec.Code != http.StatusBadGateway || strings.TrimSpace(rec.Body.String()) != `{"error":"store failed"}` {
 		t.Errorf("status = %d body = %s", rec.Code, rec.Body)
 	}
-	assertNoLeak(t, "log", buf.String(), "SIGSECRET", "/bucket/key")
+	assertNoLeak(t, "log", string(lockedBytes(buf)), "SIGSECRET", "/bucket/key")
 	assertLogged(t, buf, "https://s3.example.com")
 }
 
@@ -140,7 +140,7 @@ func TestFetchResource_upstreamErrorRedactsURL(t *testing.T) {
 		t.Errorf("body = %s", rec.Body)
 	}
 	assertNoLeak(t, "response", rec.Body.String(), "TOPSECRET", "/private/report.pdf")
-	assertNoLeak(t, "log", buf.String(), "TOPSECRET", "/private/report.pdf")
+	assertNoLeak(t, "log", string(lockedBytes(buf)), "TOPSECRET", "/private/report.pdf")
 	assertLogged(t, buf, `"level":"WARN"`, "fetch resource: upstream error", `"notebook":"work"`, base)
 }
 
@@ -292,7 +292,7 @@ func TestImportVaultFailure(t *testing.T) {
 	if got := srv.importVaultFailure(r, "work", "read", "a.md", fmt.Errorf("a.md: %w", vault.ErrNotFile)); got != "read failed: "+vault.ErrNotFile.Error() {
 		t.Errorf("sentinel = %q", got)
 	}
-	if buf.Len() != 0 {
+	if len(lockedBytes(buf)) != 0 {
 		t.Errorf("a sentinel is the client's doing and must not be logged: %s", buf)
 	}
 	if got := srv.importVaultFailure(r, "work", "read", "a.md", errors.New("open /srv/data/x: permission denied")); got != "read failed" {
@@ -340,6 +340,7 @@ func TestProxyIntegrations_unreachableUpstreamRedactsURL(t *testing.T) {
 		SlinkKey:    "sl-test-key",
 	}
 	srv := New(cfg, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 	buf := captureServerLog(srv)
 
 	for _, c := range []struct{ name, path string }{
@@ -363,7 +364,7 @@ func TestProxyIntegrations_unreachableUpstreamRedactsURL(t *testing.T) {
 		t.Errorf("slink upload = %d: %s", rec.Code, rec.Body)
 	}
 	assertLogged(t, buf, "karakeep proxy: upstream error", "slink proxy: upstream error", host)
-	assertNoLeak(t, "log", buf.String(), "PATHSECRET", "/tenant")
+	assertNoLeak(t, "log", string(lockedBytes(buf)), "PATHSECRET", "/tenant")
 }
 
 func TestFailExportJob_markerIsClientSafe(t *testing.T) {

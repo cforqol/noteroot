@@ -37,10 +37,10 @@ func TestLoginThrottle_blocksAfterFiveFailuresEvenWithTheRightPassword(t *testin
 	if len(rec.Result().Cookies()) != 0 {
 		t.Fatal("a throttled attempt got a session")
 	}
-	if !strings.Contains(buf.String(), "auth login throttled") {
-		t.Errorf("throttling not logged: %s", buf.String())
+	if !strings.Contains(string(lockedBytes(buf)), "auth login throttled") {
+		t.Errorf("throttling not logged: %s", string(lockedBytes(buf)))
 	}
-	if strings.Contains(buf.String(), testLoginPass) {
+	if strings.Contains(string(lockedBytes(buf)), testLoginPass) {
 		t.Error("password in log")
 	}
 	// Someone else is not affected by this client's failures.

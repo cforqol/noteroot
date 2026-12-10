@@ -159,9 +159,7 @@ func TestIndexCache_droppedBuildIsNotLoggedAsAFailure(t *testing.T) {
 	waitFor(t, g.reached)
 	go func() { time.Sleep(30 * time.Millisecond); close(g.release) }()
 	f.c.drop("work")
-	capturedLogMu.Lock()
-	out := append([]byte(nil), buf.Bytes()...)
-	capturedLogMu.Unlock()
+	out := lockedBytes(buf)
 	if bytes.Contains(out, []byte(`"level":"ERROR"`)) || !bytes.Contains(out, []byte("index build cancelled")) {
 		t.Errorf("log:\n%s", out)
 	}

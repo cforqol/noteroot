@@ -309,6 +309,13 @@ func (w lockedWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
+// lockedBytes returns a copy of the buffer taken under the writer's lock.
+func lockedBytes(buf *bytes.Buffer) []byte {
+	capturedLogMu.Lock()
+	defer capturedLogMu.Unlock()
+	return bytes.Clone(buf.Bytes())
+}
+
 func resetCapturedLog(buf *bytes.Buffer) {
 	capturedLogMu.Lock()
 	defer capturedLogMu.Unlock()
@@ -316,7 +323,7 @@ func resetCapturedLog(buf *bytes.Buffer) {
 }
 
 func lastLine(buf *bytes.Buffer) map[string]any {
-	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	lines := bytes.Split(bytes.TrimSpace(lockedBytes(buf)), []byte("\n"))
 	m := map[string]any{}
 	_ = json.Unmarshal(lines[len(lines)-1], &m)
 	return m
@@ -375,7 +382,7 @@ func TestLog_panicStillProducesRequestLineAs500(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/n/x/note", nil))
 
 	var req, pan map[string]any
-	for _, ln := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+	for _, ln := range bytes.Split(bytes.TrimSpace(lockedBytes(buf)), []byte("\n")) {
 		m := map[string]any{}
 		_ = json.Unmarshal(ln, &m)
 		switch m["msg"] {
@@ -432,8 +439,8 @@ func TestVaultError_logsOnlyUnexpectedFailures(t *testing.T) {
 	req.SetPathValue("slug", "work")
 	rec := httptest.NewRecorder()
 	s.vaultError(rec, req, vault.ErrNotFound)
-	if rec.Code != 404 || buf.Len() != 0 {
-		t.Errorf("sentinel: code=%d logged=%q", rec.Code, buf.String())
+	if rec.Code != 404 || len(lockedBytes(buf)) != 0 {
+		t.Errorf("sentinel: code=%d logged=%q", rec.Code, lockedBytes(buf))
 	}
 	rec = httptest.NewRecorder()
 	s.vaultError(rec, req, errors.New("write /secret/abs/path: no space left on device"))

@@ -125,7 +125,7 @@ func newS3Server(t *testing.T, reg *notebooks.Registry, f *s3Fake, mutate func(*
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	srv := New(cfg, newTestLogger(), reg)
+	srv := stopBackgroundOnCleanup(t, New(cfg, newTestLogger(), reg))
 	// The start probe (#236) writes and removes its own objects: let it end
 	// and forget its puts, so a test counts only what it caused.
 	srv.encWG.Wait()

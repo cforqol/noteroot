@@ -17,9 +17,7 @@ import (
 func reqLine(t *testing.T, buf *bytes.Buffer, path string) map[string]any {
 	t.Helper()
 	// A background index build may still be logging into buf.
-	capturedLogMu.Lock()
-	snapshot := append([]byte(nil), buf.Bytes()...)
-	capturedLogMu.Unlock()
+	snapshot := lockedBytes(buf)
 	for _, l := range bytes.Split(bytes.TrimSpace(snapshot), []byte("\n")) {
 		m := map[string]any{}
 		if json.Unmarshal(l, &m) == nil && m["msg"] == "req" && m["path"] == path {
@@ -37,7 +35,7 @@ func loggedServer(t *testing.T, mode config.AuthMode, reg *notebooks.Registry) (
 	}
 	l, buf := captureLogger()
 	cfg := config.Config{DataDir: filepath.Join(t.TempDir(), "data"), ListenAddr: ":0", LogLevel: "debug", AuthMode: mode}
-	return New(cfg, l, reg), buf
+	return stopBackgroundOnCleanup(t, New(cfg, l, reg)), buf
 }
 
 // The request log names a user only when the Auth middleware accepted
@@ -128,7 +126,7 @@ func TestRequestLog_integration_identity(t *testing.T) {
 		if line["user"] != "token:ci" {
 			t.Errorf("user = %v, want token:ci", line["user"])
 		}
-		if strings.Contains(buf.String(), tok.Token) {
+		if strings.Contains(string(lockedBytes(buf)), tok.Token) {
 			t.Error("the bearer token itself reached the log")
 		}
 	})

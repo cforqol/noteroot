@@ -295,6 +295,7 @@ func TestNew_uploadTimeoutOverride(t *testing.T) {
 		UploadTimeout: "15m",
 	}
 	srv := New(cfg, newTestLogger(), openTestRegistry(t))
+	stopBackgroundOnCleanup(t, srv)
 	if srv.uploadTimeout != 15*time.Minute {
 		t.Errorf("uploadTimeout = %v, want 15m", srv.uploadTimeout)
 	}
@@ -308,6 +309,7 @@ func TestNew_uploadTimeoutInvalidFallsBackToDefault(t *testing.T) {
 		UploadTimeout: "not a duration",
 	}
 	srv := New(cfg, newTestLogger(), openTestRegistry(t))
+	stopBackgroundOnCleanup(t, srv)
 	if srv.uploadTimeout != 5*time.Minute {
 		t.Errorf("uploadTimeout = %v, want 5m fallback", srv.uploadTimeout)
 	}

@@ -60,7 +60,7 @@ func newLoginServer(t testing.TB, mutate func(*config.Config)) (*Server, *bytes.
 		mutate(&cfg)
 	}
 	var buf bytes.Buffer
-	return New(cfg, slog.New(slog.NewJSONHandler(&buf, nil)), reg), &buf
+	return stopBackgroundOnCleanup(t, New(cfg, slog.New(slog.NewJSONHandler(lockedWriter{&buf}, nil)), reg)), &buf
 }
 
 func do(srv *Server, method, path, body string, hdr map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -327,7 +327,7 @@ func TestLogin_logsOutcomesWithoutSecrets(t *testing.T) {
 	do(srv, http.MethodPost, "/api/v1/auth/login", loginBody("typed-by-mistake", "my secret passphrase"), nil)
 	ck := signIn(t, srv)
 	do(srv, http.MethodPost, "/api/v1/auth/logout", "", nil, ck)
-	out := buf.String()
+	out := string(lockedBytes(buf))
 	for _, want := range []string{"auth login failed", "auth login ok", "auth logout", `"request_id"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log missing %q", want)

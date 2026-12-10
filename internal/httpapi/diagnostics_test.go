@@ -182,6 +182,7 @@ func TestDiagnostics_degradesGracefullyWhenStateDBUnreadable(t *testing.T) {
 	srv := New(config.Config{
 		DataDir: t.TempDir(), ListenAddr: ":0", LogLevel: "info", AuthMode: config.AuthNone,
 	}, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	rec := postDiagnostics(t, srv, "work")
 	if rec.Code != http.StatusOK {
@@ -213,6 +214,7 @@ func TestAdminHealth_degradesGracefullyWhenStateDBUnreadable(t *testing.T) {
 	srv := New(config.Config{
 		DataDir: t.TempDir(), ListenAddr: ":0", LogLevel: "info", AuthMode: config.AuthNone,
 	}, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	rec := getAdminHealth(t, srv, nil)
 	if rec.Code != http.StatusOK {
@@ -241,6 +243,7 @@ func TestDiagnostics_breakerGuarded(t *testing.T) {
 		BreakerCooldown:  "1h",
 	}
 	srv := New(cfg, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	if rec := get(t, srv, "/n/bad/search?q=x", nil); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("priming failure status = %d, want 500", rec.Code)

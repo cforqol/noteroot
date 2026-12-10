@@ -787,6 +787,7 @@ func TestNew_withTheOptInAnEmptyCacheIsFilledInTheBackground(t *testing.T) {
 	putNoteReq(t, srv, "boot.md", "# boot")
 	wipeCache(t, srv)
 	second := New(srv.cfg, newTestLogger(), srv.reg)
+	stopBackgroundOnCleanup(t, second)
 	t.Cleanup(func() { _ = second.Shutdown(context.Background()) })
 	nb, _ := srv.reg.Get("work")
 	deadline := time.Now().Add(10 * time.Second)
