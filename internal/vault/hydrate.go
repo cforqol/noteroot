@@ -237,6 +237,15 @@ func (t *Trash) Hydrate() (HydrateResult, error) {
 // set the cached file is replaced, unless a concurrent write already made it
 // readable again.
 func (v *Vault) refill(clean string, idx *NameIndex, damaged bool) (string, error) {
+	mu := v.stripe(clean)
+	mu.Lock()
+	defer mu.Unlock()
+	return v.refillHeld(clean, idx, damaged)
+}
+
+// refillHeld is refill for a caller that already holds the stripe of clean
+// (an opaque rename holds those of all the notes it moves).
+func (v *Vault) refillHeld(clean string, idx *NameIndex, damaged bool) (string, error) {
 	rm := v.remote
 	id, rel := "", clean
 	if idx != nil {
@@ -250,9 +259,6 @@ func (v *Vault) refill(clean string, idx *NameIndex, damaged bool) (string, erro
 	if err != nil {
 		return "", err
 	}
-	mu := v.stripe(clean)
-	mu.Lock()
-	defer mu.Unlock()
 	parent, err := v.resolveParent(rel)
 	if err != nil {
 		return "", err

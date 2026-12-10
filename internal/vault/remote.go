@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/objstore"
 )
 
@@ -42,6 +44,16 @@ type boundRemote struct {
 	*Remote
 	ctx     context.Context
 	timeout time.Duration
+	// headersSeen remembers, per note id, the store object whose sealed
+	// header a reconcile pass already compared with the name index, so an
+	// unchanged object is not fetched again (#300).
+	headersSeen sync.Map // id -> seenObject
+}
+
+// seenObject identifies a store object version by what the listing reports.
+type seenObject struct {
+	size int64
+	mod  time.Time
 }
 
 // WithRemote returns a vault whose note writes reach r before the local
@@ -285,6 +297,46 @@ func (r *boundRemote) get(key string) ([]byte, error) {
 	}
 	report(slog.LevelDebug, "vault: durable get", "bytes", len(b))
 	return b, nil
+}
+
+// header reads the sealed header of an object and stops: the body is not
+// read and the connection is closed, so a pass over many notes costs a few
+// hundred bytes per note instead of the notes themselves. A missing object is
+// objstore.ErrNotFound; an object that is not a sealed file of this key is
+// the crypt error.
+func (r *boundRemote) header(key string, k crypt.Key) (crypt.Meta, error) {
+	if err := r.use(); err != nil {
+		return crypt.Meta{}, err
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, r.timeout)
+	defer cancel()
+	rc, err := r.Store.Get(ctx, key)
+	if err != nil {
+		_, err = r.getFailed(err)
+		return crypt.Meta{}, err
+	}
+	defer func() { _ = rc.Close() }()
+	fr := &failReader{r: rc}
+	m, err := crypt.ReadMeta(fr, k)
+	if fr.err != nil {
+		_, err = r.getFailed(fr.err)
+	}
+	return m, err
+}
+
+// failReader remembers a read error that is not the end of the data, so a
+// transfer failure is told from an object that is not a sealed file.
+type failReader struct {
+	r   io.Reader
+	err error
+}
+
+func (f *failReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && err != io.EOF {
+		f.err = err
+	}
+	return n, err
 }
 
 // maxObject bounds one fetched object: a note, a sealed note or a trash

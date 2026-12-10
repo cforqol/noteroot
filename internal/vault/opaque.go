@@ -215,6 +215,9 @@ func resealWithPath(abs string, k crypt.Key, newPath string) error {
 
 // renameOpaque is Rename for a note the index knows.
 func (v *Vault) renameOpaque(idx *NameIndex, src, dst string) error {
+	// the paths stay locked from the header put to the saved index, as in a
+	// plain rename: a reconcile pass aligning headers waits for them (#300)
+	defer v.lockPair(src, dst)()
 	if v.legacyExists(dst) {
 		return ErrConflict
 	}
@@ -377,9 +380,12 @@ func (v *Vault) renameDirOpaque(idx *NameIndex, src, dst string) error {
 	}
 	moved := notesUnder(idx, src)
 	pairs := make([][2]string, len(moved))
+	var all []string
 	for i, p := range moved {
 		pairs[i] = [2]string{p, dst + p[len(src):]}
+		all = append(all, pairs[i][0], pairs[i][1])
 	}
+	defer v.lockPaths(all)()
 	undo, err := v.putResealed(idx, pairs)
 	if err != nil {
 		return err
