@@ -399,7 +399,8 @@ test('phone viewport: tree is a drawer, status bar compacts, no horizontal scrol
 
   await page.click('#treebtn');
   await expect(page.locator('#sidebar')).toBeInViewport();
-  await page.locator('.tree-scrim').click({ position: { x: 360, y: 400 } });
+  // Full width (#296): the scrim lies under the drawer, so close with the button.
+  await page.click('#treebtn');
   await expect(page.locator('#sidebar')).not.toBeInViewport();
 
   await expect(page.locator('#sb-mode')).toBeVisible();
@@ -435,9 +436,17 @@ test('phone viewport: right-placed drawer slides in from the right', async ({ pa
   const sidebar = page.locator('#sidebar');
   // Open on landing: flush with the right edge once the slide-in settles.
   await expect.poll(async () => (await sidebar.boundingBox()).x + (await sidebar.boundingBox()).width).toBeCloseTo(375, 0);
-  expect((await sidebar.boundingBox()).x).toBeGreaterThan(0);
-  // Closed: parked fully off-canvas to the right.
-  await page.locator('.tree-scrim').click({ position: { x: 20, y: 400 } });
+  // Full width on phones (#296): the drawer covers the scrim, so nothing is closed by tapping it.
+  await expect.poll(async () => (await sidebar.boundingBox()).x).toBe(0);
+  const hit = await page.evaluate(() => document.elementFromPoint(360, 400).closest('#sidebar') !== null);
+  expect(hit).toBe(true);
+  // Closed via the tree button: parked fully off-canvas to the right.
+  await page.click('#treebtn');
+  await expect.poll(async () => (await sidebar.boundingBox()).x).toBeGreaterThanOrEqual(375);
+  // Reopen, then close via Escape.
+  await page.click('#treebtn');
+  await expect.poll(async () => (await sidebar.boundingBox()).x).toBe(0);
+  await page.keyboard.press('Escape');
   await expect.poll(async () => (await sidebar.boundingBox()).x).toBeGreaterThanOrEqual(375);
 });
 

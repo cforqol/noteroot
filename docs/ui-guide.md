@@ -691,7 +691,8 @@ offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
 - **Sidebar placement** (settings): left, right, or hidden. ☰ hides the sidebar and
   brings it back on the side it was on.
 - **Phones (≤ 720 px)**: the sidebar is a slide-in drawer (from the side chosen in
-  settings) opened with ☰ and closed by choosing a note or tapping outside it.
+  settings) opened with ☰. It covers the full viewport width (#296), so there
+  is no outside area to tap: close it with ☰, **Esc**, or by opening a note.
   The app opens on the note list. The status bar drops characters,
   paragraphs and reading time. Row actions (⋯) are always visible on touch.
   Also on phones (#83):
@@ -708,6 +709,11 @@ offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
     (debounced, same search endpoint as the dialog); choosing a hit opens the
     note and closes the drawer. The top-bar 🔍 button and its dialog still
     work. The box is hidden on wider windows.
+  - The note path in the read-mode action bar is visually hidden but stays
+    available to screen readers (#297).
+  - The notebook selector and the new-note and download carets share one size
+    token, `--dropdown-size` (#298): at least 44×44 px on phones and touch
+    (coarse pointer) devices, at least 28 px high on desktop.
   - The in-app help states that split view is desktop-only (#147).
   - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
     dropdown (`#noteactionsbtn`). On wider windows they are separate buttons

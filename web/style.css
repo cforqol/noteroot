@@ -194,6 +194,12 @@ header.topbar .topbar-hidden { display: none !important; }
 /* Notebook selector */
 #notebooks { max-width: 220px; min-width: 0; }
 
+/* One size for the dropdown controls: notebook select and the two carets (#298) */
+:root { --dropdown-size: 28px; }
+@media (max-width: 720px), (pointer: coarse) { :root { --dropdown-size: 44px; } }
+#notebooks, .btn.small.split-main, .btn.small.split-caret { box-sizing: border-box; min-height: var(--dropdown-size); }
+.btn.small.split-caret { min-width: var(--dropdown-size); font-size: 16px; }
+
 /* Main search input */
 #q { width: 260px; background: var(--subtle); }
 #q:focus { background: var(--surface); }
@@ -1224,7 +1230,7 @@ body.offline .online-dot { background: var(--danger); }
   main, body[data-tree] main { grid-template-columns: minmax(0, 1fr); }
   #sidebar, body[data-tree] #sidebar {
     display: flex; position: absolute; top: 0; bottom: 0; left: 0; z-index: 60;
-    width: min(86vw, 320px); border-right: 1px solid var(--line); border-left: 0;
+    width: 100%; border-right: 1px solid var(--line); border-left: 0;
     transform: translateX(-100%); transition: transform 0.18s ease;
     box-shadow: 0 0 24px rgba(0, 0, 0, 0.3);
   }
@@ -1233,6 +1239,12 @@ body.offline .online-dot { background: var(--danger); }
     transform: translateX(100%);
   }
   body.tree-open #sidebar { transform: none; }
+  /* the path gives its room to the buttons; still read by assistive tech (#297) */
+  #note-bar { position: relative; }
+  #note-bar #note-path {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
   body.tree-open .tree-scrim {
     display: block; position: absolute; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.4);
   }
