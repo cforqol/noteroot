@@ -121,3 +121,60 @@ func TestS3PutMidwayFailureLeavesNothing(t *testing.T) {
 		t.Fatalf("object visible after failed put: %v", f.Keys())
 	}
 }
+
+// A store that is down fails before the body is read; that is an outage
+// (typed unavailable), not a short caller body (#282). A body that really is
+// shorter than declared stays an untyped caller error.
+func TestS3PutWhileTheStoreIsDownIsUnavailable(t *testing.T) {
+	f := objstoretest.NewFakeS3("bkt")
+	s := newS3(t, f)
+	f.Close()
+	ctx := context.Background()
+	for name, err := range map[string]error{
+		"put":           s.Put(ctx, "k", bytes.NewReader([]byte("abc")), 3),
+		"put-if-absent": s.PutIfAbsent(ctx, "k", bytes.NewReader([]byte("abc")), 3),
+	} {
+		if !errors.Is(err, objstore.ErrUnavailable) {
+			t.Errorf("%s with the store down = %v, want ErrUnavailable", name, err)
+		}
+	}
+}
+
+func TestS3PutShortBodyIsACallerError(t *testing.T) {
+	f := objstoretest.NewFakeS3("bkt")
+	defer f.Close()
+	s := newS3(t, f)
+	err := s.Put(context.Background(), "k", bytes.NewReader([]byte("ab")), 5)
+	if err == nil || errors.Is(err, objstore.ErrUnavailable) || errors.Is(err, objstore.ErrTimeout) {
+		t.Fatalf("short body = %v, want an untyped caller error", err)
+	}
+}
+
+// A caller whose own stream fails (an aborted upload) says nothing about the
+// store: it must not be typed as an outage that could flip a healthy store
+// read-only (#282).
+type failingReader struct{ n int }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.n > 0 {
+		f.n--
+		p[0] = 'x'
+		return 1, nil
+	}
+	return 0, errors.New("client went away")
+}
+
+func TestS3PutCallerStreamFailureIsNotAnOutage(t *testing.T) {
+	f := objstoretest.NewFakeS3("bkt")
+	defer f.Close()
+	s := newS3(t, f)
+	ctx := context.Background()
+	for name, err := range map[string]error{
+		"put":           s.Put(ctx, "k", &failingReader{n: 2}, 10),
+		"put-if-absent": s.PutIfAbsent(ctx, "k2", &failingReader{n: 2}, 10),
+	} {
+		if err == nil || errors.Is(err, objstore.ErrUnavailable) || errors.Is(err, objstore.ErrTimeout) {
+			t.Errorf("%s with a failing caller stream = %v, want an untyped caller error", name, err)
+		}
+	}
+}

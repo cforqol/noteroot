@@ -29,14 +29,30 @@ type Store struct{ c *resources.S3Store }
 func New(c *resources.S3Store) *Store { return &Store{c: c} }
 
 type countingReader struct {
-	r io.Reader
-	n int64
+	r      io.Reader
+	n      int64
+	eof    bool // the source ended
+	failed bool // the source itself returned an error
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	switch {
+	case err == io.EOF:
+		c.eof = true
+	case err != nil:
+		c.failed = true
+	}
 	return n, err
+}
+
+// callerFault reports a body the caller could not deliver: it ended before
+// the declared size or its own stream failed. A body not read to its end
+// without a source error means the transport failed first (a store that is
+// down), which is the store's failure and not the caller's (#282).
+func (c *countingReader) callerFault(size int64) bool {
+	return c.failed || (c.eof && c.n != size)
 }
 
 func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64) error {
@@ -49,7 +65,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64) er
 	cr := &countingReader{r: io.LimitReader(r, size)}
 	err := s.c.PutObject(ctx, key, cr, size, "application/octet-stream")
 	if err != nil {
-		if cr.n != size {
+		if cr.callerFault(size) {
 			return fmt.Errorf("objstore: body is %d bytes, declared %d", cr.n, size)
 		}
 		return mapS3Err("put", err)
@@ -70,7 +86,7 @@ func (s *Store) PutIfAbsent(ctx context.Context, key string, r io.Reader, size i
 	if err == nil {
 		return nil
 	}
-	if cr.n != size {
+	if cr.callerFault(size) {
 		return fmt.Errorf("objstore: body is %d bytes, declared %d", cr.n, size)
 	}
 	var se *resources.StatusError

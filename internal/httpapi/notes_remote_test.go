@@ -578,7 +578,10 @@ func TestTrashHandlers_aStoreThatWentDownAnswers503AndKeepsTheEntries(t *testing
 		{http.MethodPost, "/n/work/trash/purge?all=1"},
 	} {
 		rr := httpDo(t, srv, c.method, c.url, "", nil)
-		if rr.Code != http.StatusServiceUnavailable {
+		// Failed calls count against the store's health: after a few, the
+		// store is read-only (#231) and the answer is the 423 of that mode.
+		readOnly := rr.Code == http.StatusLocked && strings.Contains(rr.Body.String(), "storage_read_only")
+		if rr.Code != http.StatusServiceUnavailable && !readOnly {
 			t.Errorf("%s %s: status %d %s", c.method, c.url, rr.Code, rr.Body)
 		}
 		if strings.Contains(rr.Body.String(), f.URL) {

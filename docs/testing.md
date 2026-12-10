@@ -60,6 +60,14 @@ tree. A stale binary silently tests old code, so rebuild after every Go
 change. Each encryption and login spec starts its own server on its own port,
 so specs do not share state.
 
+The read-only storage banner (#282, `web/e2e/storage-readonly-banner.spec.js`)
+starts the server with `NOTEROOT_S3_NOTES` and `NOTEROOT_S3_PROBE_SECONDS=1`
+(app on port 18900, in-process fake S3 on 18910, which the spec takes down and
+brings back). It checks that the banner (`role="status"`, `aria-live="polite"`)
+is hidden while healthy, appears after failed saves with the store down, that
+the editor keeps the text and keyboard focus, and that the banner clears by
+itself when the store returns and the typed text reaches the store.
+
 ## Name-leak sweep
 
 An encrypted notebook must expose only ids, the sealed manifest and hashes on

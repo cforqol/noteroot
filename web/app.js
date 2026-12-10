@@ -4821,6 +4821,10 @@ async function saveAndCloseEditor() {
   // wherever the note actually ended up.
   const ok = await flushEditor(true);
   if (!ok && editing?.scratch) return; // Save cancelled: the scratchpad stays open
+  // A failed save (storage read-only, a conflict, the network) keeps the
+  // editor and what was typed (#282); only a Vim that already quit cannot
+  // stay: its text is in the draft pad, offered when the note is reopened.
+  if (!ok && editing && !(editing.mode === "vim" && !editing.editor?.running)) return;
   const saved = scratchSavedPath;
   scratchSavedPath = null;
   const path = saved || (editing && editing.path);
