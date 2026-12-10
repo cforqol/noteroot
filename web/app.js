@@ -3992,7 +3992,8 @@ async function saveNoteContent(content, manual, checkRename = manual) {
 async function applyFixedContent(ed, sent) {
   if (ed.mode === "vim" && ed.editor) {
     try {
-      await ed.editor.replace(sent);
+      // Restarting Vim drops keystrokes: wait for a typing pause (#287).
+      ed.editor.replaceWhenIdle(sent);
     } catch (e) {
       // Vim unavailable: the file is still saved correctly below, but
       // the live buffer and the file can now disagree until the note

@@ -25,6 +25,8 @@ import { splitFrontmatter } from './frontmatter.js';
 export const READY_TIMEOUT_MS = 20000;
 export const READ_TIMEOUT_MS = 4000;
 export const QUIT_GRACE_MS = 1000;
+/** Typing pause that must pass before a deferred restart of Vim (#287). */
+export const REPLACE_IDLE_MS = 1500;
 export const READ_COMMAND = 'silent noautocmd update | silent export';
 /** Settle time before a container resize is pushed to Vim. */
 export const RESIZE_DEBOUNCE_MS = 100;
@@ -35,6 +37,19 @@ function frontmatterLines(text) {
   if (!sp.ok) return 0;
   const head = sp.head + sp.block + sp.close;
   return head.split('\n').length - (head.endsWith('\n') ? 1 : 0);
+}
+
+/**
+ * `live` with its leading frontmatter block swapped for the one in `fixed`,
+ * unless the user edited that block since `base` was written: then it wins.
+ */
+function withHeaderOf(live, fixed, base) {
+  const f = splitFrontmatter(fixed);
+  if (!f.ok) return live;
+  const l = splitFrontmatter(live);
+  const b = splitFrontmatter(base);
+  if (l.ok !== b.ok || (l.ok && l.block !== b.block)) return live;
+  return f.head + f.block + f.close + (l.ok ? l.body : live);
 }
 
 /** Path of a note's buffer in Vim's in-memory filesystem. */
@@ -78,11 +93,11 @@ export class VimEditor {
     VimWasm, canvas, input, container = null, loading = null,
     workerScriptPath = '/vim/vim-worker.js', onFailure = () => {},
     readyTimeout = READY_TIMEOUT_MS, readTimeout = READ_TIMEOUT_MS,
-    resizeDebounce = RESIZE_DEBOUNCE_MS, getVimrc = () => '',
+    resizeDebounce = RESIZE_DEBOUNCE_MS, getVimrc = () => '', replaceIdle = REPLACE_IDLE_MS,
   }) {
     Object.assign(this, {
       VimWasm, canvas, input, container, loading, workerScriptPath, onFailure,
-      readyTimeout, readTimeout, resizeDebounce, getVimrc,
+      readyTimeout, readTimeout, resizeDebounce, getVimrc, replaceIdle,
     });
     this.vim = null;
     this.file = null;
@@ -102,6 +117,10 @@ export class VimEditor {
     this.lastKey = '';
     this.wrote = false; // a write (`:w`, `:wq`) since the last keystroke
     this.quitIntent = false; // the last Enter ended a quit command
+    this.written = ''; // what Vim started with or last wrote: the buffer if nothing was typed since
+    this.deferred = null; // fixed content waiting for a typing pause (#287)
+    this.deferTimer = 0;
+    this.keySeq = 0; // counts keystrokes, to see typing during an async step
     this.onKeyCapture = (e) => this.trackQuit(e);
     this.onKey = () => this.dirtyCb?.();
     // A bare modifier keydown must never reach Vim. vim.wasm only drops
@@ -169,6 +188,7 @@ export class VimEditor {
     try {
       const rc = String(this.getVimrc() || '');
       const hasRc = rc.trim() !== '';
+      this.written = content;
       const files = { [this.file]: content };
       if (hasRc) files[VIMRC_PATH] = rc;
       await vim.start({ debug: false, files, cmdArgs: vimStartArgs(this.file, hasRc) });
@@ -285,6 +305,8 @@ export class VimEditor {
       return;
     }
     this.wrote = true;
+    this.written = text;
+    this.cancelDeferred(); // a newer write supersedes a pending header fix
     this.saveCb?.(text);
   }
 
@@ -332,6 +354,8 @@ export class VimEditor {
   /** Keystroke bookkeeping for quitIntent; every key also ends the "just wrote" state. */
   trackQuit(e) {
     if (this.MODIFIER_KEYS.has(e?.key)) return; // a bare Shift is no typing
+    this.keySeq++;
+    if (this.deferred !== null) this.armDeferred();
     this.wrote = false;
     this.quitIntent = false;
     const key = e?.key ?? '';
@@ -361,6 +385,7 @@ export class VimEditor {
       this.content = content;
       return;
     }
+    this.cancelDeferred();
     this.abortRead(new Error('buffer replaced'));
     this.stop();
     this.content = content;
@@ -369,6 +394,68 @@ export class VimEditor {
     } catch (err) {
       this.close();
       throw err;
+    }
+  }
+
+  /**
+   * Put the header fix of a save into the live buffer without losing what
+   * is typed meanwhile (#287). Restarting Vim drops keystrokes, so the
+   * restart waits until typing pauses and then keeps the live buffer,
+   * taking only the fixed frontmatter block from `content`.
+   */
+  replaceWhenIdle(content) {
+    if (this.wrote && this.quitIntent) { // Vim is leaving (#285)
+      this.content = content;
+      return;
+    }
+    this.deferred = content;
+    this.armDeferred();
+  }
+
+  armDeferred() {
+    clearTimeout(this.deferTimer);
+    this.deferTimer = setTimeout(() => this.runDeferred(), this.replaceIdle);
+  }
+
+  cancelDeferred() {
+    clearTimeout(this.deferTimer);
+    this.deferTimer = 0;
+    this.deferred = null;
+  }
+
+  async runDeferred() {
+    const fixed = this.deferred;
+    if (fixed === null || this.closed || !this.running) {
+      this.cancelDeferred();
+      return;
+    }
+    const base = this.written;
+    const seq = this.keySeq;
+    let live;
+    try {
+      live = await this.getContent();
+    } catch (err) {
+      // Never restart on a buffer that could not be read: typed text would go.
+      this.cancelDeferred();
+      console.warn('[vim] header fix skipped, the buffer could not be read', err);
+      return;
+    }
+    if (this.deferred !== fixed || this.closed) return; // replaced or closed meanwhile
+    if (this.keySeq !== seq) { // typing resumed while reading
+      this.armDeferred();
+      return;
+    }
+    this.cancelDeferred();
+    const target = live === base ? fixed : withHeaderOf(live, fixed, base);
+    if (target === live) return;
+    this.abortRead(new Error('buffer replaced'));
+    this.stop();
+    this.content = target;
+    try {
+      await this.boot(target);
+    } catch (err) {
+      this.close();
+      this.closeCb?.({ crashed: true, error: err });
     }
   }
 
@@ -414,6 +501,7 @@ export class VimEditor {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.cancelDeferred();
     this.input?.removeEventListener('keydown', this.onKey);
     this.input?.removeEventListener('keydown', this.onModifierOnly, { capture: true });
     this.input?.removeEventListener('keydown', this.onKeyCapture, { capture: true });

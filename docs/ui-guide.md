@@ -438,6 +438,15 @@ a note is open for editing. It swaps the live buffer between Vim (vim.wasm) and
 the plain textarea without saving or losing content. If Vim is not yet enabled
 in Settings → Editor, the button is disabled with a tooltip pointing there.
 
+After Vim's `:w`, the save's header fix (the frontmatter `updated` line) no
+longer restarts Vim at once (#287). `VimEditor.replaceWhenIdle`
+(`web/lib/vim-editor.js`) waits until 1.5 s pass without keystrokes, reads the
+live buffer and restarts Vim on it with only the fixed frontmatter block
+swapped in. The block stays as typed if the frontmatter was edited since; the
+restart is skipped if the buffer can't be read or a newer write came. Known
+limit: the restart resets Vim's mode, cursor and undo history, and keys typed
+during Vim's boot are lost.
+
 ## Edit toolbar: Copy, Paste and Table
 
 - **Copy** copies the selection, or the whole note when nothing is selected,

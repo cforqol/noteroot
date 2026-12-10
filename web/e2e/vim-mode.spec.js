@@ -385,3 +385,46 @@ test.describe('Vim :wq and :w (#285)', () => {
     await expect(page.locator('#editor')).toBeVisible();
   });
 });
+
+test.describe('Vim text typed after :w survives the header fix (#287)', () => {
+  for (const delay of [0, 300, 700]) {
+    test(`typing ${delay} ms after :w is kept`, async ({ page }) => {
+      const name = `late${delay}.md`;
+      await fetch(`${BASE}/n/e2enote/note?path=${name}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+        body: 'Plain body without a header.\n',
+      });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(BASE);
+      await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+      await page.selectOption('#notebooks', 'e2enote');
+      await page.waitForSelector('.node');
+      await page.click(`.node[data-path="${name}"]`);
+      await page.click('#editbtn');
+      await expect(page.locator('#vim-container')).toBeVisible({ timeout: 15000 });
+      await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+      await page.locator('#vim-input').focus();
+      await page.keyboard.type('Gofirst');
+      await page.keyboard.press('Escape');
+      await page.keyboard.type(':w');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(delay);
+      await page.keyboard.type('Gosecond');
+      await page.keyboard.press('Escape');
+      // let the deferred restart happen, then save and close
+      await expect(page.locator('#savestate')).toContainText('Saved', { timeout: 10000 });
+      // the header fix restarts Vim once typing paused (1.5 s); wait for the editor to be usable again
+      await page.waitForTimeout(3500);
+      await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+      await page.locator('#vim-input').focus();
+      await page.keyboard.type(':wq');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#editor')).toBeHidden({ timeout: 15000 });
+      const res = await fetch(`${BASE}/n/e2enote/raw?path=${name}`);
+      const text = await res.text();
+      expect(text).toContain('first');
+      expect(text).toContain('second');
+    });
+  }
+});
