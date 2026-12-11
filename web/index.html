@@ -95,7 +95,6 @@
         <span id="tags-caret" class="caret">▾</span><span>Tags</span>
       </button>
       <div id="tags-list" class="tags-list" role="list" aria-label="Tags"></div>
-      <button id="dup-open" type="button" class="btn small ghost dup-open">Find near-duplicate notes</button>
     </div>
     <div id="collections-section" class="collections-section sidebar-section" data-sidebar-section="collections" hidden>
       <div class="collections-header">
@@ -602,6 +601,10 @@
             <div class="setting-label">Import<small>A .tar.gz export (you see what changes first, attachments included) or .md files.</small></div>
             <button id="import-notes" class="btn">Import…</button>
             <input id="import-file" type="file" accept=".gz,.tgz,.zip,.tar,.md,.markdown,.txt,application/gzip,application/x-gzip,application/zip,application/x-zip-compressed,application/x-tar,text/markdown,text/plain" multiple hidden>
+          </div>
+          <div class="setting">
+            <div class="setting-label">Near-duplicate notes<small>Lists notes whose text is almost identical, such as an accidental copy, so you can review them. It does not find related or linked notes, and it changes nothing.</small></div>
+            <button id="dup-open" type="button" class="btn">Find near-duplicates…</button>
           </div>
           <div class="setting">
             <div class="setting-label">Server backup<small>A full snapshot (history and database), kept on the server.</small></div>

@@ -159,12 +159,20 @@ The section uses the session routes described under Collections in
 
 ## Near-duplicate notes
 
-The sidebar **Tags** section has a **Find near-duplicate notes** button
-(`#dup-open`). It is part of the Tags section, so it is hidden together with
-it for a locked encrypted notebook. Nothing is requested from the server
-until the button is clicked (#263, parent #43).
+Settings > Data has a **Near-duplicate notes** row with a **Find
+near-duplicates…** button (`#dup-open`, in `#set-data`). The row says it lists
+notes whose text is almost identical, such as accidental copies, that it does
+not find related or linked notes, and that it changes nothing. The button used
+to be in the sidebar Tags section; it moved to Settings in #312. Nothing is
+requested from the server until the button is clicked (#263, parent #43).
 
-The button opens a dialog titled **Near-duplicate notes**. It asks the
+Clicking the button closes Settings and opens the report dialog. With no
+notebook open it does nothing. With a locked notebook it shows the toast
+`Unlock this notebook to look for near-duplicate notes.` and requests nothing.
+
+The dialog is titled **Near-duplicate notes** and starts with the line `Notes
+whose text is almost identical, such as accidental copies. This is not a list
+of related or linked notes.` It asks the
 duplicates endpoint (see `docs/api.md`, "Notebook duplicates") and shows one
 of these states:
 

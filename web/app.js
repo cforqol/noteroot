@@ -695,10 +695,17 @@ $("tags-toggle")?.addEventListener("click", () => {
   drawTagsCollapsed();
 });
 
-// Near-duplicate report (#263): asked for on demand, so nothing is fetched
-// until the button is used. Reporting only: the view offers no merge or
-// delete. The poll ends when the dialog closes or the notebook changes.
+// Near-duplicate report (#263, moved to Settings > Data in #312): asked for
+// on demand, so nothing is fetched until the button is used. Reporting only:
+// the view offers no merge or delete. The poll ends when the dialog closes
+// or the notebook changes.
 async function showDuplicates() {
+  if (!slug) return;
+  if (notebookLock.locked && !notebookLock.unlocked) {
+    toast("Unlock this notebook to look for near-duplicate notes.", true);
+    return;
+  }
+  closeSettingsModal();
   const mine = slug;
   const box = document.createElement("div");
   box.className = "dup-box";
@@ -706,7 +713,7 @@ async function showDuplicates() {
   let closed = false;
   const dialog = infoDialog({
     title: "Near-duplicate notes",
-    message: "",
+    message: "Notes whose text is almost identical, such as accidental copies. This is not a list of related or linked notes.",
     extra: box,
     okLabel: "Close",
   }).then(() => { closed = true; });
@@ -729,6 +736,11 @@ async function showDuplicates() {
     if (!closed) box.replaceChildren(renderStatus({ kind: "error", message: e.message }));
   }
   await dialog;
+  // The dialog's opener sat in the Settings modal, closed above: give the
+  // focus to the control that opens Settings (the ⋮ menu on a phone, where
+  // the gear is folded away) rather than letting it drop.
+  const back = [$("settingsbtn"), $("morebtn")].find((b) => b && getComputedStyle(b).display !== "none");
+  back?.focus();
 }
 
 $("dup-open")?.addEventListener("click", () => { showDuplicates(); });
