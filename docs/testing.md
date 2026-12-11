@@ -68,6 +68,10 @@ is hidden while healthy, appears after failed saves with the store down, that
 the editor keeps the text and keyboard focus, and that the banner clears by
 itself when the store returns and the typed text reaches the store.
 
+## README screenshots
+
+From `web/`, `node screenshots/capture.mjs` regenerates `docs/screenshots/*.png` (needs `make build` and Playwright chromium; seeds a demo notebook).
+
 ## Name-leak sweep
 
 An encrypted notebook must expose only ids, the sealed manifest and hashes on

@@ -8,8 +8,26 @@ Plain markdown notes on your own server. Real vim. Nothing you can't `grep`.
 
 ---
 
+## See it in action
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/notes.png" alt="A rendered note beside the sidebar tree, tags and note panel on desktop" width="480"><br><sub>Rendered note with the notebook tree, tags and note panel.</sub></td>
+    <td><img src="docs/screenshots/editor.png" alt="Editing a note in real Vim in the browser" width="480"><br><sub>Real Vim editing a note.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/search.png" alt="Full-text search results" width="480"><br><sub>Full-text search results.</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile.png" alt="Phone layout with the slide-in sidebar drawer" width="200"><br><sub>Phone layout with slide-in drawer.</sub></td>
+  </tr>
+</table>
+
+Regenerate them from `web/` with `node screenshots/capture.mjs` (needs a built `bin/noteroot` via `make build` and Playwright chromium; it seeds a demo notebook and writes `docs/screenshots/*.png`).
+
+---
+
 ## Table of contents
 
+- [See it in action](#see-it-in-action)
 - [What it is](#what-it-is)
 - [What it is not](#what-it-is-not)
 - [Design principles](#design-principles)
