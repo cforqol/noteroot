@@ -75,35 +75,6 @@
   --backdrop: rgba(15, 17, 21, 0.45);
   color-scheme: light;
 }
-/* Solarized (Ethan Schoonover): base03/02 darkest, base3/2 lightest,
-   base01/00/0/1 the two content-tone pairs used for fg/muted. */
-:root[data-theme="solarized-light"] {
-  --bg: #fdf6e3; --fg: #586e75; --muted: #93a1a1;
-  --line: #eee8d5; --accent: #268bd2; --hover: #eee8d5;
-  --on-accent: #fdf6e3; --danger: #dc322f;
-  --surface: #fdf6e3; --subtle: #eee8d5; --line-strong: #93a1a1;
-  --panel-bg: #eee8d5;
-  --accent-soft: rgba(38, 139, 210, 0.12);
-  --warn: #b58900; --warn-bg: #eee8d5; --ok: #859900; --ok-bg: #eee8d5; --danger-bg: #eee8d5;
-  --ring: 0 0 0 3px rgba(38, 139, 210, 0.30);
-  --shadow: 0 8px 24px rgba(88, 110, 117, 0.16); --shadow-lg: 0 24px 60px rgba(88, 110, 117, 0.26);
-  --backdrop: rgba(7, 54, 66, 0.45);
-  color-scheme: light;
-}
-:root[data-theme="solarized-dark"] {
-  --bg: #002b36; --fg: #839496; --muted: #586e75;
-  --line: #073642; --accent: #268bd2; --hover: #073642;
-  --on-accent: #002b36; --danger: #dc322f;
-  --surface: #073642; --subtle: #00212b; --line-strong: #586e75;
-  --panel-bg: #073642;
-  --accent-soft: rgba(38, 139, 210, 0.16);
-  --warn: #b58900; --warn-bg: rgba(181, 137, 0, 0.1); --ok: #859900; --ok-bg: rgba(133, 153, 0, 0.1);
-  --danger-bg: rgba(220, 50, 47, 0.12);
-  --ring: 0 0 0 3px rgba(38, 139, 210, 0.35);
-  --shadow: 0 8px 24px rgba(0, 0, 0, 0.45); --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
-  --backdrop: rgba(0, 0, 0, 0.6);
-  color-scheme: dark;
-}
 
 /* Preferences (Settings → Appearance / Tree) */
 body[data-font="small"] { --fs: 14px; --fs-editor: 13px; }

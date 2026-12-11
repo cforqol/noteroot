@@ -7173,7 +7173,7 @@ setupTreeDropZone();
 
 // --- theme, tree placement, phone drawer ---
 
-const THEME_ICON = { auto: "◐", light: "☀", dark: "☾", "solarized-light": "☼", "solarized-dark": "☽" };
+const THEME_ICON = { auto: "◐", light: "☀", dark: "☾" };
 
 function syncThemeUI() {
   const t = getTheme();

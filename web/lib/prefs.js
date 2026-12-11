@@ -11,7 +11,7 @@
  * privacy mode and corrupt JSON degrade to defaults, never throw.
  */
 
-export const THEMES = ['auto', 'light', 'dark', 'solarized-light', 'solarized-dark'];
+export const THEMES = ['auto', 'light', 'dark'];
 export const PLACEMENTS = ['left', 'right', 'hidden'];
 
 const K_THEME = 'nr.theme';

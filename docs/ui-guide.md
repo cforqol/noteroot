@@ -685,9 +685,10 @@ offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
 
 ## Appearance and layout
 
-- **Theme**: the header button cycles *auto → light → dark → Solarized Light →
-  Solarized Dark*; settings has the same choices. *Auto* follows the OS (or a
-  theme plugin); an explicit choice overrides both.
+- **Theme**: the header button cycles *auto → light → dark → auto*; settings
+  has the same three choices (a stored legacy `solarized-*` value falls back
+  to *auto*). *Auto* follows the OS (or a theme plugin); an explicit choice
+  overrides both.
 - **Sidebar placement** (settings): left, right, or hidden. ☰ hides the sidebar and
   brings it back on the side it was on.
 - **Phones (≤ 720 px)**: the sidebar is a slide-in drawer (from the side chosen in
@@ -841,7 +842,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 
 | Key | Content |
 |---|---|
-| `nr.theme` | `auto` / `light` / `dark` / `solarized-light` / `solarized-dark` |
+| `nr.theme` | `auto` / `light` / `dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
 | `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are in the registry but only exist while their plugin is enabled. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, and a corrupt value falls back to the default. Only the configurable items (theme, help, calendar and pomodoro buttons) are kept; ids of now-fixed items in an older saved layout are ignored (#172) |
