@@ -157,12 +157,18 @@ func TestAlignHeaders_aRenameInFlightIsNotUndoneByAConcurrentPass(t *testing.T) 
 		err error
 	}
 	done := make(chan out, 1)
+	reached := make(chan struct{})
 	f.st.afterPut = func() {
+		f.st.onGet = func() { close(reached) } // the pass is at the header
 		go func() {
 			r, err := f.tr.Reconcile(0)
 			done <- out{r, err}
 		}()
-		time.Sleep(100 * time.Millisecond) // let the pass reach the header
+		select {
+		case <-reached:
+		case <-time.After(10 * time.Second):
+			t.Error("the pass never reached the header")
+		}
 	}
 	if err := f.v.Rename("a/one.md", "b/c/two.md"); err != nil {
 		t.Fatalf("the rename failed: %v", err)

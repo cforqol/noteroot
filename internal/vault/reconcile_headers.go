@@ -43,6 +43,15 @@ func (r *recon) alignHeaders() {
 		report(slog.LevelWarn, "vault: header names not checked, store listing failed", "reason", reasonOf(err))
 		return
 	}
+	// What the pass remembers about objects the store no longer lists
+	// (deleted or moved to trash) is dropped, so the memory does not grow
+	// with the history of the notebook (#308).
+	r.rm.headersSeen.Range(func(id, _ any) bool {
+		if _, listed := byID[id.(string)]; !listed {
+			r.rm.headersSeen.Delete(id)
+		}
+		return true
+	})
 	var failed, aligned int
 	for _, e := range r.idx.List() {
 		it, ok := byID[e.ID]

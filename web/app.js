@@ -2300,7 +2300,7 @@ function closeSplitPane() {
 async function openInSplit(path) {
   if (!slug || !path) return;
   if (splitSession) {
-    await flushSplit();
+    if (!(await flushSplitOrWarn())) return;
     closeSplitEditor();
   }
   if (!splitOpen) await setSplitOpen(true);
@@ -2394,6 +2394,17 @@ async function flushSplit() {
   const content = $("split-body").value;
   if (content === splitSession.lastSaved) return true;
   return saveSplitContent(content, false);
+}
+
+/**
+ * Save the second pane before something replaces it. A failed save (read-only
+ * storage, a conflict, the network) leaves the editor and what was typed in
+ * place (#307); the save state says why, and Done or Save retries.
+ */
+async function flushSplitOrWarn() {
+  const ok = await flushSplit();
+  if (!ok) toast("Could not save the second-pane note; your text is still there.", true);
+  return ok;
 }
 
 async function saveSplitContent(content, manual) {
@@ -2512,6 +2523,7 @@ async function swapPanes() {
   if (!splitPath || !current) return;
   const a = current;
   const b = splitPath;
+  if (!(await flushSplitOrWarn())) return;
   await openNote(b);
   await openInSplit(a);
 }
@@ -3008,9 +3020,13 @@ async function switchNotebook(s) {
 
 async function loadTree(s) {
   if (slug) await flushEditor();
-  destroyAllUiPlugins();
   // The second pane belongs to the old notebook: save it, then let it go.
-  if (splitSession) await flushSplit();
+  // If it cannot be saved, stay on the old notebook with the text intact.
+  if (splitSession && !(await flushSplitOrWarn())) {
+    $("notebooks").value = slug || "";
+    return;
+  }
+  destroyAllUiPlugins();
   closeSplitEditor();
   closeSplitPane();
   splitOpen = false;
@@ -3800,6 +3816,9 @@ async function actionRenameNotebook() {
   const next = r.slug.trim().toLowerCase();
   await guarded(async () => {
     await flushEditor();
+    // Before the server renames anything: a second pane that cannot be
+    // saved must not be left pointing at a notebook that no longer exists.
+    if (!(await flushSplitOrWarn())) return;
     await notesApi.renameNotebook(slug, next);
     await refreshNotebookList(next);
     toast(`Renamed to “${next}”.`);
@@ -3818,6 +3837,7 @@ async function actionDeleteNotebook() {
   if (!ok) return;
   await guarded(async () => {
     await flushEditor();
+    if (!(await flushSplitOrWarn())) return;
     await notesApi.deleteNotebook(target);
     toast(`Archived notebook “${target}”.`);
     await refreshNotebookList(null);

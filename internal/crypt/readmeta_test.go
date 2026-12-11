@@ -53,3 +53,34 @@ func TestReadMetaRefusesWhatIsNotAnAuthenticHeader(t *testing.T) {
 		t.Fatal("truncated header accepted")
 	}
 }
+
+func TestReadMetaOfALongestPathReadsNoMoreThanTheHeaderBound(t *testing.T) {
+	var k Key
+	k[0] = 9
+	long := string(bytes.Repeat([]byte("a"), maxPathLen))
+	ct, err := SealMeta(k, bytes.Repeat([]byte("x"), 1<<20), Meta{Path: long})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr := &countReader{r: bytes.NewReader(ct)}
+	m, err := ReadMeta(cr, k)
+	if err != nil || m.Path != long {
+		t.Fatalf("path of %d bytes: %v", len(m.Path), err)
+	}
+	if cr.n > MaxHeaderLen {
+		t.Fatalf("read %d bytes, header bound %d", cr.n, MaxHeaderLen)
+	}
+}
+
+func TestReadMetaOfAVersion1FileHasNoMeta(t *testing.T) {
+	var k Key
+	k[0] = 3
+	ct, err := Seal(k, []byte("old format body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ReadMeta(bytes.NewReader(ct), k)
+	if err != nil || m.Path != "" {
+		t.Fatalf("meta %+v %v", m, err)
+	}
+}
