@@ -780,3 +780,135 @@ describe('conflicts store (#154)', () => {
     s.close();
   });
 });
+
+describe('structure operations (#152)', () => {
+  const entry = (extra = {}) => ({ slug: 'work', path: 'a.md', copyPath: 'a (conflict 2026-01-01).md', kind: 'create-create', remoteSha: 'r1', ...extra });
+  const queueCreate = (s, path, content, extra = {}) => s.enqueue(
+    { type: 'create', slug: 'work', path, tempId: 't1', createOnly: true, ...extra },
+    { note: { path, fields: { content, dirty: true, tempId: 't1' } } },
+  );
+
+  test('the operation payload keeps the folder flag, the new path and the server id', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'rename', slug: 'work', path: 'dir', newPath: 'dir2', folder: true });
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', tempId: 't9', serverId: 'U1' });
+    expect(await s.listOutbox()).toMatchObject([
+      { type: 'rename', path: 'dir', newPath: 'dir2', folder: true },
+      { type: 'update', tempId: 't9', serverId: 'U1' },
+    ]);
+    s.close();
+  });
+
+  test('a created note: the server id replaces the temporary one on the copy, which becomes clean at the sha', async () => {
+    const s = await open();
+    const { seq } = await queueCreate(s, 'a.md', 'text');
+    const withId = (t) => `id: U1\n${t}`;
+    expect(await s.completeUpdate(seq, { sha: 's1', sentContent: 'text', id: 'U1', withId })).toEqual({ requeued: false });
+    expect(await s.listOutbox()).toEqual([]);
+    const copy = await s.getNote('work', 'a.md');
+    expect(copy).toMatchObject({ content: 'id: U1\ntext', baseSha: 's1', dirty: false, serverId: 'U1' });
+    expect(copy.tempId).toBeUndefined();
+    s.close();
+  });
+
+  test('a created note without a text transform keeps its text; edits queued behind it get the id and the sha', async () => {
+    const s = await open();
+    const first = await queueCreate(s, 'a.md', 'one');
+    await s.updateOp(first.seq, { state: 'inflight' });
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', tempId: 't1' }, { note: { path: 'a.md', fields: { content: 'two', dirty: true } } });
+    await s.completeUpdate(first.seq, { sha: 's1', sentContent: 'one', id: 'U1' });
+    const [follow] = await s.listOutbox();
+    expect(follow).toMatchObject({ type: 'update', baseSha: 's1', serverId: 'U1' });
+    expect(follow.tempId).toBeUndefined();
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'two', dirty: true, serverId: 'U1' });
+    s.close();
+  });
+
+  test('an answer without a sha still reconciles the identity of what is queued behind', async () => {
+    const s = await open();
+    const first = await queueCreate(s, 'a.md', 'one');
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', tempId: 't1', baseSha: 'keep' }, { note: { path: 'a.md', fields: { content: 'two', dirty: true } } });
+    await s.completeUpdate(first.seq, { sentContent: 'one', id: 'U2' });
+    expect((await s.listOutbox())[0]).toMatchObject({ baseSha: 'keep', serverId: 'U2' });
+    s.close();
+  });
+
+  test('commit changes operations and copies together; an operation not pending stops all of it', async () => {
+    const s = await open();
+    const a = await s.enqueue({ type: 'rename', slug: 'work', path: 'a.md', newPath: 'b.md', baseSha: 's' });
+    const b = await s.enqueue({ type: 'update', slug: 'work', path: 'x.md', baseSha: 's' }, { note: { path: 'x.md', fields: { content: 'x', dirty: true } } });
+    await s.putNote('work', 'old.md', { content: 'moves', baseSha: 'so' });
+    await s.putNote('work', 'stale.md', { content: 'in the way' });
+    await s.putNote('work', 'gone.md', { content: 'removed' });
+    const res = await s.commit({
+      slug: 'work',
+      patchOps: [{ seq: a.seq, fields: { newPath: 'c.md' } }],
+      removeOps: [b.seq],
+      addOps: [{ type: 'delete', path: 'z.md', baseSha: 'sz' }, { type: 'update', path: 'q.md', opId: 'kept-id' }],
+      moveNotes: [{ from: 'old.md', to: 'stale.md' }, { from: 'missing.md', to: 'nowhere.md' }],
+      removeNotes: ['gone.md', 'not-there.md'],
+    });
+    expect(res.added).toHaveLength(2);
+    expect(res.added[1].opId).toBe('kept-id');
+    const ops = await s.listOutbox();
+    expect(ops.map((o) => [o.type, o.path, o.newPath, o.baseSha, o.state])).toEqual([
+      ['rename', 'a.md', 'c.md', 's', 'pending'], ['delete', 'z.md', undefined, 'sz', 'pending'], ['update', 'q.md', undefined, undefined, 'pending'],
+    ]);
+    expect(ops[1].seq).toBe(res.added[0].seq);
+    expect((await s.listNotes('work')).map((n) => [n.path, n.content]).sort()).toEqual([['stale.md', 'moves'], ['x.md', 'x']]);
+
+    await s.updateOp(a.seq, { state: 'inflight' });
+    expect(await s.commit({ slug: 'work', removeOps: [ops[1].seq], patchOps: [{ seq: a.seq, fields: { newPath: 'd.md' } }], addOps: [{ type: 'delete', path: 'late.md' }] })).toBeNull();
+    expect(await s.commit({ slug: 'work', removeOps: [9999] })).toBeNull();
+    expect(await s.listOutbox()).toHaveLength(3);
+    s.close();
+  });
+
+  test('another tab sending the operation between the check and the write stops the commit (#152)', async () => {
+    let other = null;
+    let armed = false;
+    const codec = { ...identityCodec, seal: async (p) => { if (armed) { armed = false; await other(); } return p; } };
+    const s = await open({ codec });
+    const s2 = await openOfflineStore({ indexedDB: idb, log: quiet, storage: memStorage(), codec });
+    const a = await s.enqueue({ type: 'create', slug: 'work', path: 'a.md', baseSha: null });
+    other = () => s2.updateOp(a.seq, { state: 'inflight' });
+    armed = true;
+    const res = await s.commit({ slug: 'work', removeOps: [a.seq], addOps: [{ type: 'delete', path: 'late.md' }] });
+    expect(res).toBeNull();
+    const ops = await s.listOutbox();
+    expect(ops.map((o) => [o.type, o.state])).toEqual([['create', 'inflight']]);
+    s.close();
+    s2.close();
+  });
+
+  test('commit with nothing to do changes nothing', async () => {
+    const s = await open();
+    expect(await s.commit({ slug: 'work' })).toEqual({ added: [] });
+    s.close();
+  });
+
+  test('a conflict of a created note drops it with the updates behind it; the copy becomes the remote text', async () => {
+    const s = await open();
+    const { seq } = await queueCreate(s, 'a.md', 'mine');
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    await s.enqueue({ type: 'update', slug: 'work', path: 'other.md' });
+    const id = await s.settleConflict(seq, { entry: entry({ kind: 'create-create' }), sentContent: 'mine', remote: { content: 'theirs', sha: 'r1' } });
+    expect(typeof id).toBe('string');
+    expect((await s.listOutbox()).map((o) => o.path)).toEqual(['other.md']);
+    const copy = await s.getNote('work', 'a.md');
+    expect(copy).toMatchObject({ content: 'theirs', baseSha: 'r1', dirty: false });
+    expect(copy.tempId).toBeUndefined();
+    s.close();
+  });
+
+  test('a conflict of a delete drops only the delete and leaves a copy of a later create alone', async () => {
+    const s = await open();
+    const del = await s.enqueue({ type: 'delete', slug: 'work', path: 'a.md', baseSha: 's' });
+    await queueCreate(s, 'a.md', 'new life');
+    const id = await s.settleConflict(del.seq, { entry: entry({ kind: 'delete-edit' }), remote: null });
+    expect(typeof id).toBe('string');
+    expect((await s.listOutbox()).map((o) => o.type)).toEqual(['create']);
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'new life', dirty: true });
+    s.close();
+  });
+});

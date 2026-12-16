@@ -467,6 +467,9 @@ body[data-sidebar-locked="off"] #trash-section .trash-toggle {
    dimmed and carries a lock glyph, with its children hidden by the server. */
 .node.locked { color: var(--muted); }
 .node.locked .label { font-style: italic; }
+/* Made offline, not on the server yet (#152). */
+.node.unsynced .label { font-style: italic; }
+.node.unsynced .label::after { content: " \2022"; opacity: 0.7; }
 .node .lock-icon { font-size: 12px; opacity: 0.85; }
 .lock-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 

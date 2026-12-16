@@ -204,7 +204,7 @@ describe('the resolution API', () => {
     await expect(api.useRemote('c1')).rejects.toBeInstanceOf(ConflictError);
     expect(remove).not.toHaveBeenCalled();
     await api.useRemote('c1', { confirmed: true });
-    expect(remove).toHaveBeenCalledWith('nb', 'a (conflict D).md');
+    expect(remove).toHaveBeenCalledWith('nb', 'a (conflict D).md', undefined, { queueOffline: false });
     expect(store.items.size).toBe(0);
     expect(events).toEqual([0]);
     expect(log.info).toHaveBeenCalledWith('conflict resolved', expect.objectContaining({ action: 'use-remote' }));
@@ -243,7 +243,7 @@ describe('the resolution API', () => {
     const { api, store, remove } = setup([del]);
     await expect(api.deleteAnyway('c1')).rejects.toMatchObject({ code: 'confirm-required' });
     await api.deleteAnyway('c1', { confirmed: true });
-    expect(remove).toHaveBeenCalledWith('nb', 'a.md', undefined, { baseSha: 'r1' });
+    expect(remove).toHaveBeenCalledWith('nb', 'a.md', undefined, { queueOffline: false, baseSha: 'r1' });
     expect(store.items.size).toBe(0);
 
     const edit = setup();
@@ -264,7 +264,7 @@ describe('the resolution API', () => {
     // Without a recorded sha the delete guards with the note's current one.
     const c = setup([del({ remoteSha: null })]);
     await c.api.deleteAnyway('c1', { confirmed: true });
-    expect(c.remove).toHaveBeenCalledWith('nb', 'a.md', undefined, undefined);
+    expect(c.remove).toHaveBeenCalledWith('nb', 'a.md', undefined, { queueOffline: false });
     expect(c.store.items.size).toBe(0);
   });
 

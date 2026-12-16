@@ -38,6 +38,7 @@ export const UNKNOWN_PROTECTION_MESSAGE = 'This notebook has not been checked fo
 export const queuedResult = (path) => ({ queued: true, path, sha: null });
 
 let cfg = null;
+let generation = 0;
 let unsubscribe = null;
 let readyPromise = null;
 let readySettled = false;
@@ -65,6 +66,7 @@ function defaultLog() {
  * empty store (the app deletes the offline read cache then).
  */
 export function configureOfflineWrites(config) {
+  generation += 1;
   unsubscribe?.();
   dirty.clear();
   readyPromise = null;
@@ -239,22 +241,57 @@ async function guardAccount(store, slug) {
 }
 
 /**
+ * Everything a queued change needs before it is kept (#151, #152): the
+ * exclusion check for each path, the open store, a notebook known to be
+ * plain and the account that owns the local data. Resolves to the store;
+ * throws the exclusion error, an {@link OfflineError} (not configured, no
+ * store, notebook not checked) or {@link AccountMismatchError}.
+ */
+export async function prepareQueue(slug, ...paths) {
+  for (const p of paths) assertOfflineEligible(slug, p);
+  if (!cfg) throw new OfflineError();
+  const store = await ready();
+  if (!store) throw new OfflineError();
+  const known = await protectionKnown(slug);
+  for (const p of paths) assertOfflineEligible(slug, p); // the check may just have found a protection
+  if (!known) throw new OfflineError(UNKNOWN_PROTECTION_MESSAGE);
+  await guardAccount(store, slug);
+  return store;
+}
+
+/** Whether the module is wired (the app calls `configureOfflineWrites`). */
+export const isConfigured = () => cfg !== null;
+
+/** Changes with every `configureOfflineWrites`: what was learnt from an earlier store is stale then. */
+export const configGeneration = () => generation;
+
+/** The open local store (null: not wired, or no store), for reads that queue nothing. */
+export const localStore = () => (cfg ? ready() : Promise.resolve(null));
+
+/** The logger of the wired module (queued structure changes log through it). */
+export const writesLog = () => cfg?.log;
+
+/** A fresh random operation or identity id. */
+export const newId = newOpId;
+
+/** Keep `dirty` (the guard of reads) in step with a copy that gained or lost unsynced text. */
+export function trackDirty(slug, path, isDirty) {
+  if (isDirty) dirty.add(keyOf(slug, path));
+  else dirty.delete(keyOf(slug, path));
+}
+
+/**
  * Keep an update on this device. Resolves to the "queued" result; throws
  * the exclusion error, an {@link OfflineError} (no store, notebook not
  * checked) or the store's own error (quota), and queues nothing then.
  */
 export async function queueUpdate(slug, path, content, baseSha) {
-  assertOfflineEligible(slug, path);
-  if (!cfg) throw new OfflineError();
-  const store = await ready();
-  if (!store) throw new OfflineError();
-  const known = await protectionKnown(slug);
-  assertOfflineEligible(slug, path); // the check may just have found a protection
-  if (!known) throw new OfflineError(UNKNOWN_PROTECTION_MESSAGE);
-  await guardAccount(store, slug);
+  const store = await prepareQueue(slug, path);
   const sha = baseSha ? { baseSha } : {};
-  let pending = (await store.listOutbox())
-    .find((o) => o.type === 'update' && o.slug === slug && o.path === path && o.state === 'pending');
+  const ops = await store.listOutbox();
+  const at = (o, type) => o.type === type && o.slug === slug && o.path === path && o.state === 'pending' && !o.folder;
+  // An edit of a note that is still to be created changes that create (#152).
+  let pending = ops.find((o) => at(o, 'create')) || ops.find((o) => at(o, 'update'));
   // An update that was tried before may have reached the server with its
   // response lost. New text under the same Idempotency-Key would be answered
   // 422, so the key changes; the baseSha stays the original one. If the first

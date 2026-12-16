@@ -149,13 +149,20 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
     async getNote(slug, path) {
       return copies.get(`${slug}/${path}`) || null;
     },
-    async completeUpdate(s, { sha, sentContent }) {
+    async completeUpdate(s, { sha, sentContent, id, withId }) {
       const i = outbox.findIndex((x) => x.seq === s);
       if (i < 0) return null;
-      outbox.splice(i, 1);
-      store.completed = { seq: s, sha, sentContent };
+      const [o] = outbox.splice(i, 1);
+      store.completed = { seq: s, sha, sentContent, id, withId };
+      const copy = copies.get(`${o.slug}/${o.path}`);
+      if (o.type === 'create' && copy) copies.set(`${o.slug}/${o.path}`, { ...copy, content: withId ? withId(copy.content) : copy.content, baseSha: sha, dirty: false });
       calls.push('completeUpdate');
       return { requeued: false };
+    },
+    async completeOp(s) {
+      const i = outbox.findIndex((x) => x.seq === s);
+      if (i >= 0) outbox.splice(i, 1);
+      calls.push('completeOp');
     },
     conflicts: [],
     settleOutcome: null, // 'stale' | null to force what settleConflict answers
@@ -163,10 +170,12 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
     async settleConflict(s, { entry, sentContent, remote }) {
       const o = outbox.find((x) => x.seq === s);
       if (!o) return null;
-      const copy = copies.get(`${o.slug}/${o.path}`);
+      const copy = o.type === 'delete' ? null : copies.get(`${o.slug}/${o.path}`);
       if (store.settleOutcome === 'stale') { store.settleOutcome = null; return 'stale'; }
       if (copy && copy.content !== sentContent) return 'stale';
-      for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i].slug === o.slug && outbox[i].path === o.path) outbox.splice(i, 1);
+      for (let i = outbox.length - 1; i >= 0; i--) {
+        if (outbox[i].seq === s || (o.type !== 'delete' && outbox[i].slug === o.slug && outbox[i].path === o.path)) outbox.splice(i, 1);
+      }
       if (copy && remote) copies.set(`${o.slug}/${o.path}`, { content: remote.content, baseSha: remote.sha, dirty: false });
       else copies.delete(`${o.slug}/${o.path}`);
       const id = `c${store.conflicts.length + 1}`;

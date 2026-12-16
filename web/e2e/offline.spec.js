@@ -175,7 +175,7 @@ test('going offline disables mutating controls; coming back online restores them
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await expect(page.locator('#editbtn')).toBeEnabled(); // editing offline is allowed (#151)
-  await expect(page.locator('#new-note')).toBeDisabled(); // creating waits for #152
+  await expect(page.locator('#new-note')).toBeEnabled(); // creating queues offline (#152)
 
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));

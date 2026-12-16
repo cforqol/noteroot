@@ -243,7 +243,8 @@ function makeStore({ db, codec, now, newId, log }) {
   const NOTE_PAYLOAD = ['path', 'content', 'baseSha', 'tempId', 'serverId'];
   const CONFLICT_PAYLOAD = ['path', 'copyPath', 'kind', 'remoteSha', 'localText', 'remoteText'];
   // `currentSha`: the server's sha a 412 reported (operations parked before #154).
-  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'baseSha', 'createOnly', 'lastError', 'currentSha'];
+  // `folder`: the operation is on a folder; `serverId`: the ULID that replaced `tempId` (#152).
+  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'serverId', 'folder', 'baseSha', 'createOnly', 'lastError', 'currentSha'];
 
   function pick(obj, keys) {
     const out = {};
@@ -393,31 +394,39 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   /**
-   * An `update` was applied on the server (#153), in one transaction: the
-   * operation is dropped; the note copy becomes clean at the response `sha`
-   * unless it holds text newer than `sentContent`, in which case it stays
-   * dirty and a successor update is queued when none is; later updates of
-   * the same note take `sha` as their `baseSha` (they were queued while this
-   * one was in flight, against the older sha). Resolves to `{requeued}`, or
-   * to null when the operation is gone (the store was cleared meanwhile).
+   * An `update` or `create` was applied on the server (#153, #152), in one
+   * transaction: the operation is dropped; the note copy becomes clean at the
+   * response `sha` unless it holds text newer than `sentContent`, in which case
+   * it stays dirty and a successor update is queued when none is; later updates
+   * of the same note take `sha` as their `baseSha` (they were queued while this
+   * one was in flight, against the older sha). For a `create` the server's
+   * ULID (`id`) replaces the temporary identity on the copy and on those later
+   * updates, and `withId(text)` gives the copy's text that id (a text the
+   * server minted an id for must not get another one on the next update).
+   * Resolves to `{requeued}`, or to null when the operation is gone (the store
+   * was cleared meanwhile).
    */
-  function completeUpdate(seq, { sha, sentContent }) {
-    return serial(() => completeUpdateLocked(seq, { sha, sentContent }));
+  function completeUpdate(seq, { sha, sentContent, id, withId }) {
+    return serial(() => completeUpdateLocked(seq, { sha, sentContent, id, withId }));
   }
 
-  async function completeUpdateLocked(seq, { sha, sentContent }) {
+  async function completeUpdateLocked(seq, { sha, sentContent, id, withId }) {
     const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
     if (!raw) return null;
     const op = await decodeOp(raw);
+    const created = op.type === 'create';
     const later = (await listOutbox())
       .filter((o) => o.seq !== seq && o.type === 'update' && o.slug === op.slug && o.path === op.path);
     const note = await findNote(op.slug, op.path);
     const newer = !!note && note.content !== sentContent;
     const requeue = newer && later.length === 0;
+    const adopt = created ? { serverId: id, tempId: undefined } : {};
+    if (created && note && withId) adopt.content = withId(note.content);
     const noteRec = note
-      ? (await noteRecord(op.slug, op.path, { baseSha: sha ?? null, dirty: newer || later.length > 0 })).rec
+      ? (await noteRecord(op.slug, op.path, { baseSha: sha ?? null, dirty: newer || later.length > 0, ...adopt })).rec
       : null;
-    const laterRecs = sha ? await Promise.all(later.map((o) => sealOp({ ...o, baseSha: sha }))) : [];
+    const follow = (o) => ({ ...o, ...(sha ? { baseSha: sha } : {}), ...(created ? { tempId: undefined, serverId: id } : {}) });
+    const laterRecs = sha || created ? await Promise.all(later.map((o) => sealOp(follow(o)))) : [];
     const requeueRec = requeue
       ? await sealOp({
         type: 'update', slug: op.slug, path: op.path, baseSha: sha ?? op.baseSha,
@@ -432,6 +441,70 @@ function makeStore({ db, codec, now, newId, log }) {
     });
     log.debug('update completed', { seq, requeued: requeue });
     return { requeued: requeue };
+  }
+
+  /**
+   * Change the outbox and the note copies of one notebook together, in one
+   * transaction (#152: folding a rename, a delete or an edit into what is
+   * queued). `removeOps` (seqs) and `patchOps` (`{seq, fields}`) name operations
+   * that must still be `pending`; when one is gone or already in flight nothing
+   * is changed and the result is null. Then, in this order: patches, removals,
+   * `addOps` (each `{type, path, ...}`, enqueued with this `slug`), `moveNotes`
+   * (`{from, to}`: the local copy follows its note, a stale copy at `to` goes)
+   * and `removeNotes` (paths). Resolves to `{added: [{seq, opId}]}`.
+   */
+  function commit(changes) {
+    return serial(() => commitLocked(changes));
+  }
+
+  async function commitLocked({
+    slug, removeOps = [], patchOps = [], addOps = [], moveNotes = [], removeNotes = [],
+  }) {
+    const raws = new Map();
+    for (const seq of [...removeOps, ...patchOps.map((p) => p.seq)]) {
+      const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
+      if (!raw || raw.state !== 'pending') return null;
+      raws.set(seq, raw);
+    }
+    const patched = [];
+    for (const { seq, fields } of patchOps) {
+      patched.push(await sealOp({ ...(await decodeOp(raws.get(seq))), ...fields, seq }));
+    }
+    const added = await Promise.all(addOps.map((o) => sealOp({
+      ...o, slug, opId: o.opId || newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
+    })));
+    const known = moveNotes.length || removeNotes.length ? await listNotes(slug) : [];
+    const moved = [];
+    const gone = new Set();
+    for (const { from, to } of moveNotes) {
+      const prev = known.find((n) => n.path === from);
+      if (!prev) continue;
+      const stale = known.find((n) => n.path === to && n.id !== prev.id);
+      if (stale) gone.add(stale.id);
+      moved.push(await sealNote({ ...prev, path: to, updatedAt: now() }));
+    }
+    for (const path of removeNotes) {
+      const prev = known.find((n) => n.path === path);
+      if (prev) gone.add(prev.id);
+    }
+    const seqs = [];
+    // Another tab's engine may have sent an operation since the check above:
+    // it is checked again inside the write, and nothing is changed if it moved.
+    const applied = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+      for (const seq of raws.keys()) {
+        const cur = await req(outbox.get(seq));
+        if (!cur || cur.state !== 'pending') return false;
+      }
+      for (const rec of patched) await req(outbox.put(rec));
+      for (const seq of removeOps) await req(outbox.delete(seq));
+      for (const rec of added) seqs.push(await req(outbox.add(rec)));
+      for (const id of gone) await req(notes.delete(id));
+      for (const rec of moved) await req(notes.put(rec));
+      return true;
+    });
+    if (!applied) return null;
+    log.debug('outbox changed', { removed: removeOps.length, patched: patched.length, added: added.length });
+    return { added: added.map((r, i) => ({ seq: seqs[i], opId: r.opId })) };
   }
 
   /** Unresolved conflicts (#154), oldest first; `slug` limits them to one notebook. */
@@ -496,7 +569,9 @@ function makeStore({ db, codec, now, newId, log }) {
    * (their text is the note copy's, and went into the conflict copy) and the
    * local copy either becomes the clean remote text (`remote`:
    * `{content, sha}`) or goes (the next read fetches it). Resolves to the
-   * conflict id, `'stale'` when the copy holds text newer than `sentContent`
+   * conflict id (a `create` goes with its queued updates; a `delete` goes alone
+   * and leaves any copy at the path to a later create), `'stale'` when the copy
+   * holds text newer than `sentContent`
    * (the caller goes again; nothing changed), or null when the operation is
    * gone (the store was cleared meanwhile).
    */
@@ -508,12 +583,14 @@ function makeStore({ db, codec, now, newId, log }) {
     const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
     if (!raw) return null;
     const op = await decodeOp(raw);
-    const note = await findNote(op.slug, op.path);
+    // A delete has no text of its own: a copy at the path belongs to a later create.
+    const note = op.type === 'delete' ? null : await findNote(op.slug, op.path);
     if (note && note.content !== sentContent) return 'stale';
-    const same = (await listOutbox()).filter((o) => o.slug === op.slug && o.path === op.path && o.type === 'update');
+    const same = (await listOutbox()).filter((o) => o.seq === seq
+      || (op.type !== 'delete' && o.slug === op.slug && o.path === op.path && o.type === 'update'));
     const rec = await sealConflict({ ...entry, id: newId(), createdAt: entry.createdAt ?? now() });
     const noteRec = note && remote
-      ? (await noteRecord(op.slug, op.path, { content: remote.content, baseSha: remote.sha, dirty: false })).rec
+      ? (await noteRecord(op.slug, op.path, { content: remote.content, baseSha: remote.sha, dirty: false, tempId: undefined })).rec
       : null;
     await run(['outbox', 'notes', 'conflicts'], 'readwrite', async ({ outbox, notes, conflicts }) => {
       await req(conflicts.add(rec));
@@ -660,7 +737,7 @@ function makeStore({ db, codec, now, newId, log }) {
 
   return {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
-    enqueue, listOutbox, updateOp, completeOp, completeUpdate,
+    enqueue, listOutbox, updateOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
     close: () => db.close(),

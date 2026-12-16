@@ -17,6 +17,10 @@ const html = readFileSync(join(here, '..', '..', 'index.html'), 'utf8');
 
 const RAW = '---\nid: 01ABCDEFGHJKMNPQRSTVWXYZ0100\ntitle: plain\ncreated: 2026-01-01T00:00\nupdated: 2026-01-01T00:00\n---\n\n# plain\n\nbase text\n';
 const puts = [];
+const structure = []; // folder, rename and delete requests, in the order they arrive
+const taken = new Set(); // paths the server already has: a create-only write there gets 412
+let deleteStale = false; // a guarded delete finds the note changed elsewhere
+const syncLog = []; // the engine's info lines: a run is over when as many finished as started
 let down = false;
 let putMode = 'ok'; // ok | html | conflict
 let sessionUser = null; // the signed-in account the session endpoint reports
@@ -36,6 +40,16 @@ async function fakeFetch(url, init = {}) {
   const u = new URL(url, 'http://x');
   const route = `${method} ${u.pathname}`;
   switch (route) {
+    case 'POST /n/nb/folder':
+      structure.push(['POST folder', JSON.parse(init.body).path, init.headers['Idempotency-Key'], puts.length]);
+      return respond(201, {}, { 'Content-Type': 'application/json' });
+    case 'PATCH /n/nb/note':
+      structure.push(['PATCH note', init.body, init.headers['Idempotency-Key']]);
+      return respond(200, {}, { 'Content-Type': 'application/json' });
+    case 'DELETE /n/nb/note':
+      structure.push(['DELETE note', u.searchParams.get('path'), init.headers['If-Match']]);
+      if (deleteStale) return respond(412, { error: 'changed', currentSha: 'r2' }, { 'Content-Type': 'application/json' });
+      return respond(200, { trashed: ['t'] }, { 'Content-Type': 'application/json' });
     case 'GET /api/v1/auth/session': return respond(200, { mode: 'forward', authenticated: true, user: sessionUser });
     case 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }] });
     case 'GET /n/nb/tree': return respond(200, { name: '', path: '', isDir: true, children: [{ name: 'a.md', path: 'a.md', isDir: false, size: 1 }] });
@@ -48,7 +62,8 @@ async function fakeFetch(url, init = {}) {
         return { ...respond(200, '<html>login</html>', { 'Content-Type': 'text/html' }), json: async () => { throw new SyntaxError('html'); } };
       }
       if (putMode === 'conflict' && u.searchParams.get('path') === 'a.md') return respond(412, { error: 'changed', currentSha: 'remote9' }, { 'Content-Type': 'application/json' });
-      return respond(200, { sha: `new-${puts.length}` }, { 'Content-Type': 'application/json' });
+      if (taken.has(u.searchParams.get('path')) && init.headers['If-None-Match'] === '*') return respond(412, { error: 'exists', currentSha: 'remote1' }, { 'Content-Type': 'application/json' });
+      return respond(200, { sha: `new-${puts.length}`, id: `ULID-${puts.length}` }, { 'Content-Type': 'application/json' });
     }
     default: return respond(200, {});
   }
@@ -88,7 +103,7 @@ beforeAll(async () => {
   globalThis.fetch = fakeFetch;
   window.fetch = fakeFetch;
   window.caches = { delete: jest.fn(async () => true) };
-  jest.spyOn(console, 'info').mockImplementation(() => {});
+  jest.spyOn(console, 'info').mockImplementation((msg) => { syncLog.push(String(msg)); });
   global.__warns = [];
   jest.spyOn(console, 'warn').mockImplementation((...a) => { global.__warns.push(a.map(String).join(' ')); });
   localStorage.setItem('nr.editorPref', 'textarea');
@@ -101,6 +116,16 @@ beforeAll(async () => {
 });
 
 afterAll(() => setOnline(true));
+
+// The outbox is empty a moment before a run ends. A test that starts while the
+// last one's run is still finishing sees that run's events and an extra run,
+// so each test leaves the engine idle for the next.
+const runsOpen = () => syncLog.filter((m) => m.includes('replay started')).length - syncLog.filter((m) => m.includes('replay finished')).length;
+afterEach(async () => {
+  await until(() => runsOpen() === 0, 'engine idle');
+  await sleep(30);
+  await until(() => runsOpen() === 0, 'engine idle');
+});
 
 // The test setup clears localStorage between tests: the online open above
 // proved the notebook plain, so the marker it left is put back.
@@ -186,6 +211,73 @@ const pressButton = async (label) => {
   [...document.querySelectorAll('button')].find((b) => b.textContent === label).click();
 };
 const dialogText = () => document.body.textContent;
+
+describe('structure changes replay through the real store (#152)', () => {
+  const queue = () => import('../../lib/offline-structure.js');
+  // The conflict the earlier edit test left is not part of these.
+  beforeEach(() => withStore(async (st) => { for (const c of await st.listConflicts()) await st.removeConflict(c.id); }));
+  const outboxEmpty = async () => (await withStore((st) => st.listOutbox())).length === 0;
+
+  test('a folder is created before its children, a rename and a delete follow, the server id replaces the temporary one', async () => {
+    await withStore(async (st) => {
+      await st.putNote('nb', 'old.md', { content: 'old text', baseSha: 's5' });
+      await st.putNote('nb', 'gone.md', { content: 'gone text', baseSha: 'g1' });
+    });
+    await goOffline();
+    const q = await queue();
+    await q.queueCreateFolder('nb', 'fresh');
+    await q.queueCreateNote('nb', 'fresh/n.md', 'brand new');
+    await q.queueMoveNote('nb', 'old.md', 'fresh/moved.md');
+    await q.queueDeleteNote('nb', 'gone.md');
+    expect((await withStore((st) => st.listOutbox())).map((o) => o.type)).toEqual(['create', 'create', 'move', 'delete']);
+    puts.length = 0;
+    structure.length = 0;
+
+    down = false;
+    setOnline(true);
+    await until(outboxEmpty, 'outbox drained');
+    expect(structure.map((r) => r.slice(0, 2))).toEqual([
+      ['POST folder', 'fresh'],
+      ['PATCH note', JSON.stringify({ from: 'old.md', to: 'fresh/moved.md' })],
+      ['DELETE note', 'gone.md'],
+    ]);
+    expect(structure[2][2]).toBe('"g1"'); // the guard is the version the user saw
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toMatchObject({ path: 'fresh/n.md', body: expect.stringContaining('brand new') });
+    expect(puts[0].headers['If-None-Match']).toBe('*');
+    expect(structure[0][3]).toBe(0); // no note was written when the folder was created
+    const created = await withStore((st) => st.getNote('nb', 'fresh/n.md'));
+    expect(created).toMatchObject({ dirty: false });
+    expect(created.tempId).toBeUndefined();
+    expect(created.serverId).toBe(`ULID-${puts.length}`);
+    expect(await withStore((st) => st.getNote('nb', 'gone.md'))).toBeNull();
+    expect(await withStore((st) => st.listConflicts())).toEqual([]);
+  });
+
+  test('a path the server has already is a create-create conflict that keeps the remote; a delete of a note edited elsewhere is not applied', async () => {
+    await withStore((st) => st.putNote('nb', 'edited.md', { content: 'local view', baseSha: 'e1' }));
+    await goOffline();
+    const q = await queue();
+    await q.queueCreateNote('nb', 'dup.md', 'my version');
+    await q.queueDeleteNote('nb', 'edited.md');
+    taken.add('dup.md');
+    deleteStale = true;
+    puts.length = 0;
+    structure.length = 0;
+
+    down = false;
+    setOnline(true);
+    await until(outboxEmpty, 'outbox drained');
+    const entries = await withStore((st) => st.listConflicts());
+    expect(entries.map((e) => [e.kind, e.path]).sort()).toEqual([['create-create', 'dup.md'], ['delete-edit', 'edited.md']]);
+    const cc = entries.find((e) => e.kind === 'create-create');
+    expect(cc.copyPath).toMatch(/^dup \(conflict .*\)\.md$/);
+    expect(puts.map((p) => p.path)).toEqual(['dup.md', cc.copyPath]); // the remote note was never written
+    expect(structure.filter((r) => r[0] === 'DELETE note')).toHaveLength(1); // tried once, refused
+    taken.clear();
+    deleteStale = false;
+  });
+});
 
 describe('another account (#153)', () => {
   // The session reads as `user` (the page learns it when a run reads the session).

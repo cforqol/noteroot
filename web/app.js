@@ -339,9 +339,14 @@ async function resumeSyncAfterSignIn() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeSyncAfterSignIn(); });
 
 // A replay that sent something: the note on screen may have been showing its
-// unsynced edit as source; show the server's formatted version now.
+// unsynced edit as source; show the server's formatted version now. The tree
+// follows too (#152): created, renamed and deleted items are the server's now,
+// and a conflict has added a copy.
 window.addEventListener("nr:replay-finished", (e) => {
   if (e.detail?.sent > 0 && !editing && current && document.getElementById("unsynced-banner")) openNote(current);
+  if ((e.detail?.sent > 0 || e.detail?.outcome === "drained") && slug) {
+    refreshTree().catch((err) => console.warn("[sync] could not refresh the tree after a replay", err?.name));
+  }
 });
 
 // Ask before local data with unsynced changes is dropped; true to go ahead.
@@ -9182,8 +9187,10 @@ if ("serviceWorker" in navigator) {
 //
 // Editing an existing note is no longer gated (#151): it stays available
 // offline for notes that may be kept on this device (offlineEditAllowed);
-// creating, renaming, moving and deleting stay gated until #152.
-const OFFLINE_GATED_IDS = ["new-note", "new-note-named", "new-more", "todays-note", "split-edit"];
+// creating, renaming, moving and deleting are kept and queued too (#152, the
+// notes-api calls do it), so only what still needs the server stays gated: the
+// daily note (it reads before it creates) and the second pane's editor.
+const OFFLINE_GATED_IDS = ["todays-note", "split-edit"];
 const SAVED_OFFLINE_TEXT = "Saved on this device, will sync when online";
 
 // Whether `path` may be edited without a connection; when not, say why.

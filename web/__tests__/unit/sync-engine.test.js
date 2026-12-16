@@ -44,6 +44,8 @@ function setup({ ops = [], notes, send, online = true, locks = null, hub = null,
   target.addEventListener(REPLAY_FINISHED_EVENT, (e) => events.push(e.detail));
   const sends = [];
   const copies = [];
+  const creates = [];
+  const structure = [];
   const doSend = send || (async (o) => ({ sha: `sha-${o.seq}` }));
   const lg = log();
   const engine = createSyncEngine({
@@ -58,6 +60,14 @@ function setup({ ops = [], notes, send, online = true, locks = null, hub = null,
       copies.push({ slug, path, content, key });
       return (rest.createCopy || (async () => ({ sha: 'copy-sha' })))(slug, path, content, key);
     },
+    create: async (o, content) => {
+      creates.push({ opId: o.opId, path: o.path, content });
+      return (rest.create || (async () => ({ sha: 'new-sha', id: 'ULID-1' })))(o, content);
+    },
+    sendStructure: async (o) => {
+      structure.push({ type: o.type, folder: !!o.folder, path: o.path, newPath: o.newPath, baseSha: o.baseSha, opId: o.opId });
+      return (rest.sendStructure || (async () => ({})))(o);
+    },
     fetchRemote: rest.fetchRemote || (async () => ({ text: 'remote text', sha: 'remote-sha' })),
     ...net,
     locks,
@@ -69,7 +79,7 @@ function setup({ ops = [], notes, send, online = true, locks = null, hub = null,
     newId: rest.newId || (() => `id-${Math.random().toString(36).slice(2, 10)}`),
     log: lg,
   });
-  return { engine, store, net, target, events, sends, copies, clock, log: lg };
+  return { engine, store, net, target, events, sends, copies, creates, structure, clock, log: lg };
 }
 
 describe('pure helpers', () => {
@@ -164,14 +174,14 @@ describe('ordered replay', () => {
     expect(events).toEqual([{ runId: null, outcome: 'no-store', sent: 0 }]);
   });
 
-  test('operations of a type the engine does not replay yet stay queued and hold back their note only', async () => {
+  test('operations of a type this version does not know stay queued and hold back their note only', async () => {
     const { engine, store, sends } = setup({
-      ops: [op('a.md', { type: 'rename' }), op('a.md'), op('b.md')],
+      ops: [op('a.md', { type: 'frobnicate' }), op('a.md'), op('b.md')],
       notes: Object.fromEntries([note('a.md'), note('b.md')]),
     });
     await engine.start();
     expect(sends.map((s) => s.path)).toEqual(['b.md']);
-    expect(store.outbox.map((o) => o.type)).toEqual(['rename', 'update']);
+    expect(store.outbox.map((o) => o.type)).toEqual(['frobnicate', 'update']);
   });
 
   test('a local copy that is gone fails that operation without touching the others', async () => {
@@ -1092,6 +1102,31 @@ describe('defaults', () => {
     engine.destroy();
   });
 
+  test('a new note and a rename go through notes-api with their own keys', async () => {
+    jest.spyOn(console, 'info').mockImplementation(() => {});
+    const store = createMemStore({
+      ops: [
+        { opId: 'op-create', type: 'create', path: 'new.md', createOnly: true },
+        { opId: 'op-move', type: 'rename', path: 'a.md', newPath: 'b.md' },
+      ],
+      notes: Object.fromEntries([note('new.md', 'fresh')]),
+    });
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true, status: 200, redirected: false, headers: { get: () => 'application/json' }, json: async () => ({ sha: 's', id: 'I' }),
+    }));
+    const engine = createSyncEngine({ getStore: async () => store });
+    await engine.start();
+    const [put, patch] = globalThis.fetch.mock.calls;
+    expect(put[0]).toBe('/n/nb/note?path=new.md');
+    expect(put[1]).toMatchObject({ method: 'PUT', body: 'fresh' });
+    expect(put[1].headers).toMatchObject({ 'If-None-Match': '*', 'Idempotency-Key': 'op-create' });
+    expect(patch[0]).toBe('/n/nb/note');
+    expect(patch[1]).toMatchObject({ method: 'PATCH', body: JSON.stringify({ from: 'a.md', to: 'b.md' }) });
+    expect(patch[1].headers['Idempotency-Key']).toBe('op-move');
+    expect(store.outbox).toEqual([]);
+    engine.destroy();
+  });
+
   test('the default logger writes to the console under [sync]', async () => {
     const spies = ['debug', 'info', 'warn', 'error'].map((k) => jest.spyOn(console, k).mockImplementation(() => {}));
     try {
@@ -1234,6 +1269,61 @@ describe('stop() and restart() (#153 QA-1.2, QA-1.7)', () => {
     await engine.restart();
     expect(sends.map((s) => s.path)).toEqual(['a.md', 'b.md']);
     expect(store.outbox).toEqual([]);
+  });
+});
+
+describe('a trigger that arrives as a run ends (#152 QA-1.1)', () => {
+  // Reproduces a lost trigger: the request lands after the loop has decided
+  // it is done but before the run is released, at any microtask depth.
+  test.each([0, 1, 2, 3, 4, 5, 6, 8, 10])('a request %i microtasks after the finished event still gets its run', async (depth) => {
+    const { engine, events, target } = setup({ ops: [op('a.md')] });
+    let asked = false;
+    target.addEventListener(REPLAY_FINISHED_EVENT, () => {
+      if (asked) return;
+      asked = true;
+      let p = Promise.resolve();
+      for (let i = 0; i < depth; i += 1) p = p.then(() => {});
+      p.then(() => engine.restart());
+    });
+    await engine.start();
+    await flush();
+    await flush();
+    expect(events).toHaveLength(2);
+  });
+});
+
+describe('the default senders (#152 QA-1.3)', () => {
+  test('a queued create and a folder create go through the notes API when nothing is injected', async () => {
+    const calls = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method, key: init.headers?.['Idempotency-Key'] });
+      const body = { sha: 'srv', id: 'ULID-9' };
+      return {
+        ok: true, status: 200, statusText: 'OK', headers: { get: () => 'application/json' },
+        json: async () => body, text: async () => JSON.stringify(body), clone() { return this; },
+      };
+    };
+    try {
+      const store = createMemStore({
+        ops: [
+          op('n.md', { slug: 'nb', type: 'create', createOnly: true, tempId: 'tmp-9', baseSha: undefined }),
+          op('dir', { slug: 'nb', type: 'create', folder: true, baseSha: undefined }),
+        ],
+        notes: { 'nb/n.md': { content: 'hello' } },
+      });
+      const net = connectivity(true);
+      const engine = createSyncEngine({
+        getStore: async () => store, ...net, locks: null, createChannel: () => null, target: new EventTarget(), log: log(),
+        random: () => 0, setTimer: createClock().setTimer, newId: () => 'eng',
+      });
+      await engine.start();
+      expect(calls.map((c) => c.method)).toEqual(['PUT', 'POST']);
+      expect(calls.every((c) => c.key)).toBe(true);
+      expect(store.outbox).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
 
@@ -1484,5 +1574,278 @@ describe('the previous account\'s other local data (#153 QA-3.1)', () => {
     store.claimAccount = async (u) => { store.owner = u; return 'replaced'; }; // the old account held nothing; the new one's edit is queued
     await engine.start();
     expect(order).toEqual(['cache cleared', 'sent']);
+  });
+});
+
+describe('structure operations (#152)', () => {
+  const ULID = `${'0'.repeat(27)}1`;
+  const create = (path, extra = {}) => op(path, { type: 'create', createOnly: true, tempId: 'tmp-1', baseSha: undefined, ...extra });
+  const folder = (type, path, extra = {}) => op(path, { type: 'create', folder: true, baseSha: undefined, ...extra, ...(type === 'create' ? {} : { type }) });
+  const bare = (type, path, extra = {}) => op(path, { type, ...extra });
+
+  test('a created note is sent create-only, then the server id is reconciled into the local copy', async () => {
+    const { engine, store, creates, sends, log: lg } = setup({
+      ops: [create('a.md')], notes: { 'nb/a.md': { content: '# a', dirty: true, tempId: 'tmp-1' } },
+      create: async () => ({ sha: 'n1', id: ULID }),
+    });
+    await engine.start();
+    expect(creates).toEqual([{ opId: expect.any(String), path: 'a.md', content: '# a' }]);
+    expect(sends).toEqual([]);
+    expect(store.outbox).toEqual([]);
+    expect(store.completed).toMatchObject({ sha: 'n1', sentContent: '# a', id: ULID });
+    // The text the server minted an id for gets that id, so the next update keeps it.
+    expect(store.completed.withId('# a')).toContain(`id: ${ULID}`);
+    expect(store.completed.withId(`---\nid: ${ULID}\n---\nbody`)).toBe(`---\nid: ${ULID}\n---\nbody`);
+    expect(store.copies.get('nb/a.md')).toMatchObject({ dirty: false, baseSha: 'n1' });
+    expect(lg.info).toHaveBeenCalledWith('operation replayed', expect.objectContaining({ type: 'create' }));
+  });
+
+  test('a folder is created before the notes in it, in queue order', async () => {
+    const order = [];
+    const { engine, store } = setup({
+      ops: [folder('create', 'dir'), create('dir/a.md'), bare('rename', 'dir/a.md', { newPath: 'dir/b.md' })],
+      notes: { 'nb/dir/a.md': { content: 'a', dirty: true } },
+      create: async (o) => { order.push(`create ${o.path}`); return { sha: 's', id: ULID }; },
+      sendStructure: async (o) => { order.push(`${o.type} ${o.path}`); return {}; },
+    });
+    await engine.start();
+    expect(order).toEqual(['create dir', 'create dir/a.md', 'rename dir/a.md']);
+    expect(store.outbox).toEqual([]);
+  });
+
+  test('a folder that cannot be created holds back everything beneath it, and only that', async () => {
+    const { engine, store, creates, structure } = setup({
+      ops: [folder('create', 'dir'), create('dir/a.md'), bare('rename', 'x.md', { newPath: 'dir/x.md' }), create('free.md')],
+      notes: { 'nb/dir/a.md': { content: 'a' }, 'nb/free.md': { content: 'f' } },
+      sendStructure: async () => { throw httpError(403, { message: 'no' }); },
+    });
+    await engine.start();
+    expect(creates.map((c) => c.path)).toEqual(['free.md']);
+    expect(structure.map((s) => `${s.type} ${s.path}`)).toEqual(['create dir']);
+    expect(store.outbox.map((o) => [o.path, o.state])).toEqual([['dir', 'failed'], ['dir/a.md', 'pending'], ['x.md', 'pending']]);
+  });
+
+  test('a folder that exists already counts as created', async () => {
+    const { engine, store, log: lg } = setup({
+      ops: [folder('create', 'dir')],
+      sendStructure: async () => { throw httpError(409); },
+    });
+    await engine.start();
+    expect(store.outbox).toEqual([]);
+    expect(lg.info).toHaveBeenCalledWith('operation found its result in place', expect.objectContaining({ why: 'exists' }));
+  });
+
+  test('a note that exists on the server at replay time is a create-create conflict: the remote stays, the new note gets a conflict name', async () => {
+    const { engine, store, copies, creates, events, target } = setup({
+      ops: [create('a.md')], notes: { 'nb/a.md': { content: 'mine', dirty: true, tempId: 'tmp-1' } },
+      create: async () => { throw httpError(412, { currentSha: 'theirs-sha' }); },
+      fetchRemote: async () => ({ text: 'theirs', sha: 'theirs-sha' }),
+    });
+    const changed = [];
+    target.addEventListener('nr:conflicts-changed', (e) => changed.push(e.detail.count));
+    await engine.start();
+    expect(creates).toHaveLength(1);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ path: expect.stringMatching(/^a \(conflict \d{4}-\d{2}-\d{2}\)\.md$/), content: 'mine' });
+    expect(copies[0].path).not.toBe('a.md');
+    expect(store.conflicts).toHaveLength(1);
+    expect(store.conflicts[0]).toMatchObject({
+      kind: 'create-create', path: 'a.md', copyPath: copies[0].path, remoteSha: 'theirs-sha', localText: 'mine', remoteText: 'theirs',
+    });
+    expect(store.outbox).toEqual([]);
+    expect(store.copies.get('nb/a.md')).toMatchObject({ content: 'theirs', baseSha: 'theirs-sha', dirty: false });
+    expect(engine.getState().counts.conflict).toBe(1);
+    expect(changed).toEqual([1]);
+    expect(events[0]).toMatchObject({ outcome: 'drained', sent: 0 });
+  });
+
+  test('create-create: a remote that vanished meanwhile still keeps the conflict entry and the copy', async () => {
+    const { engine, store, copies } = setup({
+      ops: [create('a.md')], notes: { 'nb/a.md': { content: 'mine', dirty: true } },
+      create: async () => { throw httpError(412, { currentSha: 'x' }); },
+      fetchRemote: async () => { throw httpError(404); },
+    });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(store.conflicts[0]).toMatchObject({ kind: 'create-create', remoteSha: 'x' });
+    expect(store.conflicts[0].remoteText).toBeUndefined();
+    expect(store.copies.has('nb/a.md')).toBe(false);
+  });
+
+  test('create-create: a remote that cannot be read is logged and the entry is kept without it', async () => {
+    const { engine, store, log: lg } = setup({
+      ops: [create('a.md')], notes: { 'nb/a.md': { content: 'mine' } },
+      create: async () => { throw httpError(412); },
+      fetchRemote: async () => { throw httpError(500); },
+    });
+    await engine.start();
+    expect(store.conflicts[0]).toMatchObject({ kind: 'create-create', remoteSha: null });
+    expect(lg.debug).toHaveBeenCalledWith('the remote text could not be read for a conflict entry', expect.anything());
+  });
+
+  test('a rename or move that was queued is sent with the same request as online and removed', async () => {
+    const { engine, store, structure } = setup({
+      ops: [bare('rename', 'a.md', { newPath: 'b.md' }), bare('move', 'c.md', { newPath: 'dir/c.md' }), bare('move', 'd', { folder: true, newPath: 'e/d' })],
+    });
+    await engine.start();
+    expect(structure.map((s) => [s.type, s.folder, s.path, s.newPath])).toEqual([
+      ['rename', false, 'a.md', 'b.md'], ['move', false, 'c.md', 'dir/c.md'], ['move', true, 'd', 'e/d'],
+    ]);
+    expect(store.outbox).toEqual([]);
+    expect(store.calls.filter((c) => c === 'completeOp')).toHaveLength(3);
+  });
+
+  test('a rename whose target exists is a failed operation that holds back its notes, not the others', async () => {
+    const { engine, store, sends, log: lg } = setup({
+      ops: [bare('rename', 'a.md', { newPath: 'b.md' }), op('b.md'), bare('rename', 'c.md', { newPath: 'b.md' }), op('z.md')],
+      notes: Object.fromEntries([note('b.md'), note('z.md')]),
+      sendStructure: async (o) => { if (o.path === 'a.md') throw httpError(409, { message: 'destination already exists' }); return {}; },
+    });
+    await engine.start();
+    expect(sends.map((s) => s.path)).toEqual(['z.md']);
+    expect(store.outbox.map((o) => [o.type, o.path, o.state])).toEqual([['rename', 'a.md', 'failed'], ['update', 'b.md', 'pending'], ['rename', 'c.md', 'pending']]);
+    expect(store.outbox[0].lastError).toEqual({ kind: 'http', status: 409 });
+    expect(lg.error).toHaveBeenCalledWith('operation was refused by the server and stays queued', expect.objectContaining({ type: 'rename', status: 409 }));
+    expect(engine.getState().counts.failed).toBe(1);
+  });
+
+  test('a rename of a note that is gone, and a move refused with 412, are failed operations too', async () => {
+    const { engine, store } = setup({
+      ops: [bare('rename', 'a.md', { newPath: 'b.md' }), bare('move', 'c.md', { newPath: 'd/c.md' })],
+      sendStructure: async (o) => { throw httpError(o.path === 'a.md' ? 404 : 412); },
+    });
+    await engine.start();
+    expect(store.outbox.map((o) => [o.state, o.lastError.status])).toEqual([['failed', 404], ['failed', 412]]);
+  });
+
+  test('a failed folder move holds back the notes beneath its old and its new path', async () => {
+    const { engine, sends } = setup({
+      ops: [bare('rename', 'docs', { folder: true, newPath: 'papers' }), op('papers/a.md'), bare('rename', 'x.md', { newPath: 'papers/x.md' }), op('docs/b.md'), op('free.md')],
+      notes: Object.fromEntries([note('papers/a.md'), note('docs/b.md'), note('free.md')]),
+      sendStructure: async () => { throw httpError(409); },
+    });
+    await engine.start();
+    expect(sends.map((s) => s.path)).toEqual(['free.md']);
+  });
+
+  test('a delete is sent guarded by the version the user saw, and removed when the server trashed it', async () => {
+    const { engine, store, structure } = setup({ ops: [bare('delete', 'a.md', { baseSha: 'seen' }), bare('delete', 'dir', { folder: true, baseSha: undefined })] });
+    await engine.start();
+    expect(structure.map((s) => [s.type, s.folder, s.path, s.baseSha])).toEqual([['delete', false, 'a.md', 'seen'], ['delete', true, 'dir', undefined]]);
+    expect(store.outbox).toEqual([]);
+  });
+
+  test('a delete of a note that changed since is a delete-edit conflict: it is not applied and the user is asked', async () => {
+    const { engine, store, target, events } = setup({
+      ops: [bare('delete', 'a.md', { baseSha: 'seen' }), op('b.md')],
+      notes: { 'nb/b.md': { content: 'b' } },
+      sendStructure: async (o) => { if (o.type === 'delete') throw httpError(412, { currentSha: 'edited-sha' }); return {}; },
+      fetchRemote: async () => ({ text: 'edited elsewhere', sha: 'edited-sha' }),
+    });
+    const changed = [];
+    target.addEventListener('nr:conflicts-changed', (e) => changed.push(e.detail.count));
+    await engine.start();
+    expect(store.conflicts).toHaveLength(1);
+    expect(store.conflicts[0]).toMatchObject({ kind: 'delete-edit', path: 'a.md', remoteSha: 'edited-sha', remoteText: 'edited elsewhere' });
+    expect('copyPath' in store.conflicts[0]).toBe(false);
+    expect(store.outbox.map((o) => o.path)).toEqual([]); // the delete went; the note b.md was sent
+    expect(engine.getState().counts.conflict).toBe(1);
+    expect(changed).toEqual([1]);
+    expect(events[0]).toMatchObject({ outcome: 'drained' });
+  });
+
+  test('delete-edit: when the remote cannot be read the 412 sha is kept; a note gone meanwhile just counts as deleted', async () => {
+    const a = setup({
+      ops: [bare('delete', 'a.md', { baseSha: 'seen' })],
+      sendStructure: async () => { throw httpError(412, { currentSha: 'sha-from-412' }); },
+      fetchRemote: async () => { throw httpError(500); },
+    });
+    await a.engine.start();
+    expect(a.store.conflicts[0]).toMatchObject({ kind: 'delete-edit', remoteSha: 'sha-from-412' });
+    expect(a.store.conflicts[0].remoteText).toBeUndefined();
+    const b = setup({
+      ops: [bare('delete', 'a.md', { baseSha: 'seen' })],
+      sendStructure: async () => { throw httpError(412); },
+      fetchRemote: async () => { throw httpError(404); },
+    });
+    await b.engine.start();
+    expect(b.store.conflicts).toEqual([]);
+    expect(b.store.outbox).toEqual([]);
+    const c = setup({
+      ops: [bare('delete', 'a.md', { baseSha: 'seen' })],
+      sendStructure: async () => { throw httpError(412); },
+      fetchRemote: async () => { throw httpError(500); },
+    });
+    await c.engine.start();
+    expect(c.store.conflicts[0].remoteSha).toBeNull();
+  });
+
+  test('delete-edit when the operation vanished meanwhile settles nothing', async () => {
+    const { engine, store, events } = setup({
+      ops: [bare('delete', 'a.md', { baseSha: 'seen' })],
+      sendStructure: async () => { store.clearAll(); throw httpError(412); },
+    });
+    await engine.start();
+    expect(store.conflicts).toEqual([]);
+    expect(events[0].outcome).toBe('cleared');
+  });
+
+  test('a note or folder that is already gone counts as deleted', async () => {
+    const { engine, store, log: lg } = setup({
+      ops: [bare('delete', 'a.md', { baseSha: 's' }), bare('delete', 'dir', { folder: true })],
+      sendStructure: async () => { throw httpError(404); },
+    });
+    await engine.start();
+    expect(store.outbox).toEqual([]);
+    expect(lg.info).toHaveBeenCalledWith('operation found its result in place', expect.objectContaining({ why: 'gone' }));
+  });
+
+  test('any other refusal of a delete or folder change is a failed operation', async () => {
+    const { engine, store } = setup({
+      ops: [bare('delete', 'a.md', { baseSha: 's' }), bare('delete', 'dir', { folder: true }), folder('create', 'f')],
+      sendStructure: async () => { throw httpError(403); },
+    });
+    await engine.start();
+    expect(store.outbox.map((o) => o.state)).toEqual(['failed', 'failed', 'failed']);
+  });
+
+  test('a created note whose local copy is gone fails without a request', async () => {
+    const { engine, store, creates } = setup({ ops: [create('a.md')], notes: {} });
+    await engine.start();
+    expect(creates).toEqual([]);
+    expect(store.outbox[0]).toMatchObject({ state: 'failed', lastError: { kind: 'local-missing' } });
+  });
+
+  test('a structure change meets the usual rules: network error backs off, login wall pauses, 5xx retries only that note', async () => {
+    const wall = Object.assign(new Error('sign in'), { authRequired: true, reason: 'redirect' });
+    const a = setup({ ops: [bare('rename', 'a.md', { newPath: 'b.md' })], sendStructure: async () => { throw wall; } });
+    await a.engine.start();
+    expect(a.engine.getState().state).toBe('needs-sign-in');
+    expect(a.store.outbox[0].state).toBe('pending');
+    const b = setup({ ops: [bare('delete', 'a.md', { baseSha: 's' }), folder('create', 'f')], sendStructure: async (o) => { if (o.type === 'delete') throw httpError(503); return {}; } });
+    await b.engine.start();
+    expect(b.store.outbox.map((o) => [o.type, o.attempts])).toEqual([['delete', 1]]);
+  });
+
+  test('a create that the server saw under this key with other text takes a new key once', async () => {
+    let n = 0;
+    const { engine, store, creates } = setup({
+      ops: [create('a.md')], notes: { 'nb/a.md': { content: 'later text' } },
+      create: async () => { if (n++ === 0) throw httpError(422, { message: 'Idempotency-Key was already used for a different request' }); return { sha: 's', id: ULID }; },
+    });
+    await engine.start();
+    expect(creates).toHaveLength(2);
+    expect(creates[1].opId).not.toBe(creates[0].opId);
+    expect(store.outbox).toEqual([]);
+  });
+
+  test('a create whose operation vanished while it was sent writes nothing', async () => {
+    const { engine, store, events } = setup({
+      ops: [create('a.md')], notes: { 'nb/a.md': { content: 'x' } },
+      create: async () => { store.clearAll(); return { sha: 's', id: ULID }; },
+    });
+    await engine.start();
+    expect(store.copies.get('nb/a.md').dirty).toBeUndefined();
+    expect(events[0].outcome).toBe('cleared');
   });
 });

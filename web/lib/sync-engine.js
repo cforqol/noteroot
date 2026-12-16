@@ -70,9 +70,11 @@
  */
 
 import { isOnline as defaultIsOnline, whenOnline as defaultWhenOnline, onOfflineChange as defaultOnOfflineChange } from './offline.js';
-import { replayUpdate, replayCreate, getSource } from './notes-api.js';
+import { replayUpdate, replayCreate, replayStructure, getSource } from './notes-api.js';
 import { saveConflictCopy, conflictDate, CONFLICTS_CHANGED_EVENT } from './conflicts.js';
 import { createRunLock } from './sync-lock.js';
+import { isValidId, readFrontmatter, normalizeNote } from './frontmatter.js';
+import { isWithin } from './tree.js';
 
 export const BACKOFF_BASE_MS = 2000;
 export const BACKOFF_CAP_MS = 5 * 60 * 1000;
@@ -80,7 +82,7 @@ export const RETRY_AFTER_MAX_MS = 60 * 60 * 1000;
 export const CHANNEL_NAME = 'noteroot-sync';
 export const REPLAY_FINISHED_EVENT = 'nr:replay-finished';
 export const STATES = ['idle', 'running', 'paused', 'needs-sign-in', 'account-mismatch', 'offline'];
-const SUPPORTED_TYPES = new Set(['update']);
+const SUPPORTED_TYPES = new Set(['create', 'update', 'rename', 'move', 'delete']);
 const COUNT_KEYS = ['total', 'pending', 'inflight', 'conflict', 'failed', 'paused'];
 
 /** Delay before attempt number `attempts + 1`, `attempts >= 1` already made. */
@@ -124,6 +126,32 @@ export function countOps(ops, conflicts = 0) {
 }
 
 const noteKey = (o) => `${o.slug}\n${o.path}`;
+const newPathKey = (o) => `${o.slug}\n${o.newPath}`;
+
+/**
+ * The items a run does not touch because an earlier operation on them needs
+ * attention: a note by its path (and the path it moves to), a folder with
+ * everything beneath it (a folder's create comes before its children, so a
+ * failed one holds them back).
+ */
+function newBlocker() {
+  const keys = new Set();
+  const dirs = [];
+  return {
+    block(o) {
+      keys.add(noteKey(o));
+      if (o.newPath !== undefined) keys.add(newPathKey(o));
+      if (o.folder) dirs.push([o.slug, o.path], ...(o.newPath === undefined ? [] : [[o.slug, o.newPath]]));
+    },
+    has(o) {
+      return keys.has(noteKey(o)) || (o.newPath !== undefined && keys.has(newPathKey(o)))
+        || dirs.some(([slug, dir]) => slug === o.slug && (isWithin(o.path, dir) || (o.newPath !== undefined && isWithin(o.newPath, dir))));
+    },
+  };
+}
+
+/** The note's text with the server's id in its frontmatter, unless it has one (the server mints one for a text without). */
+const withServerId = (path, id) => (text) => (isValidId(readFrontmatter(text).id) ? text : normalizeNote(text, { path, id }).content);
 const emptyCounts = () => countOps([]);
 
 function cleanCounts(c) {
@@ -161,6 +189,8 @@ const defaultLog = {
  * @param {() => Promise<void>} [o.onAccountReplaced]  clears the previous account's other local data
  * @param {(op:object, content:string) => Promise<{sha?:string}>} [o.send]
  * @param {(slug:string, path:string, content:string, key:string) => Promise<{sha?:string}>} [o.createCopy]  create-only PUT of a conflict copy (412: name taken)
+ * @param {(op:object, content:string) => Promise<{sha?:string, id?:string}>} [o.create]  create-only PUT of a queued new note (412: the path is taken)
+ * @param {(op:object) => Promise<object>} [o.sendStructure]  the rename, move, delete and folder operations
  * @param {(slug:string, path:string) => Promise<{text:string, sha:string|null}>} [o.fetchRemote]  the remote text for the conflict entry
  * @param {() => boolean} [o.isOnline]
  * @param {() => Promise<void>} [o.whenOnline]
@@ -180,6 +210,8 @@ export function createSyncEngine({
   onAccountReplaced = async () => {},
   send = (op, content) => replayUpdate(op.slug, op.path, content, { baseSha: op.baseSha, idempotencyKey: op.opId }),
   createCopy = (slug, path, content, key) => replayCreate(slug, path, content, { idempotencyKey: key }),
+  create = (op, content) => replayCreate(op.slug, op.path, content, { idempotencyKey: op.opId }),
+  sendStructure = (op) => replayStructure(op),
   fetchRemote = (slug, path) => getSource(slug, path, undefined, { preferLocal: false }),
   isOnline = defaultIsOnline,
   whenOnline = defaultWhenOnline,
@@ -311,19 +343,22 @@ export function createSyncEngine({
   /**
    * Keep the local text of a conflicted update (#154): the remote stays, the
    * text becomes a conflict copy next to it and a store entry records both.
-   * `reason` is 'edit-edit' (412) or 'edit-delete' (404). Resolves like
-   * `replayOne`: 'conflict' (settled), 'rotated' (the note changed meanwhile:
-   * go again), 'cleared', or what the failure of the copy itself means.
+   * `reason` is 'edit-edit' (412), 'edit-delete' (404) or, for a queued new
+   * note whose path the server has (412), 'create-create': the remote stays
+   * untouched and the new note is saved under the copy's name (#152). Resolves
+   * like `replayOne`: 'conflict' (settled), 'rotated' (the note changed
+   * meanwhile: go again), 'cleared', or what the failure of the copy itself
+   * means.
    */
   async function keepAsCopy(store, op, e, run, content, reason) {
     let remote = null;
-    if (reason === 'edit-edit') {
+    if (reason !== 'edit-delete') {
       try {
         remote = await fetchRemote(op.slug, op.path);
       } catch (err) {
         // The server answers 412 for an update of a note that is gone, so
         // only reading the remote tells the two apart.
-        if (err?.status === 404) reason = 'edit-delete';
+        if (err?.status === 404 && reason === 'edit-edit') reason = 'edit-delete';
         else log.debug('the remote text could not be read for a conflict entry', { run, opId: op.opId });
       }
     }
@@ -351,9 +386,62 @@ export function createSyncEngine({
       return patch(store, op, { state: 'pending' }, 'rotated');
     }
     log.warn('operation conflicted, the local text was kept as a conflict copy', { run, opId: op.opId, type: op.type, kind: reason });
+    return announceConflict();
+  }
+
+  async function announceConflict() {
     await refreshConflicts();
     target.dispatchEvent(new CustomEvent(CONFLICTS_CHANGED_EVENT, { detail: { count: conflictCount } }));
     return 'conflict';
+  }
+
+  /** The operation has no more to do: the server is already in the state it asked for. */
+  async function alreadyDone(store, op, run, why) {
+    await store.completeOp(op.seq);
+    log.info('operation found its result in place', { run, opId: op.opId, type: op.type, why });
+    return 'sent';
+  }
+
+  /**
+   * A queued delete met a note that changed since the user deleted it (412):
+   * the delete is not applied, the note stays and an entry asks the user
+   * ("delete anyway" or "keep", #154). A note that is gone meanwhile is simply
+   * deleted.
+   */
+  async function keepAfterDeleteConflict(store, op, e, run) {
+    let remote = null;
+    try {
+      remote = await fetchRemote(op.slug, op.path);
+    } catch (err) {
+      if (err?.status === 404) return alreadyDone(store, op, run, 'gone');
+      log.debug('the remote text could not be read for a conflict entry', { run, opId: op.opId });
+    }
+    const entry = {
+      slug: op.slug, path: op.path, kind: 'delete-edit', remoteSha: remote?.sha ?? e?.currentSha ?? null, createdAt: now(),
+    };
+    if (remote) entry.remoteText = remote.text;
+    if ((await store.settleConflict(op.seq, { entry, remote: null })) === null) return 'cleared';
+    log.warn('a queued delete was not applied, the note changed meanwhile', { run, opId: op.opId });
+    return announceConflict();
+  }
+
+  /**
+   * What an answer means for this kind of operation, when it is not the usual
+   * (null: nothing special). Update: 412 edit-edit, 404 edit-delete. New note:
+   * 412 create-create. Delete: 412 delete-edit, 404 done. Folder create: 409
+   * (exists) is done; folder delete: 404 is done. Anything else of a rename,
+   * move or folder change that is refused is a plain `failed` operation (the
+   * target exists, the source is gone).
+   */
+  function specialOutcome(store, op, e, run, content, kind) {
+    const folder = !!op.folder;
+    if (op.type === 'update' && kind === 'conflict') return keepAsCopy(store, op, e, run, content, 'edit-edit');
+    if (op.type === 'update' && kind === 'missing') return keepAsCopy(store, op, e, run, content, 'edit-delete');
+    if (op.type === 'create' && !folder && kind === 'conflict') return keepAsCopy(store, op, e, run, content, 'create-create');
+    if (op.type === 'delete' && !folder && kind === 'conflict') return keepAfterDeleteConflict(store, op, e, run);
+    if (op.type === 'delete' && kind === 'missing') return alreadyDone(store, op, run, 'gone');
+    if (op.type === 'create' && folder && e?.status === 409) return alreadyDone(store, op, run, 'exists');
+    return null;
   }
 
   async function handleFailure(store, op, e, run, content, fromCopy = false) {
@@ -368,8 +456,9 @@ export function createSyncEngine({
     // Refused for being offline: wait for connectivity. Should the app think
     // it is online after all, it is an ordinary transient failure (backoff).
     if (kind === 'offline' && !isOnline()) return patch(store, op, { state: 'pending' }, 'offline');
-    if (kind === 'conflict') return keepAsCopy(store, op, e, run, content, 'edit-edit');
-    if (kind === 'missing') return keepAsCopy(store, op, e, run, content, 'edit-delete');
+    const special = await specialOutcome(store, op, e, run, content, kind);
+    if (special) return special;
+    if (kind === 'conflict' || kind === 'missing') kind = 'failed'; // no meaning for this operation
     // The key was used for different text (a retry after a lost answer, with
     // newer text meanwhile): the first send may have landed. Take a new key once;
     // the unchanged baseSha then makes the server say 412 if it did, never apply twice.
@@ -392,22 +481,41 @@ export function createSyncEngine({
     );
   }
 
+  /** Settle an operation the server applied; null when it is gone (the store was cleared meanwhile). */
+  async function complete(store, op, res, content) {
+    if (op.folder || !(op.type === 'update' || op.type === 'create')) {
+      await store.completeOp(op.seq);
+      return true;
+    }
+    const created = op.type === 'create';
+    return !!(await store.completeUpdate(op.seq, {
+      sha: res?.sha, sentContent: content, ...(created ? { id: res?.id, withId: withServerId(op.path, res?.id) } : {}),
+    }));
+  }
+
   async function replayOne(store, op, run, gen) {
     if (!(await store.updateOp(op.seq, { state: 'inflight' }))) return 'cleared';
-    const note = await store.getNote(op.slug, op.path);
-    if (typeof note?.content !== 'string') {
-      log.error('the local copy of an operation is missing, it stays queued', { run, opId: op.opId });
-      return patch(store, op, { state: 'failed', lastError: { kind: 'local-missing' } }, 'failed');
+    // An edit and a new note send the local text of their note copy.
+    const hasText = !op.folder && (op.type === 'update' || op.type === 'create');
+    let content;
+    if (hasText) {
+      const note = await store.getNote(op.slug, op.path);
+      if (typeof note?.content !== 'string') {
+        log.error('the local copy of an operation is missing, it stays queued', { run, opId: op.opId });
+        return patch(store, op, { state: 'failed', lastError: { kind: 'local-missing' } }, 'failed');
+      }
+      content = note.content;
     }
     // stop() arrived while this operation was being prepared: nothing leaves now.
     if (gen !== abortGen) return patch(store, op, { state: 'pending' }, 'stopped');
     let res;
     try {
-      res = await send(op, note.content);
+      if (!hasText) res = await sendStructure(op);
+      else res = await (op.type === 'create' ? create(op, content) : send(op, content));
     } catch (e) {
-      return handleFailure(store, op, e, run, note.content);
+      return handleFailure(store, op, e, run, content);
     }
-    if (!(await store.completeUpdate(op.seq, { sha: res?.sha, sentContent: note.content }))) return 'cleared';
+    if (!(await complete(store, op, res, content))) return 'cleared';
     log.info('operation replayed', { run, opId: op.opId, type: op.type, attempts: op.attempts });
     return 'sent';
   }
@@ -416,15 +524,14 @@ export function createSyncEngine({
   function pick(ops, blocked, force, unsupported) {
     const t = now();
     for (const op of ops) {
-      const key = noteKey(op);
-      if (blocked.has(key)) continue;
+      if (blocked.has(op)) continue;
       if (!SUPPORTED_TYPES.has(op.type)) {
         unsupported.add(op.opId);
-        blocked.add(key);
+        blocked.block(op);
       } else if (op.state === 'conflict' || op.state === 'failed' || op.state === 'paused') {
-        blocked.add(key);
+        blocked.block(op);
       } else if (!force && op.nextAttemptAt > t) {
-        blocked.add(key);
+        blocked.block(op);
       } else {
         return op;
       }
@@ -522,7 +629,7 @@ export function createSyncEngine({
     const run = newId();
     const sum = { outcome: 'drained', sent: 0, conflicts: 0, failed: 0, retried: 0 };
     const unsupported = new Set();
-    const blocked = new Set();
+    const blocked = newBlocker();
     const started = now();
     runId = run;
     localRunning = true;
@@ -546,7 +653,7 @@ export function createSyncEngine({
         else if (result === 'offline') { sum.outcome = 'offline'; break; }
         else if (result === 'network') { sum.retried += 1; sum.outcome = 'network'; break; }
         else {
-          blocked.add(noteKey(op));
+          blocked.block(op);
           if (result === 'transient') sum.retried += 1;
           else if (result === 'conflict') sum.conflicts += 1;
           else sum.failed += 1;
@@ -560,7 +667,7 @@ export function createSyncEngine({
     } finally {
       localRunning = false;
     }
-    if (unsupported.size) log.debug('operations of a type not replayed yet were left queued', { run, count: unsupported.size });
+    if (unsupported.size) log.debug('operations of a type this version does not know were left queued', { run, count: unsupported.size });
     if (sum.outcome === 'offline' || (sum.outcome === 'network' && !isOnline())) parkUntilOnline();
     if (sum.outcome !== 'stopped') scheduleRetry(ops);
     counts = countOps(ops, conflictCount);
@@ -611,14 +718,20 @@ export function createSyncEngine({
       rerun = { trigger, force: force || !!rerun?.force };
       return active;
     }
+    // `active` is released in the same step that finds no trigger waiting: a
+    // request landing between the two would set `rerun` and never get a run.
     active = (async () => {
       let next = { trigger, force };
-      while (next && !destroyed && !halt) {
-        rerun = null;
-        await lockedRun(next.trigger, next.force);
-        next = rerun;
+      try {
+        while (next && !destroyed && !halt) {
+          rerun = null;
+          await lockedRun(next.trigger, next.force);
+          next = rerun;
+        }
+      } finally {
+        active = null;
       }
-    })().finally(() => { active = null; });
+    })();
     return active;
   }
 

@@ -776,9 +776,9 @@ Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-on
 
 What you have already read stays readable without a connection, and an
 opened note can be **edited offline** (#151): the edit is saved on this device
-and queued. It is sent to the server by the sync engine (#153, not built yet:
-until then the edit waits on this device, and the status says so). Creating,
-renaming, moving and deleting offline are still refused (#152).
+and queued, and sent to the server when you are back online (#153). You can
+also **create, rename, move and delete** notes and folders offline (#152):
+those changes are queued the same way and sent in order.
 
 - **What is kept**: the app itself, the notebook list and — every time you
   open them while online — a note, its notebook's folder tree, tags and folder
@@ -826,8 +826,8 @@ renaming, moving and deleting offline are still refused (#152).
   Signing out is the way to clear a shared browser; an expired session does
   not wipe local data. See the [threat model](threat-model.md).
 - **While offline** the top bar shows an **Offline — edits are saved on this
-  device** badge. **+** (new note) and its ▾ menu, 📅 *Today's note* and the
-  split pane's **Edit** are disabled. **Edit** stays on for a note of a
+  device** badge. 📅 *Today's note* and the
+  split pane's **Edit** are disabled; **+** (new note) and its ▾ menu work. **Edit** stays on for a note of a
   notebook that is not locked or encrypted and that this browser has checked
   while online (otherwise it explains why not). Saving (autosave, **Done**,
   **Save**) shows **Saved on this device, will sync when online**; that is not
@@ -836,14 +836,32 @@ renaming, moving and deleting offline are still refused (#152).
   Reopening the note offline shows your unsynced text, not the older cached
   copy. There is no markdown renderer in the browser, so it appears as source
   text under the banner **Showing your unsynced edit**; the formatted view is
-  back once the edit has synced. Everything else that writes — rename, move,
-  delete, restore, locking and unlocking, import, settings, tokens, plugins,
-  notebook create/rename/delete — is refused with *"You're offline —
+  back once the edit has synced. Everything else that writes — restore,
+  locking and unlocking, import, settings, tokens, plugins, notebook
+  create/rename/delete — is refused with *"You're offline —
   notebooks are read-only until you're back online."* A locked or encrypted
   notebook is never kept or queued: the edit is refused with an explanation.
   A save that fails with a network error although the app thought it was
   online is queued the same way. Everything comes back by itself when the
   connection does.
+- **Creating, renaming, moving and deleting offline (#152).** New notes and
+  folders, renames, moves and deletes of notes and
+  folders are saved on this device and queued, in a notebook that is not locked
+  or encrypted and that this browser has checked while online. The sidebar
+  shows the result at once: a new item appears, a renamed or moved one is at
+  its new place, a deleted one is gone. An item that exists on this device only
+  (new, renamed or moved) is shown in *italics* with a small dot, and its
+  tooltip says **Not synced yet. It is saved on this device and will sync when
+  you are back online.** Some changes are refused with an explanation instead
+  of being queued: a name that is already taken; moving a folder into itself;
+  renaming, moving or deleting a folder while notes in it still have changes
+  that are not synced (reconnect so they sync, then try again); changing an
+  item that is being sent right now or needs attention (try again in a moment);
+  and **deleting a note this browser has never opened while online**, because
+  the delete could remove a newer version made elsewhere (open it once while
+  online, or delete it when you are back online). Creating a note and deleting
+  it again before reconnecting cancels both, and renaming a new note just
+  gives it the new name.
 - **Back online (#153).** Edits saved on this device are sent by themselves,
   oldest first, as soon as the app can reach the server again (also when the
   page is opened with edits still waiting). Nothing is removed from the queue
@@ -857,7 +875,15 @@ renaming, moving and deleting offline are still refused (#152).
   conflict copy (`<name> (conflict YYYY-MM-DD).md`) next to the current note
   and listed as an unresolved conflict until it can be resolved (the resolution
   dialog is a later release, #155); your other edits still
-  go through.
+  go through. Structure changes follow the same rule: a new folder is created
+  before the notes made in it, and a folder that cannot be created keeps what is
+  inside it waiting. A new note whose name the server already has (made
+  elsewhere meanwhile) never overwrites it; yours is saved as a conflict copy.
+  A note you deleted offline that was changed elsewhere in the meantime is **not
+  deleted**: it stays, and an unresolved conflict offers *delete anyway* or
+  *keep* (again, the dialog is #155). A rename or move whose target now exists,
+  or whose source is gone, is shown as failed and needs attention. Once
+  everything is sent, the tree is refreshed from the server.
 - Unlike that badge, which only appears once you're offline, a small
   **connectivity dot** just left of the *noteroot* title in the top bar is
   always visible: green while online, red once the browser/service worker

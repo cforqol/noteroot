@@ -99,7 +99,8 @@ test('Edit stays available offline, a save is queued and not sent, and reopening
   down = true;
   setOnline(false);
   expect($('editbtn').disabled).toBe(false);
-  expect($('new-note').disabled).toBe(true);
+  expect($('new-note').disabled).toBe(false); // creating is queued offline (#152)
+  expect($('todays-note').disabled).toBe(true);
 
   $('editbtn').click();
   await until(() => !$('editor').hidden && $('editbody').value.includes('base text'), 'editor');

@@ -4,7 +4,8 @@ import {
   deleteFolder, getFolderPrefs, setFolderPref, listTrash, restoreTrash, getNote, getSource, getRaw,
   deleteTrashEntry, setTrashRetention, purgeTrash,
   restoreTrashFolder, deleteTrashFolder,
-  saveNote, replayUpdate, replayCreate, exportNotebook, exportSelection, importNotebook, createBackup, resourceStats,
+  saveNote, replayUpdate, replayCreate, replayDelete, replayMove, replayCreateFolder, replayMoveFolder, replayDeleteFolder,
+  replayStructure, exportNotebook, exportSelection, importNotebook, createBackup, resourceStats,
   createNotebook, renameNotebook, deleteNotebook,
   listResources, deleteResource, verifyResource, listResourceRefs, fetchResourceFromUrl, listTags, listKarakeepBookmarks,
   lockStatus, setLock, removeLock, unlock, relock,
@@ -380,7 +381,7 @@ describe('saveNote offline (#151)', () => {
 
   test('other mutations still refuse offline', async () => {
     setOnline(false);
-    await expect(createFolder('nb', 'f')).rejects.toMatchObject({ offline: true });
+    await expect(createFolder('nb', 'f', undefined, { queueOffline: false })).rejects.toMatchObject({ offline: true });
     await expect(setTrashRetention('nb', 3)).rejects.toMatchObject({ offline: true });
   });
 
@@ -1262,5 +1263,193 @@ describe('replayCreate (#154)', () => {
     await expect(replayCreate('nb', 'a.md', 'x', { idempotencyKey: 'k' }, jest.fn(async () => taken))).rejects.toMatchObject({ status: 412 });
     const html = { ...ok, headers: { get: () => 'text/html' } };
     await expect(replayCreate('nb', 'a.md', 'x', { idempotencyKey: 'k' }, jest.fn(async () => html))).rejects.toMatchObject({ authRequired: true });
+  });
+});
+
+describe('structure changes offline (#152)', () => {
+  let store;
+  const netError = () => ({ throwError: new TypeError('Failed to fetch') });
+
+  beforeEach(async () => {
+    resetExclusions();
+    const m = new Map([[PLAIN_MARKER_KEY, JSON.stringify(['nb'])]]);
+    const storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) };
+    store = await openOfflineStore({ indexedDB: new IDBFactory(), storage: null, log: { debug() {}, warn() {} } });
+    configureOfflineWrites({
+      getStore: async () => store, storage, fetchEncryptionStatus: async () => ({ enabled: false }),
+      log: { debug() {}, warn() {} },
+    });
+  });
+  afterEach(() => {
+    configureOfflineWrites(null);
+    store.close();
+  });
+
+  test('createNote offline queues a create-only operation and keeps the text as an unsynced copy', async () => {
+    setOnline(false);
+    const f = mockFetch([]);
+    const res = await createNote('nb', 'new.md', '# new', f);
+    expect(res).toMatchObject({ queued: true, path: 'new.md', sha: null });
+    expect(f).not.toHaveBeenCalled();
+    expect((await store.listOutbox())[0]).toMatchObject({ type: 'create', path: 'new.md', createOnly: true, tempId: res.tempId });
+    expect(await store.getNote('nb', 'new.md')).toMatchObject({ content: '# new', dirty: true });
+  });
+
+  test('createNote online sends the create-only PUT unchanged; a refusal is never queued', async () => {
+    const ok = mockFetch([{ status: 201, body: { path: 'n.md', id: 'I', sha: 's' } }]);
+    expect(await createNote('nb', 'n.md', 'x', ok)).toEqual({ path: 'n.md', id: 'I', sha: 's' });
+    expect(ok.calls[0].init.headers['If-None-Match']).toBe('*');
+    const taken = mockFetch([{ status: 412, body: { error: 'exists' } }]);
+    await expect(createNote('nb', 'n.md', 'x', taken)).rejects.toMatchObject({ status: 412 });
+    expect(await store.listOutbox()).toEqual([]);
+  });
+
+  test('a network error while believed online queues the create; a plain error propagates', async () => {
+    const f = mockFetch([netError()]);
+    expect(await createNote('nb', 'n.md', 'x', f)).toMatchObject({ queued: true });
+    expect(await store.listOutbox()).toHaveLength(1);
+    const g = mockFetch([netError()]);
+    await expect(createNote('nb', 'm.md', 'x', g, { queueOffline: false })).rejects.toBeInstanceOf(TypeError);
+    expect(await store.listOutbox()).toHaveLength(1);
+  });
+
+  test('queueOffline: false keeps the old behaviour offline', async () => {
+    setOnline(false);
+    await expect(createNote('nb', 'n.md', 'x', undefined, { queueOffline: false })).rejects.toMatchObject({ offline: true });
+    await expect(deleteNote('nb', 'n.md', undefined, { queueOffline: false, baseSha: 's' })).rejects.toMatchObject({ offline: true });
+  });
+
+  test('deleteNote offline queues a delete with the version this device knows', async () => {
+    await store.putNote('nb', 'a.md', { content: 'x', baseSha: 'sha7' });
+    setOnline(false);
+    expect(await deleteNote('nb', 'a.md')).toMatchObject({ queued: true });
+    expect((await store.listOutbox())[0]).toMatchObject({ type: 'delete', path: 'a.md', baseSha: 'sha7' });
+    expect(await store.getNote('nb', 'a.md')).toBeNull();
+  });
+
+  test('deleteNote online reads the sha, sends the guarded DELETE, and queues on a network error of either request', async () => {
+    const ok = mockFetch([{ status: 200, body: { sha: 'cur' } }, { status: 200, body: { trashed: ['t'] } }]);
+    expect(await deleteNote('nb', 'a.md', ok)).toEqual({ trashed: ['t'] });
+    expect(ok.calls[1].init.headers['If-Match']).toBe('"cur"');
+    const readFails = mockFetch([netError()]);
+    // The version was never read, so a blind delete is refused instead of queued.
+    await expect(deleteNote('nb', 'a.md', readFails)).rejects.toMatchObject({ code: 'unknown-version' });
+    const sendFails = mockFetch([netError()]);
+    expect(await deleteNote('nb', 'b.md', sendFails, { baseSha: 'known' })).toMatchObject({ queued: true });
+    expect((await store.listOutbox()).map((o) => [o.path, o.baseSha])).toEqual([['b.md', 'known']]);
+    const refused = mockFetch([{ status: 412, body: { error: 'changed' } }]);
+    await expect(deleteNote('nb', 'c.md', refused, { baseSha: 'old' })).rejects.toMatchObject({ status: 412 });
+    const noQueue = mockFetch([netError()]);
+    await expect(deleteNote('nb', 'c.md', noQueue, { baseSha: 'old', queueOffline: false })).rejects.toBeInstanceOf(TypeError);
+  });
+
+  test('moveNote, createFolder, moveFolder and deleteFolder queue offline and on a network error', async () => {
+    setOnline(false);
+    expect(await createFolder('nb', 'dir')).toMatchObject({ queued: true, path: 'dir' });
+    expect(await moveFolder('nb', 'dir', 'dir2')).toMatchObject({ queued: true });
+    expect(await moveNote('nb', 'a.md', 'b.md')).toMatchObject({ queued: true });
+    expect(await deleteFolder('nb', 'zzz')).toMatchObject({ queued: true });
+    expect((await store.listOutbox()).map((o) => `${o.type}:${o.path}`)).toEqual(['create:dir2', 'rename:a.md', 'delete:zzz']);
+    setOnline(true);
+    expect(await createFolder('nb', 'f1', mockFetch([netError()]))).toMatchObject({ queued: true });
+    expect(await moveFolder('nb', 'f1', 'f2', mockFetch([netError()]))).toMatchObject({ queued: true });
+    expect(await moveNote('nb', 'c.md', 'd.md', mockFetch([netError()]))).toMatchObject({ queued: true });
+    expect(await deleteFolder('nb', 'g', mockFetch([netError()]))).toMatchObject({ queued: true });
+  });
+
+  test('online they send the same requests as before', async () => {
+    const f = mockFetch([{ status: 200, body: {} }, { status: 201, body: {} }, { status: 200, body: {} }, { status: 200, body: {} }]);
+    await moveNote('nb', 'a.md', 'b.md', f);
+    await createFolder('nb', 'dir', f);
+    await moveFolder('nb', 'dir', 'dir2', f);
+    await deleteFolder('nb', 'dir2', f);
+    expect(f.calls.map((c) => [c.init.method, c.url])).toEqual([
+      ['PATCH', '/n/nb/note'], ['POST', '/n/nb/folder'], ['PATCH', '/n/nb/folder'], ['DELETE', '/n/nb/folder?path=dir2'],
+    ]);
+    expect(JSON.parse(f.calls[0].init.body)).toEqual({ from: 'a.md', to: 'b.md' });
+  });
+
+  test('an excluded notebook is refused with the explanation', async () => {
+    excludeScope('nb', '', 'encryption');
+    setOnline(false);
+    await expect(createNote('nb', 'n.md', 'x')).rejects.toMatchObject({ excluded: true });
+    await expect(moveNote('nb', 'a.md', 'b.md')).rejects.toMatchObject({ excluded: true });
+  });
+
+  test('getTree shows the queued changes while some exist and is the server tree otherwise', async () => {
+    const tree = { name: '', path: '', isDir: true, children: [{ name: 'a.md', path: 'a.md', isDir: false }] };
+    setOnline(false);
+    await createNote('nb', 'new.md', 'x');
+    setOnline(true);
+    const shown = await getTree('nb', mockFetch([{ status: 200, body: tree }]));
+    expect(shown.children.map((c) => [c.name, !!c.unsynced])).toEqual([['a.md', false], ['new.md', true]]);
+    expect(tree.children).toHaveLength(1);
+    for (const o of await store.listOutbox()) await store.completeOp(o.seq);
+    expect(await getTree('nb', mockFetch([{ status: 200, body: tree }]))).toEqual(tree);
+    expect(await getTree('nb', mockFetch([{ status: 200, body: tree }]))).toEqual(tree);
+    await expect(getTree('nb', mockFetch([{ status: 500, body: { error: 'x' } }]))).rejects.toMatchObject({ status: 500 });
+  });
+});
+
+describe('replaying structure changes (#152)', () => {
+  const ok = { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ sha: 'cur' }) };
+  const answer = (over) => jest.fn(async () => ({ ...ok, ...over }));
+  const call = (f, i = 0) => ({ url: f.mock.calls[i][0], init: f.mock.calls[i][1] });
+
+  test('replayDelete sends the guarded DELETE with the operation id and never follows a redirect', async () => {
+    const f = answer({ json: async () => ({ trashed: ['t'] }) });
+    expect(await replayDelete('nb', 'a b.md', { baseSha: 'sha1', idempotencyKey: 'op-d' }, f)).toEqual({ trashed: ['t'] });
+    const { url, init } = call(f);
+    expect(url).toBe('/n/nb/note?path=a%20b.md');
+    expect(init).toMatchObject({ method: 'DELETE', redirect: 'manual' });
+    expect(init.headers).toMatchObject({ 'If-Match': '"sha1"', 'Idempotency-Key': 'op-d', 'Content-Type': 'application/json' });
+  });
+
+  test('replayDelete without a version reads the current one first; a missing note is a 404', async () => {
+    const f = jest.fn()
+      .mockResolvedValueOnce(ok)
+      .mockResolvedValueOnce({ ...ok, json: async () => ({ trashed: [] }) });
+    await replayDelete('nb', 'a.md', { idempotencyKey: 'k' }, f);
+    expect(call(f, 0)).toMatchObject({ url: '/n/nb/note?path=a.md', init: { method: 'GET', redirect: 'manual' } });
+    expect(call(f, 1).init.headers['If-Match']).toBe('"cur"');
+    const gone = answer({ ok: false, status: 404, statusText: 'Not Found', json: async () => ({ error: 'gone' }) });
+    await expect(replayDelete('nb', 'a.md', { idempotencyKey: 'k' }, gone)).rejects.toMatchObject({ status: 404 });
+  });
+
+  test('replayDelete reports the 412 with the current sha', async () => {
+    const f = answer({ ok: false, status: 412, json: async () => ({ error: 'precondition failed', currentSha: 'now' }) });
+    await expect(replayDelete('nb', 'a.md', { baseSha: 'old', idempotencyKey: 'k' }, f)).rejects.toMatchObject({ status: 412, currentSha: 'now' });
+  });
+
+  test('note and folder operations send the same requests as the online calls, plus the key', async () => {
+    const f = answer({ json: async () => ({}) });
+    await replayMove('nb', 'a.md', 'b.md', { idempotencyKey: 'k1' }, f);
+    await replayCreateFolder('nb', 'dir', { idempotencyKey: 'k2' }, f);
+    await replayMoveFolder('nb', 'dir', 'dir2', { idempotencyKey: 'k3' }, f);
+    await replayDeleteFolder('nb', 'dir2', { idempotencyKey: 'k4' }, f);
+    expect(f.mock.calls.map(([url, init]) => [init.method, url, init.headers['Idempotency-Key']])).toEqual([
+      ['PATCH', '/n/nb/note', 'k1'], ['POST', '/n/nb/folder', 'k2'], ['PATCH', '/n/nb/folder', 'k3'], ['DELETE', '/n/nb/folder?path=dir2', 'k4'],
+    ]);
+    expect(JSON.parse(call(f, 0).init.body)).toEqual({ from: 'a.md', to: 'b.md' });
+    expect(JSON.parse(call(f, 1).init.body)).toEqual({ path: 'dir' });
+  });
+
+  test('a login wall is not an answer to a structure change', async () => {
+    const wall = answer({ headers: { get: () => 'text/html' } });
+    await expect(replayMove('nb', 'a.md', 'b.md', { idempotencyKey: 'k' }, wall)).rejects.toMatchObject({ authRequired: true });
+  });
+
+  test('replayStructure picks the request from the operation record', async () => {
+    const f = answer({ json: async () => ({}) });
+    const op = (o) => ({ slug: 'nb', opId: 'op', ...o });
+    await replayStructure(op({ type: 'delete', path: 'a.md', baseSha: 's' }), f);
+    await replayStructure(op({ type: 'delete', path: 'dir', folder: true }), f);
+    await replayStructure(op({ type: 'create', path: 'dir', folder: true }), f);
+    await replayStructure(op({ type: 'rename', path: 'a.md', newPath: 'b.md' }), f);
+    await replayStructure(op({ type: 'move', path: 'dir', newPath: 'x/dir', folder: true }), f);
+    expect(f.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
+      'DELETE /n/nb/note?path=a.md', 'DELETE /n/nb/folder?path=dir', 'POST /n/nb/folder', 'PATCH /n/nb/note', 'PATCH /n/nb/folder',
+    ]);
+    expect(call(f, 0).init.headers['If-Match']).toBe('"s"');
   });
 });

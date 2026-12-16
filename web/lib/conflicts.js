@@ -201,7 +201,7 @@ export function createConflictApi({
       if (entry.kind === 'delete-edit') throw new ConflictError('There is no remote text to keep.', 'not-applicable');
       if (entry.copyPath && !keepAsNote) {
         try {
-          await remove(entry.slug, entry.copyPath);
+          await remove(entry.slug, entry.copyPath, undefined, { queueOffline: false });
         } catch (e) {
           if (e?.status !== 404) throw e;
         }
@@ -216,7 +216,7 @@ export function createConflictApi({
       const entry = await need(s, id);
       if (entry.kind !== 'delete-edit') throw new ConflictError('Only a delete conflict can delete the note.', 'not-applicable');
       try {
-        await guarded(s, entry, () => remove(entry.slug, entry.path, undefined, entry.remoteSha ? { baseSha: entry.remoteSha } : undefined));
+        await guarded(s, entry, () => remove(entry.slug, entry.path, undefined, { queueOffline: false, ...(entry.remoteSha ? { baseSha: entry.remoteSha } : {}) }));
       } catch (e) {
         if (e?.status !== 404) throw e;
       }

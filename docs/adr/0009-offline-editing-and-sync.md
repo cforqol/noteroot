@@ -118,8 +118,9 @@ Implementation note (#150, `web/lib/offline-store.js`): in v1 the `notes`
 records carry `slug`, `dirty` and `updatedAt` in clear and `path`, `content`,
 `baseSha`, `tempId` and `serverId` in the sealed payload; the outbox keeps
 `type`, `slug`, `state`, `attempts`, `nextAttemptAt` and `createdAt` in clear
-and `path`, `newPath`, `tempId`, `baseSha`, `createOnly` and `lastError`
-sealed. `baseContent` is not created (see Conflict handling), and `meta`
+and `path`, `newPath`, `tempId`, `serverId`, `folder`, `baseSha`,
+`createOnly` and `lastError` sealed (`serverId` and `folder` arrived with
+#152). `baseContent` is not created (see Conflict handling), and `meta`
 holds only `schemaVersion`; the wrapped key record and per-device counters
 arrive with #158.
 
@@ -253,11 +254,10 @@ row: no text from either side is dropped without an explicit user choice):
 | rename-edit (local rename, remote edit) | 412 or success | Renames do not change content, so nothing is lost: applied; a target path collision (409/412) becomes a `failed` operation shown to the user. |
 | create-create | 412 on `If-None-Match: *` | The remote note is untouched. The offline note is saved under a non-colliding name (conflict copy name) and the user is told. |
 
-As built (#154): the engine replays `update` operations only, so edit-edit
-(412) and edit-delete / rename-edit (404) are handled in the engine; the
-delete-edit and create-create entries are supported by the store and the
-resolution API (`web/lib/conflicts.js`) and wait for those operation types to
-be queued (#152). On 412 the engine reads the remote note; a 404 there is
+As built (#154, #152): the engine settles edit-edit (412) and edit-delete /
+rename-edit (404) of an `update`, create-create (412 of a queued create) and
+delete-edit (412 of a queued delete) itself; the store and the resolution API
+(`web/lib/conflicts.js`) serve all four kinds. On 412 the engine reads the remote note; a 404 there is
 treated as edit-delete. The copy is saved at `<name> (conflict YYYY-MM-DD).md`
 (numbered when taken) and the copy, the entry and the op removal are settled
 together. Resolution API `createConflictApi`: `keepBoth`, `useLocal`,
@@ -456,7 +456,8 @@ Decisions as built (`web/lib/offline-writes.js`, `notes-api.js`, `app.js`):
   import enabled; the import skips drafts of notebooks that are excluded or not
   known plain (`accept` option), which stay in localStorage.
 - Edit is no longer gated offline for eligible notes; new, today's note, split
-  edit, rename, move and delete stay gated until #152.
+  edit, rename, move and delete stayed gated until #152, which lifted the gate
+  for all of them except today's note and the split pane's editor.
 - Static cache is now `noteroot-static-v7-<hash>`; `offline-writes.js` and
   `exclusion-sync.js` are in `STATIC_ASSETS`.
 
@@ -593,8 +594,88 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   the triggers above cover every open-app case, and the service worker is unchanged
   apart from the precache list. Static cache is now `noteroot-static-v8-<hash>`
   (`sync-engine.js`, `sync-lock.js` precached).
-- **Not here:** structural op types (#152; an op of another type stays queued and
-  holds back its note), status UI and the resolution dialog (#155). Conflict handling is #154, below.
+- **Structural op types** (create, rename, move, delete) are replayed since
+  #152, see "Offline structure changes (#152)" below; an operation of a type
+  this version does not know stays queued and holds back its note. **Not
+  here:** status UI and the resolution dialog (#155). Conflict handling is #154, above.
+
+### Offline structure changes (#152) — implemented
+
+Creating, renaming, moving and deleting notes and folders offline are kept on
+the device and queued, then replayed by the engine. As built
+(`web/lib/offline-structure.js`, `notes-api.js`, `sync-engine.js`,
+`offline-store.js`, `app.js`):
+
+- **Queueing.** `createNote`, `moveNote`, `deleteNote`, `createFolder`,
+  `moveFolder` and `deleteFolder` in `notes-api.js` queue when the app is
+  offline or the request fails with a network error although it believed it was
+  online; a refusal by the server is never queued, and `queueOffline: false`
+  opts out (conflict resolution does, it acts on what the server holds now).
+  Each call runs the same protection and account checks as an offline edit
+  (`prepareQueue`): excluded, locked, encrypted and unchecked notebooks are
+  refused. Operations: `create` (`createOnly: true`, with `tempId`; a folder
+  create has no text), `rename`/`move` (`{path, newPath, baseSha?}`) and
+  `delete` (`{path, baseSha?}`); folder operations carry `folder: true`. The
+  local copy follows a rename or move at once, and a delete removes it at once.
+- **Folding.** What is still `pending` is changed instead of adding an
+  operation: an edit of a note still to be created updates its create; renaming
+  one changes the create's path; create then delete cancels both; renaming
+  again changes the pending rename (and drops it when the note is back at its
+  first path); deleting a renamed note deletes it at its first path; deleting a
+  note drops its pending edit; a pending edit follows a rename and is queued
+  again behind it. An operation that is in flight (or failed) is never changed:
+  the call fails with a "busy" error and nothing is queued or lost. The store's
+  `commit` does a fold in one transaction and re-checks that every touched
+  operation is still pending, so another tab's engine sending one meanwhile
+  stops the change.
+- **Refusals.** A target that is already claimed (a note here or a queued
+  create or move onto it) is refused like the server would (412 for notes, 409
+  for folders). A folder is not moved into its own subtree. A folder that
+  exists on the server and has unsynced work beneath it cannot be renamed,
+  moved or deleted until that is synced, because the queued operations of its
+  notes name the paths as they are now; a folder that is itself still to be
+  created takes everything beneath it along. **An offline delete of a note
+  whose version this device does not know is refused** with an explanation
+  (open it once while online, or delete it when back online): the delete is
+  guarded by `If-Match` of the version the user saw (their pending edit's base,
+  the rename's base, the caller's `baseSha` or the copy's `baseSha`), and
+  without one the replay would delete whatever the server holds by then.
+- **Replay.** The engine replays `create`, `update`, `rename`, `move` and
+  `delete` in queue order, so a folder's create comes before what is made in it;
+  a folder operation that needs attention holds back everything beneath it (and
+  a note operation the note's path and its target path). Requests are the online
+  ones plus `Idempotency-Key` = opId and no redirect following: a note create is
+  the create-only PUT (`If-None-Match: *`), a delete the guarded `If-Match`
+  DELETE, and `replayMove`, `replayCreateFolder`, `replayMoveFolder` and
+  `replayDeleteFolder` the rename, move and folder calls. A change to an
+  operation that was already tried gives it a new opId, since its request
+  differs now.
+- **Identity.** A queued create keeps `tempId` until the server answers; then
+  `completeUpdate` drops the op, makes the copy clean at the answered sha with
+  the server's ULID as `serverId` (the text gets that id in its frontmatter
+  unless it already has one, as the server mints one for a text without) and
+  gives the same id and sha to updates queued behind the create.
+- **Outcomes.** A 412 of a create is **create-create**: the remote note is left
+  alone and the new note is saved under a conflict copy name with a conflict
+  entry. A 412 of a delete is **delete-edit**: the note changed since the user
+  deleted it, so the delete is not applied, the note stays and an entry offers
+  "delete anyway" or "keep" (a 404 on reading it back means it is gone, and the
+  delete is done). A 404 on a delete, and a 409 on a folder create, mean the
+  server is already in the wanted state and the op is simply completed. Any
+  other refusal of a rename, move or folder change (the target exists, the
+  source is gone) marks the operation `failed`.
+- **Local view.** `overlayTree` applies the queue to the server's tree
+  (`getTree` does it when the notebook may have queued changes): created items
+  appear (with missing parent folders), renamed and moved ones are shown at
+  their new path, deleted ones are gone, and every touched item has
+  `unsynced: true`. The sidebar shows it in italics with a dot and the tooltip
+  "Not synced yet…" (`.node.unsynced`). After a replay that sent something or
+  drained the queue, `app.js` refreshes the tree.
+- **Gating.** The offline gate in `app.js` now covers only today's note (it
+  reads before it creates) and the split pane's editor; new note, the ▾ menu,
+  rename, move and delete are available offline for eligible notebooks.
+- Static cache is now `noteroot-static-v10-<hash>`; `offline-structure.js` is
+  in `STATIC_ASSETS`. Logs carry operation ids and types, never paths or text.
 
 ## Consequences
 
@@ -645,9 +726,9 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
 | #149 | this ADR |
 | #150 | Data model: stores, schema versioning, quota, crash pad import. Implemented in `web/lib/offline-store.js` (data layer only; no network, no UI, nothing calls it yet). v1 creates no `baseContent` field (provisional #175) and `meta` holds only `schemaVersion`; the sealing codec is the identity until #158 |
 | #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing. **Implemented**, see "Offline note updates (#151)" below |
-| #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules |
+| #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules. **Implemented**, see "Offline structure changes (#152)" |
 | #153 | Sync engine rules; Tab safety. **Implemented**, see "Sync engine (#153)" |
-| #154 | Conflict handling (conflict copy, `conflicts` store, resolution API; provisional per #175). **Implemented** for edit-edit and edit-delete in the engine; delete-edit and create-create are API-only until #152; the resolution dialog is #155 |
+| #154 | Conflict handling (conflict copy, `conflicts` store, resolution API; provisional per #175). **Implemented** for edit-edit, edit-delete, create-create and delete-edit in the engine (the last two with #152); the resolution dialog is #155 |
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
 | #157 | Exclusions: deferred, out of v1 |

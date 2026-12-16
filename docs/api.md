@@ -163,6 +163,13 @@ bypasses them.
   request, which `If-Match` / `If-None-Match` still make safe. Keys are not
   secrets but are never logged with note content. The retention is fixed for
   now.
+- The web client's offline replay (#153, #152) sends every queued operation
+  with its operation id as the key: note create (`If-None-Match: *`), update,
+  rename and move (`PATCH`), guarded delete (`If-Match`), and the folder create,
+  rename or move, and delete. No server change was needed: a `412` on a
+  create-only write or a guarded delete is what the client settles as a
+  conflict, and a `404` on a delete or a `409` on a folder create as already
+  done.
 
 ## Archive import (browser API)
 
