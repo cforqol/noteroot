@@ -390,3 +390,18 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
 - `Strict-Transport-Security` is sent whenever the request is known to be TLS.
 - The fetch-resource SSRF guard also refuses CGNAT, 0/8, 192.0.0/24,
   198.18/15, 240/4, NAT64 and documentation ranges.
+- Inbound webhooks (the `/hooks/{slug}/{name}` POST route): a sender that can
+  add `X-Noteroot-Timestamp` signs `<timestamp>.<body>`; the timestamp must be
+  within 5 minutes of the server clock and the same signature is refused a
+  second time within that window (a bounded in-memory set per hook, lost on
+  restart). Accepted limit: a sender that cannot add a timestamp (GitHub's
+  `X-Hub-Signature-256`, or a body-only `X-Noteroot-Signature`) has no replay
+  protection, so a captured request can be replayed until the secret is
+  rotated; send the timestamp where you can. Bad-signature answers are
+  throttled per client address (same peer/trusted-proxy keying as the login
+  throttle, IPv6 by /64) and per hook: 10 per minute, then `429` with
+  `Retry-After`, checked before any signature work; successful deliveries do
+  not count and the table is bounded. An unknown notebook, an unknown hook and
+  a hook with no secret answer the same `404`, so only a hook that exists and
+  has a secret can be told apart (`401`/`429`), by someone who holds no
+  secret and gets ten guesses a minute.

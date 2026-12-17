@@ -772,6 +772,46 @@ The response holds no bucket, endpoint, key, URL or remote error text. See
 done: restoring a backup from S3 (the drill can check the offsite copy, see
 above, but nothing is restored into the notebook), a status in `/readyz`, and shipping of manual backups.
 
+## Inbound webhooks
+
+The hook route (`POST` on the `/hooks/` path, slug then hook name) writes the
+request body to the hook's note (configured in `.notebook/hooks/<name>.toml`).
+It has no session or token; the HMAC-SHA256 signature, made with the hook's
+secret, is the authentication.
+
+| Header | Meaning |
+|---|---|
+| `X-Noteroot-Signature` | `sha256=<hex>` HMAC of the body, or of `<timestamp>.<body>` when `X-Noteroot-Timestamp` is sent |
+| `X-Noteroot-Timestamp` | optional, unix seconds (decimal). Enables replay protection |
+| `X-Hub-Signature-256` | GitHub-style `sha256=<hex>` HMAC of the body only. Used when `X-Noteroot-Signature` is absent; a timestamp header is ignored with it |
+| `X-Noteroot-Depth` | optional hop count of the event chain (default 0) |
+
+With a timestamp, the signed message is the timestamp exactly as sent, a dot,
+then the raw body bytes. The timestamp must be within 5 minutes of the server
+clock, and the same signature is refused as a replay for as long as it could
+still be valid (a bounded in-memory set, cleared on restart). Without a
+timestamp the body-only form works as before and a captured request can be
+replayed; that is an accepted limit for senders that cannot add a header (see
+[threat-model.md](threat-model.md)).
+
+```sh
+ts=$(date +%s)
+sig=$(printf '%s.' "$ts" | cat - note.txt \
+  | openssl dgst -sha256 -hmac "$HOOK_SECRET" -hex | sed 's/^.* //')
+curl -X POST --data-binary @note.txt \
+  -H "X-Noteroot-Timestamp: $ts" -H "X-Noteroot-Signature: sha256=$sig" \
+  "https://notes.example/hooks/work/inbox"
+```
+
+Answers: `200` written (`{"ok": true, "path": "..."}`); `401` bad or missing
+signature, timestamp outside the window, malformed timestamp or a replay (one
+answer for all of them); `404` unknown notebook, unknown hook or a hook with
+no secret yet (indistinguishable); `409` event chain depth exceeded; `413` body
+over 1 MiB; `429` with `Retry-After` after 10 bad-signature answers within a
+minute from the same client address on the same hook. The `429` check runs
+before the signature is verified, so a throttled client is refused even with a
+correct signature; successful deliveries do not count.
+
 ## Credentials at rest
 
 Token secrets and lock passwords are verify-only, so they are stored as

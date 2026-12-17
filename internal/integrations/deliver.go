@@ -225,6 +225,26 @@ func Verify(secret string, body []byte, header string) bool {
 	return hmac.Equal([]byte(Sign(secret, body)), []byte(header))
 }
 
+// SignTimestamped computes the X-Noteroot-Signature value for a request
+// that also carries X-Noteroot-Timestamp: the HMAC is over
+// "<timestamp>.<body>", with the timestamp exactly as sent in the header.
+func SignTimestamped(secret, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte{'.'})
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyTimestamped checks a signature made by SignTimestamped,
+// constant-time. The timestamp window is the caller's concern.
+func VerifyTimestamped(secret, timestamp string, body []byte, header string) bool {
+	if secret == "" || header == "" || timestamp == "" {
+		return false
+	}
+	return hmac.Equal([]byte(SignTimestamped(secret, timestamp, body)), []byte(header))
+}
+
 func newDeliveryID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
