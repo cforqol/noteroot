@@ -892,6 +892,24 @@ describe('structure operations (#152)', () => {
     s2.close();
   });
 
+  test('a patch keeps the attempts and backoff another tab set after the snapshot, unless it names them (#333)', async () => {
+    let other = null;
+    let armed = false;
+    const codec = { ...identityCodec, seal: async (p) => { if (armed) { armed = false; await other(); } return p; } };
+    const s = await open({ codec });
+    const s2 = await openOfflineStore({ indexedDB: idb, log: quiet, storage: memStorage(), codec });
+    const a = await s.enqueue({ type: 'rename', slug: 'work', path: 'a.md', newPath: 'b.md', baseSha: 's' });
+    other = () => s2.updateOp(a.seq, { attempts: 4, nextAttemptAt: 99999 });
+    armed = true;
+    await s.commit({ slug: 'work', patchOps: [{ seq: a.seq, fields: { newPath: 'c.md' } }] });
+    expect((await s.listOutbox())[0]).toMatchObject({ newPath: 'c.md', attempts: 4, nextAttemptAt: 99999 });
+    armed = true;
+    await s.commit({ slug: 'work', patchOps: [{ seq: a.seq, fields: { newPath: 'd.md', attempts: 0, nextAttemptAt: 0 } }] });
+    expect((await s.listOutbox())[0]).toMatchObject({ newPath: 'd.md', attempts: 0, nextAttemptAt: 0 });
+    s.close();
+    s2.close();
+  });
+
   test('commit with nothing to do changes nothing', async () => {
     const s = await open();
     expect(await s.commit({ slug: 'work' })).toEqual({ added: [] });

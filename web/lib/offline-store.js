@@ -507,11 +507,23 @@ function makeStore({ db, codec, now, newId, log }) {
     // Another tab's engine may have sent an operation since the check above:
     // it is checked again inside the write, and nothing is changed if it moved.
     const applied = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+      const fresh = new Map();
       for (const seq of raws.keys()) {
         const cur = await req(outbox.get(seq));
         if (!cur || cur.state !== 'pending') return false;
+        fresh.set(seq, cur);
       }
-      for (const rec of patched) await req(outbox.put(rec));
+      // What another tab changed since the snapshot (a failed replay's attempts
+      // and backoff) stays unless the patch names it (#333).
+      for (const [i, rec] of patched.entries()) {
+        const { seq, fields } = patchOps[i];
+        const cur = fresh.get(seq);
+        await req(outbox.put({
+          ...rec,
+          attempts: 'attempts' in fields ? rec.attempts : cur.attempts,
+          nextAttemptAt: 'nextAttemptAt' in fields ? rec.nextAttemptAt : cur.nextAttemptAt,
+        }));
+      }
       for (const seq of removeOps) await req(outbox.delete(seq));
       for (const rec of added) seqs.push(await req(outbox.add(rec)));
       for (const id of gone) await req(notes.delete(id));
