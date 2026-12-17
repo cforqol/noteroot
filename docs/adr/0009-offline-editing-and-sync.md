@@ -371,6 +371,16 @@ decision**.
   unsynced changes first and declining stops the action. The at-rest codec
   (sealing, key) stays **proposed, pending owner decision**; the store's codec
   is still the identity.
+- **A stale "checked plain" marker (#326).** The marker `nr.offline.plain` says that an
+  online check once found the notebook neither locked nor encrypted. Offline,
+  nothing can tell that it was locked or encrypted elsewhere since: the client
+  still treats the notebook as plain and keeps edits of it (readable, as plaintext,
+  in the local store) until the next online contact learns the new state (notebook
+  list, status check, a 423 or a deny header) and clears the records. Accepted for
+  v1, without expiry: an expiry would make the marker lapse exactly when the user
+  is offline for long, i.e. refuse offline editing where it is most needed, while
+  it cannot see a remote change either. The window is the time the device is
+  offline; the copies were plain when stored.
 - **Attachments (#157)**: out of v1, deferred to a later version (owner
   decision, labelled `deferred`). A note that references an attachment can
   still be edited; uploading while offline stays unavailable and keeps
@@ -500,6 +510,18 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   no longer leaves an op in state `conflict` (#154): the op is replaced by a
   `conflicts` entry (see conflict handling), and `counts.conflict` counts
   unresolved entries.
+- **Replay caveat: a save that landed before the connection dropped (#326).** The
+  request of an offline-queued save may reach the server and its answer be lost.
+  The local copy still holds the old `baseSha`, so the replay's `If-Match` no
+  longer matches and the server answers 412. The engine does not look for this
+  case: it treats it as any edit-edit conflict (`keepAsCopy`). It reads the
+  remote text, saves the local text as a conflict copy next to the note and
+  records a `conflicts` entry with both texts. When the remote text is the very
+  text that was queued, the user finds a conflict copy that equals the note and
+  resolves it by keeping either one; no data is lost and nothing is duplicated on
+  the server, but the engine does not detect the identical text and settle it
+  silently. Detecting it (equal remote and local text: complete the op, no copy)
+  is possible later and is not part of v1.
 - **In-flight recovery rule.** An op is marked `inflight` before its request. Only
   the run-lock holder replays, so an `inflight` op seen at the start of a run
   belongs to a dead or answer-less run: it is sent again with the same

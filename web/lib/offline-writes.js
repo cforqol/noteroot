@@ -19,7 +19,9 @@
  * marker (`nr.offline.plain`, a list of notebook slugs, never a path and
  * never a protected notebook). A notebook that cannot be vouched for
  * fails closed: no offline write, with an explanation. The marker is
- * dropped the moment a notebook-wide exclusion is learned.
+ * dropped the moment a notebook-wide exclusion is learned. The marker has no
+ * expiry: a notebook locked or encrypted elsewhere cannot be noticed while
+ * offline, whatever the marker's age (accepted, ADR 0009).
  *
  * Logs carry operation ids and flags only, never content or paths.
  */
@@ -46,6 +48,7 @@ let generation = 0;
 let unsubscribe = null;
 let readyPromise = null;
 let readySettled = false;
+let retryAt = null; // when a failed open may be retried
 const dirty = new Set();
 
 const keyOf = (slug, path) => `${slug}\n${path}`;
@@ -75,6 +78,7 @@ export function configureOfflineWrites(config) {
   dirty.clear();
   readyPromise = null;
   readySettled = false;
+  retryAt = null;
   cfg = config ? { log: defaultLog(), ...config } : null;
   unsubscribe = cfg
     ? onExclusionChange((c) => {
@@ -180,15 +184,30 @@ async function protectionKnown(slug) {
 
 // --- the local store ---
 
-/** Open the store once and learn which notes hold unsynced edits. */
+/** A failed open is not retried sooner than this: the next call after it reopens, none hammers (#326). */
+export const STORE_RETRY_MS = 5000;
+
+/**
+ * Open the store once and learn which notes hold unsynced edits. A failed
+ * open (no store, or an error) is remembered for STORE_RETRY_MS only; the
+ * call after that reopens it.
+ */
 function ready() {
+  if (readyPromise && retryAt !== null && Date.now() >= retryAt) {
+    readyPromise = null;
+    retryAt = null;
+  }
   readyPromise ??= (async () => {
     const store = await cfg.getStore();
-    if (!store) return null;
+    if (!store) {
+      retryAt = Date.now() + STORE_RETRY_MS;
+      return null;
+    }
     for (const n of await store.listDirty()) dirty.add(keyOf(n.slug, n.path));
     return store;
   })().catch((e) => {
     cfg.log.warn('local store not usable', { error: e?.name });
+    retryAt = Date.now() + STORE_RETRY_MS;
     return null;
   }).finally(() => { readySettled = true; });
   return readyPromise;

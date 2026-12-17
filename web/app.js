@@ -88,7 +88,7 @@ import {
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
 } from '/lib/offline-policy.js';
 import {
-  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError,
+  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError, STORE_RETRY_MS,
 } from '/lib/offline-writes.js';
 import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
@@ -224,11 +224,18 @@ function localStore() {
     .then(() => import('/lib/offline-store.js'))
     .then((m) => m.tryOpenOfflineStore({
       accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
+      tabId: () => myTab(), // the pads of other live tabs stay (#326)
       log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
     }))
     .catch((e) => {
       console.warn("[offline] local store could not be opened", e);
       return null;
+    })
+    .then((store) => {
+      // A failed open is not kept for good: it is forgotten after
+      // STORE_RETRY_MS and the next call opens the store again (#326).
+      if (!store) setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
+      return store;
     });
   return localStorePromise;
 }

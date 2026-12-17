@@ -29,6 +29,9 @@ import { listDrafts } from './prefs.js';
 export const DB_NAME = 'noteroot-offline';
 export const DB_VERSION = 1;
 
+/** A crash pad of another tab written this recently belongs to a live tab and is not imported (#326). */
+export const LIVE_PAD_MS = 30000;
+
 export const OP_TYPES = ['create', 'update', 'rename', 'move', 'delete'];
 export const OP_STATES = ['pending', 'inflight', 'paused', 'conflict', 'failed'];
 
@@ -166,7 +169,9 @@ function openDb(idb, name, schema) {
 }
 
 /**
- * Open (creating or upgrading) the store. Rejects with
+ * Open (creating or upgrading) the store. `tabId` (a string or a function
+ * returning it) names this tab: the crash-pad import leaves the live draft
+ * of another tab alone (#326). Rejects with
  * {@link OfflineStoreUnavailableError} when IndexedDB cannot be used.
  */
 export async function openOfflineStore({
@@ -178,6 +183,7 @@ export async function openOfflineStore({
   newId = randomId,
   storage,
   accept,
+  tabId,
   log = defaultLog(),
 } = {}) {
   if (!indexedDB) throw new OfflineStoreUnavailableError('no_indexeddb');
@@ -186,7 +192,7 @@ export async function openOfflineStore({
   const store = makeStore({ db, codec, now, newId, log });
   const pads = storage === undefined ? defaultStorage() : storage;
   try {
-    if (pads) await store.importCrashPad(pads, { accept });
+    if (pads) await store.importCrashPad(pads, { accept, tabId });
   } catch (e) {
     store.close();
     throw new OfflineStoreUnavailableError('import_failed', e);
@@ -765,9 +771,13 @@ function makeStore({ db, codec, now, newId, log }) {
    * store as dirty local copies. A key is removed only after the copy is
    * read back equal. A draft whose note already has a dirty local copy, an
    * unreadable draft and one `accept(slug, path)` refuses (a locked or
-   * encrypted notebook, #158) are left where they are.
+   * encrypted notebook, #158) are left where they are. So is the pad of a
+   * live tab: one written by another tab (`tab` differs from `tabId`) less
+   * than LIVE_PAD_MS ago. A tab refreshes `savedAt` only while its user
+   * types, so a tab idle for longer counts as gone and its pad is taken.
    */
-  async function importCrashPad(pads, { accept } = {}) {
+  async function importCrashPad(pads, { accept, tabId } = {}) {
+    const me = typeof tabId === 'function' ? tabId() : tabId;
     const out = { imported: 0, skipped: 0 };
     for (const d of listDrafts(pads)) {
       let pad;
@@ -777,6 +787,10 @@ function makeStore({ db, codec, now, newId, log }) {
         pad = null;
       }
       if (!pad || typeof pad.content !== 'string' || !d.path || (accept && !accept(d.slug, d.path))) {
+        out.skipped++;
+        continue;
+      }
+      if (pad.tab && pad.tab !== me && now() - (Number(pad.savedAt) || 0) < LIVE_PAD_MS) {
         out.skipped++;
         continue;
       }

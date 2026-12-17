@@ -841,7 +841,8 @@ those changes are queued the same way and sent in order.
   Reopening the note offline shows your unsynced text, not the older cached
   copy. There is no markdown renderer in the browser, so it appears as source
   text under the banner **Showing your unsynced edit**; the formatted view is
-  back once the edit has synced. A note you only read before (or cached with
+  back once the edit has synced (the open note reloads by itself after the
+  replay, no click needed). A note you only read before (or cached with
   **Cache all notes for offline**) also opens offline from the copy kept on
   this device, as source under **Showing the copy of this note kept on this
   device**, and Edit starts from it. The sidebar's folders, notes and tags are

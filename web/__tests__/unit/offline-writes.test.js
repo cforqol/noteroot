@@ -11,7 +11,7 @@ import {
   configureOfflineWrites, queueUpdate, getLocalDraft, rememberFetched, settleOnlineSave, discardLocalDraft,
   getLocalCopy, listLocalNotes, rememberTree, readLocalTree,
   verifyNotebook, isVerifiedPlain, offlineEditBlock, isNetworkError, queuedResult,
-  PLAIN_MARKER_KEY, UNKNOWN_PROTECTION_MESSAGE, forgetPlain, AccountMismatchError, ACCOUNT_MISMATCH_MESSAGE,
+  PLAIN_MARKER_KEY, STORE_RETRY_MS, UNKNOWN_PROTECTION_MESSAGE, forgetPlain, AccountMismatchError, ACCOUNT_MISMATCH_MESSAGE,
 } from '../../lib/offline-writes.js';
 
 const quiet = { debug: jest.fn(), warn: jest.fn() };
@@ -123,6 +123,36 @@ describe('queueing an update', () => {
     expect(quiet.warn).toHaveBeenCalledWith('local store not usable', { error: 'Error' });
     configureOfflineWrites(null);
     await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+  });
+
+  test('a failed open is retried after the pause, not before, and a good one is kept (#326)', async () => {
+    let t = 1_000_000;
+    const spy = jest.spyOn(Date, 'now').mockImplementation(() => t);
+    try {
+      const results = [null, new Error('boom'), 'ok'];
+      const getStore = jest.fn(async () => {
+        const r = results.shift();
+        if (r instanceof Error) throw r;
+        return r === 'ok' ? store : r;
+      });
+      await setup({ getStore });
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      expect(getStore).toHaveBeenCalledTimes(1); // inside the pause: no new open
+      t += STORE_RETRY_MS;
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      expect(getStore).toHaveBeenCalledTimes(2); // the exception is retried as well
+      t += STORE_RETRY_MS - 1;
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      expect(getStore).toHaveBeenCalledTimes(2);
+      t += 1;
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).resolves.toMatchObject({ queued: true });
+      t += 10 * STORE_RETRY_MS;
+      await queueUpdate('work', 'a.md', 'y', 's');
+      expect(getStore).toHaveBeenCalledTimes(3); // an open store is never reopened
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test('a notebook never checked for a lock or encryption fails closed while offline', async () => {

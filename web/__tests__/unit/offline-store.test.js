@@ -4,7 +4,7 @@
 import { jest } from '@jest/globals';
 import { IDBFactory, IDBObjectStore, IDBDatabase } from 'fake-indexeddb';
 import {
-  openOfflineStore, tryOpenOfflineStore, MIGRATIONS, DB_NAME,
+  openOfflineStore, tryOpenOfflineStore, MIGRATIONS, DB_NAME, LIVE_PAD_MS,
   OfflineStoreError, OfflineStoreQuotaError, OfflineStoreUnavailableError, identityCodec,
 } from '../../lib/offline-store.js';
 
@@ -335,6 +335,57 @@ describe('crash pad import', () => {
     expect(await s.getNote('locked', 'b.md')).toBeNull();
     expect(storage.has('nr.pad.locked.b.md')).toBe(true);
     expect(storage.has('nr.pad.work.a.md')).toBe(false);
+  });
+
+  describe('a live tab owns its pad (#326)', () => {
+    const NOW = 1_000_000;
+    const at = (age) => NOW - age;
+
+    test('a pad of another tab written within the window stays, with its key', async () => {
+      const storage = memStorage({ 'nr.pad.work.a.md': pad({ tab: 'other', content: 'live', savedAt: at(LIVE_PAD_MS - 1) }) });
+      const s = await open({ storage, now: () => NOW, tabId: 'me' });
+      expect(await s.getNote('work', 'a.md')).toBeNull();
+      expect(storage.has('nr.pad.work.a.md')).toBe(true);
+      expect(await s.importCrashPad(storage, { tabId: 'me' })).toEqual({ imported: 0, skipped: 1 });
+    });
+
+    test('a pad of another tab older than the window, or without a usable savedAt, is imported', async () => {
+      const storage = memStorage({
+        'nr.pad.work.old.md': pad({ tab: 'other', content: 'old', savedAt: at(LIVE_PAD_MS) }),
+        'nr.pad.work.nodate.md': pad({ tab: 'other', content: 'nodate', savedAt: undefined }),
+      });
+      const s = await open({ storage, now: () => NOW, tabId: 'me' });
+      expect((await s.getNote('work', 'old.md')).content).toBe('old');
+      expect((await s.getNote('work', 'nodate.md')).content).toBe('nodate');
+      expect(storage.has('nr.pad.work.old.md')).toBe(false);
+    });
+
+    test('a fresh pad of this tab (string or getter) or without a tab field is imported', async () => {
+      const storage = memStorage({
+        'nr.pad.work.mine.md': pad({ tab: 'me', content: 'mine', savedAt: at(1) }),
+        'nr.pad.work.legacy.md': pad({ tab: undefined, content: 'legacy', savedAt: at(1) }),
+      });
+      const s = await open({ storage, now: () => NOW, tabId: () => 'me' });
+      expect((await s.getNote('work', 'mine.md')).content).toBe('mine');
+      expect((await s.getNote('work', 'legacy.md')).content).toBe('legacy');
+      expect(storage.has('nr.pad.work.mine.md')).toBe(false);
+    });
+
+    test('without a tab id every fresh pad that names a tab is kept', async () => {
+      const storage = memStorage({ 'nr.pad.work.a.md': pad({ tab: 'x', content: 'c', savedAt: at(5) }) });
+      await open({ storage, now: () => NOW });
+      expect(storage.has('nr.pad.work.a.md')).toBe(true);
+    });
+
+    test('the pad is imported once the other tab has been quiet for the window', async () => {
+      let t = NOW;
+      const storage = memStorage({ 'nr.pad.work.a.md': pad({ tab: 'other', content: 'x', savedAt: NOW }) });
+      const s = await open({ storage, now: () => t, tabId: 'me' });
+      expect(storage.has('nr.pad.work.a.md')).toBe(true);
+      t = NOW + LIVE_PAD_MS;
+      expect(await s.importCrashPad(storage, { tabId: 'me' })).toEqual({ imported: 1, skipped: 0 });
+      expect(storage.has('nr.pad.work.a.md')).toBe(false);
+    });
   });
 
   test('the default storage is localStorage', async () => {

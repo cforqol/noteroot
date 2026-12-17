@@ -268,6 +268,13 @@ policy code is `web/lib/offline-policy.js`.
 | localStorage `nr.pad.*` crash pad | unsaved editor text | until saved, discarded or imported into the store | the editor, `clearDrafts` |
 | localStorage `nr.*` preferences | UI settings, templates, last-opened note per notebook | until cleared | the browser's site-data clearing |
 
+Limit (#326): the marker `nr.offline.plain` (notebooks once found neither locked
+nor encrypted) cannot notice, while the device is offline, that a notebook was
+locked or encrypted elsewhere. Edits made offline to such a notebook are kept
+in plaintext in the local store until the next online contact clears them.
+Accepted, see ADR 0009 (Exclusions). A crash pad of a tab that is still typing
+(written less than 30 s ago) is not imported by another tab.
+
 - **Never stored.** A response with `X-Noteroot-Offline-Cache: deny` or a
   `423` is not written to Cache Storage (the service worker) nor to the local
   note store (`storeFetchedNote`), and an earlier clean copy of that note is
