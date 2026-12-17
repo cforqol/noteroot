@@ -715,6 +715,17 @@ describe('conflicts store (#154)', () => {
     s.close();
   });
 
+  test('updateConflict with an undefined field drops it from the stored entry (#330)', async () => {
+    const s = await open();
+    const id = await s.addConflict(entry({ remoteText: 'stale' }));
+    await s.updateConflict(id, { remoteSha: null, remoteText: undefined });
+    const got = await s.getConflict(id);
+    expect(got.remoteSha).toBeNull();
+    expect(got.remoteText).toBeUndefined();
+    expect(got.localText).toBe('local');
+    s.close();
+  });
+
   test('updateConflict changes fields of an entry and keeps the rest sealed; a gone entry resolves null', async () => {
     const s = await open();
     const id = await s.addConflict(entry());

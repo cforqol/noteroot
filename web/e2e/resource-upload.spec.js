@@ -154,6 +154,20 @@ test.describe('drag-and-drop upload (local mode)', () => {
     expect(await res.text()).toBe('hello from e2e');
   });
 
+  test('a page hide after a save leaves no crash pad, and one with unsaved text keeps it (#342)', async ({ page }) => {
+    await openEditor(page);
+    const pads = () => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('nr.pad.')));
+
+    await dropFile(page, 'pad.txt', 'pad payload', 'text/plain');
+    await expect(page.locator('#savestate')).toHaveText('Saved.', { timeout: 15000 });
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    expect(await pads()).toEqual([]);
+
+    await page.fill('#editbody', `${await page.inputValue('#editbody')}\nunsaved tail`);
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    expect(await pads()).toHaveLength(1);
+  });
+
   test('duplicate upload reports dedup, store unchanged', async ({ page }) => {
     await openEditor(page);
 
