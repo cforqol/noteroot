@@ -9,6 +9,7 @@
 
 import { test, expect } from '@playwright/test';
 import { spawn, execSync } from 'node:child_process';
+import { createServer, request as httpRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -187,6 +188,71 @@ test('a second worker version waits, then takes over and offers a reload without
   await page.reload();
   await waitForTree(page);
   await expect(page.locator('#update-banner')).toBeHidden();
+});
+
+// A real second worker version: a small forwarding server in front of the
+// app serves the worker script with one more comment line once `suffix` is
+// set, so the browser's own update check (registration.update()) sees
+// changed bytes.
+function startVersionedProxy(port) {
+  const state = { suffix: '' };
+  const server = createServer((req, res) => {
+    // No conditional request upstream: a 304 for the original bytes would hide the change.
+    const headers = { ...req.headers, 'accept-encoding': 'identity' };
+    delete headers['if-none-match'];
+    delete headers['if-modified-since'];
+    const up = httpRequest({ host: '127.0.0.1', port: PORT, path: req.url, method: req.method, headers }, (r) => {
+      if (req.url === '/sw.js' && state.suffix) {
+        const chunks = [];
+        r.on('data', (c) => chunks.push(c));
+        r.on('end', () => {
+          const body = Buffer.concat([Buffer.concat(chunks), Buffer.from(`\n// ${state.suffix}\n`)]);
+          const out = { ...r.headers, 'content-length': String(body.length) };
+          delete out.etag;
+          res.writeHead(r.statusCode, out);
+          res.end(body);
+        });
+        return;
+      }
+      res.writeHead(r.statusCode, r.headers);
+      r.pipe(res);
+    });
+    up.on('error', () => { res.statusCode = 502; res.end(); });
+    req.pipe(up);
+  });
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ state, server })));
+}
+
+test('a byte-changed worker script is found by the browser update check, waits, takes over and offers a reload (#325 QA-1.8)', async ({ page }) => {
+  const { state, server } = await startVersionedProxy(PORT + 1);
+  try {
+    await page.goto(`http://127.0.0.1:${PORT + 1}`);
+    await waitForTree(page);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload();
+    await waitForTree(page);
+    expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    await page.evaluate(() => {
+      window.__sameDocument = true;
+      window.__updateWaiting = [];
+      window.addEventListener('nr:update-waiting', (e) => window.__updateWaiting.push(e.detail));
+    });
+    await expect(page.locator('#update-banner')).toBeHidden();
+    state.suffix = 'version 2';
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.update()));
+    await expect(page.locator('#update-banner')).toBeVisible();
+    await expect(page.locator('#update-banner')).toContainText('A new version is ready. Reload to use it.');
+    expect(await page.evaluate(() => window.__updateWaiting)).toEqual([{ replaying: false }]);
+    // No automatic reload: the same document is still here.
+    expect(await page.evaluate(() => window.__sameDocument)).toBe(true);
+    // After a reload the new worker controls the page and no notice returns.
+    await page.reload();
+    await waitForTree(page);
+    await expect(page.locator('#update-banner')).toBeHidden();
+    expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('an enabled plugin loads and mounts with the network off after one online visit (#180)', async ({ page, context }) => {

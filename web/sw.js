@@ -161,7 +161,7 @@ self.addEventListener("message", (event) => {
 // login page, followed by fetch) and an HTML page where data was asked for
 // (a login page served with 200). The page still gets the live response.
 function isKeepable(response) {
-  return !response.redirected && !(response.headers.get("Content-Type") || "").startsWith("text/html");
+  return !response.redirected && !(response.headers.get("Content-Type") || "").toLowerCase().startsWith("text/html");
 }
 
 self.addEventListener("activate", (event) => {

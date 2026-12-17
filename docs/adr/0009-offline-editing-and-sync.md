@@ -412,7 +412,22 @@ Decisions as built (static cache `noteroot-static-v7-<hash>`):
   it fires `nr:update-waiting` ({replaying}) and exposes `acceptUpdate()` for a
   "Reload now" choice. #153 supplies the real `isReplaying`.
 - After takeover the page shows a dismissible banner and never reloads by
-  itself; a sessionStorage stamp prevents a reload loop.
+  itself. (The sessionStorage reload stamp was removed in #325: nothing
+  reloads on its own except after the user's "Update now", so it guarded
+  nothing.)
+- #325 QA-1.3 dismissed: a tab loaded without a controller has no old worker
+  to replace and runs the freshest assets from the network, so a silent claim
+  changes nothing for the user.
+- #325 QA-1.4 fixed: a worker already installing at registration is tracked
+  like a later `updatefound`.
+- #325 QA-1.5 fixed: a page without a controller but with an active worker
+  (hard reload) releases a waiting worker through the same replay check; it
+  takes over silently (no notice, no reload).
+- #325 QA-1.6 fixed: `isKeepable` compares the content type case-insensitively.
+- #325 QA-1.7 fixed by removal: the reload stamp and `storage`/`now` options
+  of `createSwUpdater` are gone.
+- #325 QA-1.8 fixed: `pwa.spec.js` runs a forwarding server that serves
+  `/sw.js` with changed bytes and triggers the browser's own update check.
 - Schema upgrades must be backward compatible within a page lifetime;
   `offline-store.js` closes its connection on `versionchange` (already so,
   covered by an existing test).

@@ -19,6 +19,7 @@ import { crc32, deflateSync } from 'node:zlib';
 const PORT = 18800;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SLUG = 'offlinenb';
+const DOOMED = 'doomednb';
 const ROOT = join(import.meta.dirname, '..', '..');
 const BIN = join(ROOT, 'bin/noteroot');
 let serverProc = null;
@@ -69,6 +70,7 @@ async function uploadImage(name, rgb) {
 test.beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'nr-e2e-offline-'));
   execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${SLUG}`, { cwd: ROOT });
+  execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${DOOMED}`, { cwd: ROOT });
   serverProc = spawn(BIN, [], {
     env: {
       ...process.env,
@@ -89,6 +91,9 @@ test.beforeAll(async () => {
         }
       } catch { /* not ready */ }
     }, 200);
+  });
+  await fetch(`${BASE}/n/${DOOMED}/note?path=doomed.md`, {
+    method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body: '# Doomed\n\nThis notebook is deleted later.\n',
   });
   await put('cached.md', '# Cached\n\nThis note was opened while online.\n');
   await put('never-opened.md', '# Never opened\n\nThis one never was.\n');
@@ -162,6 +167,25 @@ async function openApp(page) {
 }
 
 test.describe.configure({ mode: 'serial' });
+
+test('deleting a notebook removes its notes from the offline cache and leaves the others (#324)', async ({ page }) => {
+  await openApp(page);
+  await page.locator('#tree [data-path="cached.md"]').click();
+  await expect(page.locator('#note')).toContainText('opened while online');
+  await waitCached(page, 'cached.md');
+  await page.selectOption('#notebooks', DOOMED);
+  await page.locator('#tree [data-path="doomed.md"]').click();
+  await expect(page.locator('#note')).toContainText('deleted later');
+  await waitCached(page, 'doomed.md');
+
+  await page.selectOption('#notebooks', '__delete__');
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect.poll(() => page.evaluate(async () => {
+    const cache = await caches.open('noteroot-offline-v1');
+    return (await cache.keys()).filter((r) => r.url.includes('/n/doomednb/')).length;
+  })).toBe(0);
+  await waitCached(page, 'cached.md');
+});
 
 test('a note opened while online still opens, read-only, after going offline and reloading', async ({ page, context }) => {
   await openApp(page);

@@ -443,9 +443,12 @@ the response. `internal/httpapi/api_lock_audit_test.go` asserts this for
 every route in the table with a token holding every scope.
 
 Offline cache header: a response carrying content from behind an opened
-content lock, or any `GET /n/{slug}/...` read from a notebook with encryption
-at rest enabled (unlocked or not, #324), has `X-Noteroot-Offline-Cache: deny`.
-The browser's service worker and local store never keep such a response.
+content lock, or any note-content `GET /n/{slug}/...` read (note, raw, tree,
+tags, search, resources, trash, export) from a notebook with encryption at rest
+enabled (unlocked or not, #324), has `X-Noteroot-Offline-Cache: deny`. The
+encryption status routes carry no note content and do not set it, and neither
+do the bearer routes under `/api/v1/n/...` (browsers do not cache them). The
+browser's service worker and local store never keep a response marked this way.
 
 ## Encrypted notebooks
 

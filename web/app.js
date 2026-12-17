@@ -444,6 +444,9 @@ async function dropLocalCopies(scopeSlug, path = "") {
 // asks for a sign-in. Unsynced work stays, held for the next sign-in of the
 // same account; a session that merely expires never clears anything (ADR 0009).
 const sessionSync = startSessionSync(async () => {
+  // Only a session that has really ended counts: a stray message changes nothing.
+  const s = await fetchSession();
+  if (s.mode !== "login" || s.authenticated) return;
   console.info("[auth] signed out in another tab");
   forgetPlain(null);
   await deleteOfflineCache();
@@ -9281,7 +9284,6 @@ if ("serviceWorker" in navigator) {
       container: navigator.serviceWorker,
       target: window,
       banner: $("update-banner"),
-      storage: window.sessionStorage,
       isReplaying: () => syncEngine.isReplaying(),
     });
     navigator.serviceWorker.register("/sw.js").then((reg) => swUpdater.watch(reg))

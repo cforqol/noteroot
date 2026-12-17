@@ -631,7 +631,7 @@ func TestEncryption_readsDenyOfflineCache(t *testing.T) {
 		}
 	}
 	enableEnc(t, srv)
-	for _, target := range []string{"/n/work/note?path=a.md", "/n/work/raw?path=a.md", "/n/work/tree", "/n/work/resources"} {
+	for _, target := range []string{"/n/work/note?path=a.md", "/n/work/raw?path=a.md", "/n/work/tree", "/n/work/resources", "/n/work/tags", "/n/work/search?q=a"} {
 		if rec := get(target); rec.Header().Get("X-Noteroot-Offline-Cache") != "deny" {
 			t.Fatalf("encrypted %s: %d, header %q; want deny", target, rec.Code, rec.Header().Get("X-Noteroot-Offline-Cache"))
 		}

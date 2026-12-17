@@ -344,6 +344,15 @@ describe('upgrade safety and cache hygiene (#160)', () => {
     expect(sw.cacheStore.get(sw.OFFLINE_CACHE)?.has(path) ?? false).toBe(false);
   });
 
+  test.each(['TEXT/HTML', 'Text/Html; charset=UTF-8'])('an HTML answer with the case-varied content type %s is not stored (QA-1.6)', async (type) => {
+    const sw = loadSw();
+    sw.fetchFn.mockImplementation(async () => new Response('<html>login</html>', { headers: { 'Content-Type': type } }));
+    const ev = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(ev);
+    expect(await (await respond(ev)).text()).toContain('login');
+    expect(sw.cacheStore.get(sw.OFFLINE_CACHE)?.has('/n/a/note') ?? false).toBe(false);
+  });
+
   test('a redirected answer for a static URL is not stored in the static cache', async () => {
     const sw = loadSw({ fetchImpl: async () => redirected(new Response('login page')) });
     const ev = fetchEvent('/lib/new.js');

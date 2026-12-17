@@ -160,6 +160,36 @@ test('Sign out ends the session and the form comes back', async ({ page }) => {
   expect((await page.context().cookies()).find((c) => c.name === 'nr_session' && c.value)).toBeUndefined();
 });
 
+test('signing out in one tab drops the offline copies of the other and asks it to sign in again (#324)', async ({ context }) => {
+  await context.addInitScript(() => localStorage.setItem('nr.helpSeen', '1'));
+  const a = await context.newPage();
+  await a.goto(BASE);
+  await signInThroughForm(a);
+  await openNotebook(a);
+  const b = await context.newPage();
+  await b.goto(BASE);
+  await openNotebook(b);
+  await b.locator('#tree [data-path="essay.md"]').click();
+  await expect(b.locator('#note')).toContainText('essay');
+  const copies = () => b.evaluate(() => new Promise((resolve) => {
+    const r = indexedDB.open('noteroot-offline');
+    r.onsuccess = () => {
+      const g = r.result.transaction('notes').objectStore('notes').count();
+      g.onsuccess = () => { r.result.close(); resolve(g.result); };
+    };
+  }));
+  await expect.poll(copies).toBeGreaterThan(0);
+
+  await a.click('#settingsbtn');
+  await a.click('#settings-modal .settings-nav button[data-target="set-about"]');
+  await a.click('#signout');
+
+  await expect(b.locator('#login-modal')).toBeVisible();
+  await expect.poll(copies).toBe(0);
+  await a.close();
+  await b.close();
+});
+
 test('guessing the password is throttled, and the throttle holds against the right password', async () => {
   let last;
   for (let i = 0; i < 6; i += 1) last = await login(USER, `wrong guess number ${i}`);
