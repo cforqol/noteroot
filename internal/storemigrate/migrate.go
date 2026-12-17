@@ -73,6 +73,9 @@ type Deps struct {
 	Now        func() time.Time
 	Sleep      func(context.Context, time.Duration) error
 	ObjTimeout time.Duration
+	// ClockSkew is how far a store's clock may lag the local one; 0 means
+	// defaultClockSkew. See reconcile.
+	ClockSkew time.Duration
 	// Hook runs after each verified object with the number verified so far.
 	// An error stops the run (a test's "kill").
 	Hook func(verified int64) error
@@ -513,6 +516,15 @@ func (d Deps) copyVerified(ctx context.Context, it item, precheck bool) error {
 	return nil
 }
 
+// defaultClockSkew is the margin reconcile allows between the store's clock
+// and the local one: an object whose modification time is not older than the
+// local start time minus this margin is compared by hash with its copy (and
+// copied again when they differ) even when its size matches, because a store
+// whose clock lags would stamp a same-size change made during the copy with a
+// time before the start. The price is one extra read of both sides for the
+// objects written shortly before the migration.
+const defaultClockSkew = 15 * time.Minute
+
 // reconcile closes the gap of a source that kept changing while it was
 // copied (a backup shipped, a git bundle): it compares the source and the
 // destination listings and copies, with verification, whatever the
@@ -521,6 +533,11 @@ func (d Deps) copyVerified(ctx context.Context, it item, precheck bool) error {
 // differs afterwards.
 func (d Deps) reconcile(ctx context.Context, m *storecfg.Migration) error {
 	srcPrefix, dstPrefix := m.SrcID+"/", m.DstID+"/"
+	skew := d.ClockSkew
+	if skew <= 0 {
+		skew = defaultClockSkew
+	}
+	cutoff := m.StartedAt.Add(-skew)
 	src := map[string]objstore.Info{}
 	if err := listAll(ctx, d.Src, srcPrefix, func(it objstore.Info) error {
 		src[strings.TrimPrefix(it.Key, srcPrefix)] = it
@@ -544,17 +561,19 @@ func (d Deps) reconcile(ctx context.Context, m *storecfg.Migration) error {
 	for _, rel := range rels {
 		s := src[rel]
 		got, ok := dst[rel]
-		if ok && got.Size == s.Size && !s.ModTime.After(m.StartedAt) {
+		if ok && got.Size == s.Size && !s.ModTime.After(cutoff) {
 			continue
 		}
 		extra++
 		it := item{srcKey: s.Key, dstKey: dstPrefix + rel, size: s.Size}
-		if err := d.copyRetry(ctx, it, false); err != nil {
+		// near the start time a same-size destination object is compared by
+		// hash and left alone when equal; anything else is copied
+		if err := d.copyRetry(ctx, it, ok && got.Size == s.Size); err != nil {
 			return err
 		}
 	}
 	if extra > 0 {
-		d.Log.Info("storage migration: objects that changed during the copy were carried over", "objects", extra)
+		d.Log.Info("storage migration: objects that may have changed during the copy were checked and carried over where they differed", "objects", extra)
 	}
 	// the destination must now hold every source object, in the same size
 	missing := 0
