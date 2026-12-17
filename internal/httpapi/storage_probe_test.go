@@ -252,6 +252,7 @@ func TestStorageProbe_theFirstWriteAfterStartSeesTheStartProbe(t *testing.T) {
 		S3SecretKey: "secret-key-1", S3PathStyle: true, S3Notes: true,
 	}
 	srv := New(cfg, newTestLogger(), notesFixture(t, map[string]string{"index.md": "# x"}))
+	stopBackgroundOnCleanup(t, srv)
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	// A write straight after New: the marker must wait for the probe result.
 	if rr := putNoteReq(t, srv, "a.md", "# a"); rr.Code >= 300 {

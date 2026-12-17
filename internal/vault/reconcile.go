@@ -34,6 +34,10 @@ import (
 //   - An object younger than the grace period is never judged: a write, a
 //     rename, a trash move or a restore puts its object before the local file
 //     changes, and the pass must not mistake that window for an orphan.
+//   - In an opaque notebook the sealed header in the store is the source of
+//     truth for a note's name: an index entry that lags behind it (a process
+//     died between the header put and the index save of a rename) is brought
+//     to the header's name before anything is judged (#300).
 //   - Each vault object is judged again under the write lock of its path,
 //     right before its delete, so a write or rename of that path cannot be
 //     in its window. The copy is read again too.
@@ -52,6 +56,7 @@ type ReconcileResult struct {
 	Kept       int // unreferenced objects left because no copy exists elsewhere
 	Failed     int // removals or reads that failed; the next run tries again
 	Recent     int // unreferenced objects younger than the grace period, judged by a later run
+	Aligned    int // notes whose name index entry was brought to the name in the store header
 }
 
 // DefaultReconcileGrace is the age an object must have before the pass may
@@ -98,6 +103,7 @@ func (t *Trash) Reconcile(grace time.Duration) (ReconcileResult, error) {
 		return ReconcileResult{}, err
 	}
 	r := &recon{t: t, v: v, rm: rm, idx: idx, hashes: map[string][32]byte{}, grace: grace}
+	r.alignHeaders()
 	if err := r.indexLocals(); err != nil {
 		return r.res, err
 	}

@@ -204,14 +204,14 @@ func TestIndexCache_concurrentRefreshAndSearch(t *testing.T) {
 func TestIndexCache_logsDecisionsAtDebug(t *testing.T) {
 	var buf bytes.Buffer
 	f, v := newCacheFixture(t, map[string]string{"a.md": "alpha"})
-	f.c.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	f.c.log = slog.New(slog.NewTextHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	nb, _ := f.srv.reg.Get("work")
 	ctx := context.Background()
 	h, _ := f.c.open(ctx, nb)
 	_ = h.Refresh(ctx, v, refreshThrottled)
 	_ = h.Refresh(ctx, v, refreshThrottled)
 	f.c.drop("work")
-	out := buf.String()
+	out := string(lockedBytes(&buf))
 	for _, want := range []string{"index cache open", "index cache refresh skipped", "index cache drop"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log missing %q:\n%s", want, out)

@@ -203,6 +203,24 @@ test('a locked note carries a lock glyph and the locked class', () => {
   expect(note.querySelector('.label').textContent).toBe('vault');
 });
 
+test('items that exist only on this device are marked unsynced (#152)', () => {
+  renderTree(el, {
+    isDir: true,
+    children: [
+      { name: 'new', path: 'new', isDir: true, unsynced: true, children: [{ name: 'n.md', path: 'new/n.md', unsynced: true }] },
+      { name: 'old.md', path: 'old.md' },
+    ],
+  });
+  const marked = [...el.querySelectorAll('.node.unsynced')].map((n) => n.dataset.path);
+  expect(marked).toEqual(['new', 'new/n.md']);
+  expect(el.querySelector('[data-path="new/n.md"]').title).toMatch(/Not synced yet/);
+  expect(el.querySelector('[data-path="old.md"]').classList.contains('unsynced')).toBe(false);
+  expect(el.querySelector('[data-path="old.md"]').title).toBe('');
+  // Screen readers get the same fact as the dot gives sighted users.
+  expect(el.querySelector('[data-path="new/n.md"] .sr-only').textContent).toBe(' (not synced yet)');
+  expect(el.querySelector('[data-path="old.md"] .sr-only')).toBeNull();
+});
+
 test('marks the split pane note and multi-selected notes', () => {
   renderTree(el, tree(), {
     current: 'top.md',

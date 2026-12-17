@@ -108,7 +108,7 @@ func (v *Vault) putResealed(idx *NameIndex, pairs [][2]string) (func(), error) {
 		abs, err := v.resolve(FileFor(id))
 		if errors.Is(err, ErrNotFound) {
 			// Only in the store: fetch the sealed file into the cache first.
-			abs, err = v.refill(pr[0], idx, false)
+			abs, err = v.refillHeld(pr[0], idx, false) // the caller holds the stripe
 		}
 		if err != nil {
 			undo()

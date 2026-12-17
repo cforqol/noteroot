@@ -77,9 +77,12 @@ func TestVaultError_storeIdentityRefusalsAre423WithStableCodes(t *testing.T) {
 			if rec.Code != http.StatusLocked {
 				t.Fatalf("status = %d, want 423", rec.Code)
 			}
-			var body map[string]string
+			var body map[string]any
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatal(err)
+			}
+			if body["change"] != "/api/v1/storage/change" || len(body["options"].([]any)) != 3 {
+				t.Errorf("no choices in the refusal: %v", body)
 			}
 			if body["code"] != tc.code || body["error"] == "" {
 				t.Errorf("body = %v", body)
@@ -90,7 +93,7 @@ func TestVaultError_storeIdentityRefusalsAre423WithStableCodes(t *testing.T) {
 				line["request_id"] != rec.Header().Get("X-Request-Id") || line["request_id"] == "" {
 				t.Errorf("log line = %v", line)
 			}
-			assertNoLeak(t, "log", buf.String(), "private-bucket", "s3.internal")
+			assertNoLeak(t, "log", string(lockedBytes(buf)), "private-bucket", "s3.internal")
 		})
 	}
 }

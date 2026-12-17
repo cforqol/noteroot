@@ -76,10 +76,10 @@ func TestImportFailureLogOmitsPathOfEncryptedNotebook(t *testing.T) {
 	buf.Reset()
 	_ = srv.importVaultFailure(httptest.NewRequest("POST", "/n/work/import", nil), "work", "write",
 		"secret-plans/q4.md", errors.New("disk exploded"))
-	if strings.Contains(buf.String(), "secret-plans") {
-		t.Fatalf("log leaks a path: %s", buf.String())
+	if strings.Contains(string(lockedBytes(buf)), "secret-plans") {
+		t.Fatalf("log leaks a path: %s", string(lockedBytes(buf)))
 	}
-	if !strings.Contains(buf.String(), "import: note failed") {
-		t.Fatalf("failure not logged: %s", buf.String())
+	if !strings.Contains(string(lockedBytes(buf)), "import: note failed") {
+		t.Fatalf("failure not logged: %s", string(lockedBytes(buf)))
 	}
 }

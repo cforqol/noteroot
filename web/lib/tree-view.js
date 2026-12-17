@@ -295,6 +295,17 @@ export function renderTree(container, root, ctx = {}, doc = document) {
     return buildCacheDot(doc, noteCacheStatus(node.modTime, cacheTimestamps.get(node.path) ?? null));
   };
 
+  // A change made offline that the server does not have yet (#152).
+  const markUnsynced = (main, node) => {
+    if (!node.unsynced) return;
+    main.classList.add('unsynced');
+    main.title = 'Not synced yet. It is saved on this device and will sync when you are back online.';
+    const sr = doc.createElement('span');
+    sr.className = 'sr-only';
+    sr.textContent = ' (not synced yet)';
+    main.append(sr);
+  };
+
   const menuButton = (node) => {
     const b = doc.createElement('button');
     b.type = 'button';
@@ -337,6 +348,7 @@ export function renderTree(container, root, ctx = {}, doc = document) {
         main.setAttribute('aria-expanded', String(!isCollapsed));
         if (node.path === selected) main.classList.add('selected');
         if (node.locked) main.classList.add('locked');
+        markUnsynced(main, node);
         caret.textContent = isCollapsed ? '▸' : '▾';
         const icon = doc.createElement('span');
         icon.className = 'icon';
@@ -398,6 +410,7 @@ export function renderTree(container, root, ctx = {}, doc = document) {
       } else {
         main.className = 'node';
         if (node.locked) main.classList.add('locked');
+        markUnsynced(main, node);
         if (node.path === current) main.classList.add('active');
         if (node.path === splitPath) main.classList.add('split-open');
         if (multi.has(node.path)) main.classList.add('multi');

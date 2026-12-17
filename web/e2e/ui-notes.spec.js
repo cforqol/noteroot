@@ -303,10 +303,6 @@ test('theme: header button cycles and persists; dark really darkens the page', a
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(await bg()).toBe('rgb(22, 24, 29)');
-  await page.click('#themebtn'); // solarized-light
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'solarized-light');
-  await page.click('#themebtn'); // solarized-dark
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'solarized-dark');
   await page.click('#themebtn'); // auto
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.+/);
   expect(await bg()).toBe('rgb(255, 255, 255)');

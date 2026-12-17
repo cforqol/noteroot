@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"noteroot/internal/crypt"
@@ -33,9 +34,46 @@ type nthStore struct {
 	// afterPut runs once after a Put went through, to break something local
 	// at the moment between the copy and the local rename.
 	afterPut func()
+	// dieAfterPut, when set, panics with processDied right after that many
+	// puts went through: the process is gone between two steps (#300).
+	dieAfterPut int
+	puts        int
+	// mu guards the counters: a Reconcile may run beside an operation.
+	mu sync.Mutex
+	// gets and getBytes count the Get calls and the bytes handed to readers.
+	gets     int
+	getBytes int64
+	// onGet runs once, at the start of the next Get.
+	onGet func()
 }
 
+// countingBody counts what its reader takes from the object.
+type countingBody struct {
+	io.ReadCloser
+	s *nthStore
+}
+
+func (c countingBody) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.s.mu.Lock()
+	c.s.getBytes += int64(n)
+	c.s.mu.Unlock()
+	return n, err
+}
+
+// reads returns the Get calls and bytes read so far.
+func (s *nthStore) reads() (int, int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gets, s.getBytes
+}
+
+// processDied is what dieAfterPut panics with.
+type processDied struct{}
+
 func (s *nthStore) hit() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.n++
 	if (s.failAt != 0 && s.n == s.failAt) || (s.cutFrom != 0 && s.n >= s.cutFrom) {
 		return s.err
@@ -48,9 +86,18 @@ func (s *nthStore) Put(ctx context.Context, key string, r io.Reader, n int64) er
 		return err
 	}
 	err := s.Store.Put(ctx, key, r, n)
-	if err == nil && s.afterPut != nil {
-		hook := s.afterPut
-		s.afterPut = nil
+	var hook func()
+	if err == nil {
+		s.mu.Lock()
+		s.puts++
+		die := s.dieAfterPut != 0 && s.puts == s.dieAfterPut
+		hook, s.afterPut = s.afterPut, nil
+		s.mu.Unlock()
+		if die {
+			panic(processDied{})
+		}
+	}
+	if hook != nil {
 		hook()
 	}
 	return err
@@ -60,7 +107,19 @@ func (s *nthStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	if err := s.hit(); err != nil {
 		return nil, err
 	}
-	return s.Store.Get(ctx, key)
+	s.mu.Lock()
+	s.gets++
+	hook := s.onGet
+	s.onGet = nil
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	rc, err := s.Store.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return countingBody{rc, s}, nil
 }
 
 func (s *nthStore) Head(ctx context.Context, key string) (objstore.Info, error) {
@@ -526,6 +585,10 @@ func TestFailureInjection_everyStoreCallOfEveryOperationEndsWhollyOldOrWhollyNew
 							t.Fatalf("%s: orphans after the reconcile: %v", when, extra)
 						}
 						f.checkReferencedExist(when + " after reconcile")
+						// the sealed header is the source of truth: after the pass the
+						// manifest carries the name of every object's header (#300)
+						f.checkManifestObjects(when+" after reconcile", true)
+
 						if after2 := f.snapshot(); !cacheEqual(after2, got) {
 							t.Fatalf("%s: the reconcile changed the cache", when)
 						}

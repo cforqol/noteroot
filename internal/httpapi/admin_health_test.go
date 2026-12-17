@@ -35,6 +35,7 @@ func TestAdminHealth_listsEveryNotebook(t *testing.T) {
 	srv := New(config.Config{
 		DataDir: t.TempDir(), ListenAddr: ":0", LogLevel: "info", AuthMode: config.AuthNone,
 	}, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	rec := getAdminHealth(t, srv, nil)
 	if rec.Code != http.StatusOK {
@@ -57,6 +58,7 @@ func TestAdminHealth_showsBreakerStatus(t *testing.T) {
 		DataDir: t.TempDir(), ListenAddr: ":0", LogLevel: "info", AuthMode: config.AuthNone,
 		BreakerThreshold: 1, BreakerCooldown: "1h",
 	}, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	if rec := get(t, srv, "/n/bad/search?q=x", nil); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("priming failure status = %d, want 500", rec.Code)

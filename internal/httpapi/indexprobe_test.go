@@ -220,7 +220,7 @@ func TestIndexCache_failedUpdateKeepsTheOldSnapshot(t *testing.T) {
 func TestIndexCache_logsWhyAnInsideTTLRefreshRan(t *testing.T) {
 	var buf bytes.Buffer
 	f, v := newCacheFixture(t, map[string]string{"a.md": "alpha"})
-	f.c.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	f.c.log = slog.New(slog.NewTextHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	h := warmedHandle(t, f, v)
 	time.Sleep(20 * time.Millisecond)
 	writeVaultFile(t, filepath.Dir(vaultPath(f, "a.md")), "b.md", "bravo")
@@ -228,7 +228,7 @@ func TestIndexCache_logsWhyAnInsideTTLRefreshRan(t *testing.T) {
 	if err := h.Refresh(context.Background(), v, refreshThrottled); err != nil {
 		t.Fatal(err)
 	}
-	out := buf.String()
+	out := string(lockedBytes(&buf))
 	if !strings.Contains(out, "index cache refresh forced") || !strings.Contains(out, "reason=files_changed") {
 		t.Errorf("no debug line for the change-driven refresh:\n%s", out)
 	}
@@ -349,7 +349,7 @@ func TestHandlers_seeExternalEditsWithoutWaiting(t *testing.T) {
 func TestIndexCache_refreshNoteSurvivesAFailedCheck(t *testing.T) {
 	var buf bytes.Buffer
 	f, v := newCacheFixture(t, map[string]string{"a.md": "alpha"})
-	f.c.log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	f.c.log = slog.New(slog.NewTextHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	updates := countUpdates(f)
 	h := warmedHandle(t, f, v)
 	base := updates.Load()
@@ -360,8 +360,8 @@ func TestIndexCache_refreshNoteSurvivesAFailedCheck(t *testing.T) {
 	if got := updates.Load() - base; got != 0 {
 		t.Fatalf("a failed check caused %d scans", got)
 	}
-	if !strings.Contains(buf.String(), "index note check failed") {
-		t.Errorf("the failed check was not logged:\n%s", buf.String())
+	if !strings.Contains(string(lockedBytes(&buf)), "index note check failed") {
+		t.Errorf("the failed check was not logged:\n%s", string(lockedBytes(&buf)))
 	}
 }
 

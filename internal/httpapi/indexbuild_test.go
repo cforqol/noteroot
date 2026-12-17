@@ -242,9 +242,7 @@ func TestRefreshWithin_logsStartMilestonesAndEndWithoutNoteNames(t *testing.T) {
 	if _, err := h.RefreshWithin(ctx, v, refreshForce); err != nil {
 		t.Fatal(err)
 	}
-	capturedLogMu.Lock()
-	out := buf.String()
-	capturedLogMu.Unlock()
+	out := string(lockedBytes(buf))
 	for _, want := range []string{"index build started", "index build finished", `"notebook":"work"`, `"total":8`, `"indexed":8`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log missing %q:\n%s", want, out)

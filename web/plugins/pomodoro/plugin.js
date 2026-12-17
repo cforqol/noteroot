@@ -13,12 +13,17 @@
  * dialog is shown instead of the flash.  Completed pomodoros in the
  * current session are counted.
  */
-import { getUiPluginPrefs, setUiPluginPrefs } from "../ui-plugins.js";
+import { getUiPluginPrefs, setUiPluginPrefs } from "../../lib/ui-plugins.js";
 
 export const pomodoroPlugin = {
   id: "pomodoro",
   name: "Pomodoro timer",
   description: "A floating Pomodoro timer; phase lengths and sound/flash notifications are configurable (⚙) and remembered.",
+  kind: "ui",
+  contributes: {
+    topbarItem: { id: "pomodoro", elementId: "pomo-toggle", label: "Pomodoro", icon: "🍅" },
+    floatingWidget: { id: "pomodoro" },
+  },
 
   init(_slug) {
     return mountPomodoro();
@@ -439,3 +444,5 @@ function mountPomodoro() {
     },
   };
 }
+
+export default pomodoroPlugin;

@@ -68,6 +68,20 @@ is hidden while healthy, appears after failed saves with the store down, that
 the editor keeps the text and keyboard focus, and that the banner clears by
 itself when the store returns and the typed text reaches the store.
 
+The offline sync spec (#161, `web/e2e/offline-sync.spec.js`) runs 19 tests at
+a 1280 px desktop and a 400 px phone viewport (38 in all) against its own
+servers on ports 18870 and 18871 (the second in login mode, for a real expired
+session). Server output goes to a log file in the temp directory, deleted when
+the run passes; set `KEEP_SERVER_LOGS=1` to keep it or `DEBUG=1` to print it.
+It needs `make build` because the binary embeds the web files.
+
+Known failures at a clean HEAD, unrelated to offline sync: five tests in
+`resource-upload.spec.js` and `resource-s3-upload.spec.js` (tracked in #342).
+
+## README screenshots
+
+From `web/`, `node screenshots/capture.mjs` regenerates `docs/screenshots/*.png` (needs `make build` and Playwright chromium; seeds a demo notebook).
+
 ## Name-leak sweep
 
 An encrypted notebook must expose only ids, the sealed manifest and hashes on

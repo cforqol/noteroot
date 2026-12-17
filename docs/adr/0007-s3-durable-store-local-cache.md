@@ -120,6 +120,26 @@ cache and is shipped to S3 as incremental `git bundle`s:
 - The old location is never deleted automatically; the UI says what remains.
 - Divergent histories are never auto-merged.
 
+**Decision for #252 (owner chose option 2, 0.4.0):** the change flow is
+env-driven and API-only plus a minimal Settings dialog. Credentials stay in the
+environment. A confirmed *start fresh* or *attach* is queued in
+`s3-pending.json` and applied by `config.Load` at the next start (no live store
+swap). The key fingerprint is per encrypted notebook, kept at
+`<store id>/<slug>/.key-fingerprint` (a hash of the public key check) and
+checked by attach, so the marker stays write-once. See `docs/api.md`,
+"Changing the storage location".
+
+**Decision for #253 (migrate):** the copy runs in the background under a new
+store id, only for an empty target and a source that is this server's own
+store. Every object is read back and compared (size, sha256); progress is
+recorded per object in `s3-migration.json`, so a killed server resumes. Writes
+answer 423 (`storage_migrating`, `storage_migration_failed`,
+`storage_migrated_restart`) from the start until the owner restarts onto the
+new location or cancels, so source and copy cannot drift; a final reconcile
+pass carries over objects shipped meanwhile. The destination marker is written
+last and the switch is queued (`s3-pending.json`, choice `migrate`) only after
+the copy verified. The source is never modified or deleted.
+
 ### Rebuildable and non-rebuildable state
 
 | State | Handling |
@@ -180,7 +200,7 @@ In `internal/httpapi`, `withFakeS3(t, srv)` (`offsite_test.go`) starts a fake wi
   - Ordering: new object put first, then the local rename, the old object retired last; a test asserts it.
   - httpapi sweeps fail every fake-S3 request of the note operations and of notebook rename and delete: typed 503, 504 or 502, the notebook whole and the operation retryable.
   - Bug found and fixed: a failed note `Rename` or folder `RenameDir` left the empty destination folders it had just created. `resolveParentMade` now reports the folders it created and a deferred `unmake` removes them deepest first with a non-recursive `os.Remove` (never a non-empty or pre-existing folder).
-  - Known limits: the kill model fails store calls only, local steps still run, so it is not a real process kill. After a kill during an opaque rename the store header name can be ahead of the manifest name (every referenced object still exists); tracked in the follow-up ticket (see #300).
+  - Known limits: the kill model fails store calls only, local steps still run, so it is not a real process kill. A kill between the header put and the manifest save of an opaque rename leaves the store header name ahead of the manifest name (every referenced object still exists). Decision (#300): the sealed header is the source of truth, because the name index is rebuildable from headers (ADR 0006). Reordering (save first) would only move the gap to the other side, and the store cannot be undone after a kill. So the reconcile pass (`alignHeaders`, run first) reads the sealed header of each indexed object older than the grace period and renames the index entry to the header's name (completing the rename), saves the index and refreshes the cache header; it deletes nothing and logs counts only (a WARN with the failed and aligned counts when a name could not be taken). A header name that is unusable or taken is left alone and counted as failed. Concurrency: opaque note and folder renames hold the per path write locks (the same 64 per notebook as Write) from the header put to the saved index, and the pass takes the locks of the old and the new name and reads the index entry and the header again under them, so a rename in flight is neither undone nor overwritten. Cost: the header is read with a plain Get that stops after the header (`crypt.ReadMeta`, at most `crypt.MaxHeaderLen` bytes, then the body is closed unread; the Store interface has no ranged read), and an object whose size and ModTime equal the version a previous pass already compared is not fetched at all, so a pass over an unchanged notebook makes no Get and a first pass reads a few hundred bytes per note. A new kill test (`aProcessDyingAfterTheResealedHeaderPutIsRepairedByReconcile`) dies after each put of note and folder rename and asserts header name == manifest name, no note lost, no orphan.
 - **Integration**: kill-restart tests cut the store at call n and cancel the run's context (`cutStore`, `internal/notebooks/convert_remote_test.go`, also `internal/vault/convert_remote_test.go`), then run again and assert it finishes with no orphans; for every n up to the full run. Against a real backend, `internal/objstore/minio_integration_test.go` (`TestMinIOContract`, `TestMinIOProbe`) runs the shared contract and capability probe on a prefixed store and sweeps after itself. It skips unless `NOTEROOT_S3_TEST_ENDPOINT` is set. `scripts/minio-test.sh` (`make test-minio`) starts a pinned MinIO container with random throwaway credentials, creates the bucket and runs `go test -run TestMinIO ./internal/objstore/`. `TestIntegrationHarnessAgainstFakeS3` runs the same bodies on the fake so the harness is tested without docker. MinIO has no error injection here; failure modes stay on the fake.
 
 ### Decision: drafts stay local

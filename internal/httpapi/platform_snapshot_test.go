@@ -298,6 +298,7 @@ func TestPlatformRestoreAtBoot(t *testing.T) {
 		_ = os.Remove(p)
 	}
 	srv2 := New(srv.cfg, newTestLogger(), srv.reg)
+	stopBackgroundOnCleanup(t, srv2)
 	t.Cleanup(func() { _ = srv2.Shutdown(context.Background()) })
 
 	pdb, _, err := platform.Open(context.Background(), db)
@@ -341,10 +342,11 @@ func TestBootWarnsWhenSnapshotsHaveNoSigningKey(t *testing.T) {
 	cfg := srv.cfg
 	cfg.BackupSigningKey = ""
 	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, nil))
+	log := slog.New(slog.NewTextHandler(lockedWriter{&buf}, nil))
 	srv2 := New(cfg, log, srv.reg)
+	stopBackgroundOnCleanup(t, srv2)
 	t.Cleanup(func() { _ = srv2.Shutdown(context.Background()) })
-	if !strings.Contains(buf.String(), "platform snapshots off: no backup signing key") {
-		t.Fatalf("no boot warning: %s", buf.String())
+	if out := string(lockedBytes(&buf)); !strings.Contains(out, "platform snapshots off: no backup signing key") {
+		t.Fatalf("no boot warning: %s", out)
 	}
 }

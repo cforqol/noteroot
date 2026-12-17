@@ -73,6 +73,7 @@ func archiveServer(t *testing.T, quota int64) (*Server, *vault.Vault) {
 	t.Helper()
 	cfg := config.Config{AuthMode: config.AuthNone, QuotaBytes: quota, GCInterval: "999h"}
 	srv := New(cfg, newTestLogger(), resourceFixture(t))
+	stopBackgroundOnCleanup(t, srv)
 	nb, _ := srv.reg.Get("work")
 	return srv, vault.Open(nb.Layout.Vault())
 }
@@ -312,12 +313,12 @@ func TestImportArchive_quotaExceededSkipsLinkKeepsNote(t *testing.T) {
 func TestImportArchive_logsEventsWithoutContent(t *testing.T) {
 	srv, _ := archiveServer(t, 0)
 	var buf bytes.Buffer
-	srv.log = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv.log = slog.New(slog.NewJSONHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	rec := postArchive(t, srv, "", zipOf(t, []amember{{"n1.md", "SECRET-BODY ![x](gone.png)"}}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	out := buf.String()
+	out := string(lockedBytes(&buf))
 	for _, want := range []string{"import archive: start", "import archive: extracted", "import archive: link skipped", "import archive: note written", "import archive: done", `"notebook":"work"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log missing %q:\n%s", want, out)
@@ -327,9 +328,9 @@ func TestImportArchive_logsEventsWithoutContent(t *testing.T) {
 		t.Fatalf("note content leaked into logs:\n%s", out)
 	}
 
-	buf.Reset()
+	resetCapturedLog(&buf)
 	postArchive(t, srv, "", zipOf(t, []amember{{"../x.md", "x"}}))
-	if o := buf.String(); !strings.Contains(o, "import archive: rejected") || !strings.Contains(o, `"level":"WARN"`) {
+	if o := string(lockedBytes(&buf)); !strings.Contains(o, "import archive: rejected") || !strings.Contains(o, `"level":"WARN"`) {
 		t.Fatalf("rejection not logged at WARN:\n%s", o)
 	}
 }

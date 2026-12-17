@@ -14,6 +14,8 @@ export const htmlRendererPlugin = {
   id: "html-renderer",
   name: "HTML code-block renderer",
   description: "Renders ```html fenced blocks as sandboxed previews inside the note.",
+  kind: "ui",
+  contributes: {},
 
   init(_slug) {
     const handler = () => applyHtmlRenderer();
@@ -55,3 +57,5 @@ function applyHtmlRenderer() {
     frame.insertAdjacentElement("afterend", toggle);
   }
 }
+
+export default htmlRendererPlugin;

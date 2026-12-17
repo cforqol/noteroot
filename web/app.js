@@ -10,12 +10,26 @@ import {
 } from '/lib/vim-mode.js';
 import { fetchPanels, renderPanelChips } from '/lib/panels.js';
 import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
-import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins } from '/lib/ui-plugins.js';
-import { htmlRendererPlugin } from '/lib/plugins/html-renderer.js';
-import { calendarPlugin } from '/lib/plugins/calendar.js';
-import { pomodoroPlugin } from '/lib/plugins/pomodoro.js';
+import { createSwUpdater } from '/lib/sw-update.js';
+import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins, stopUiPlugin } from '/lib/ui-plugins.js';
+import { createRegistry } from '/lib/plugin-registry.js';
+import { UI_PLUGINS } from '/plugins/index.js';
 
-const UI_PLUGIN_REGISTRY = [htmlRendererPlugin, calendarPlugin, pomodoroPlugin];
+// Front-end plugins register through the contract (#179); their top bar items
+// join the top bar registry while they are registered.
+const pluginRegistry = createRegistry({
+  topbar: { add: addTopbarItem, remove: removeTopbarItem },
+  onChange: (e) => {
+    if (e.type !== "unregister") return;
+    stopUiPlugin(e.id);
+    // its top bar item and Settings rows go with it
+    applyTopbarLayout(getTopbarLayout());
+    const tb = $("topbar-settings");
+    if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+    renderPluginsSection();
+  },
+});
+for (const p of UI_PLUGINS) pluginRegistry.register(p);
 import { describeStatus, humanSize } from '/lib/stats.js';
 function shouldUseVim() {
   return shouldUseVimCore({ checkCompatibility: () => checkBrowserCompatibility() });
@@ -36,6 +50,7 @@ import {
   formatTreeStatus, folderPaths, parentDir, joinPath, ancestors, isWithin,
   cleanRelPath, resolveChild, newNoteContent, baseName,
   folderChoices, displayName, renameTarget, moveTarget,
+  parseHiddenFolders, withoutHiddenFolders,
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
@@ -51,8 +66,13 @@ import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib
 import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
 import { applySidebarVisibility, renderSidebarVisibility } from '/lib/sidebar-visibility.js';
+import { createDock } from '/lib/sheet-dock.js';
 import { createStorageStatus, recovered, STORAGE_BANNER_TEXT } from '/lib/storage-status.js';
 import { renderCapabilities } from '/lib/storage-capabilities.js';
+import {
+  checkStorageChange, confirmStorageChange, readStorageChange, cancelStorageChange,
+  renderChangeOptions,
+} from '/lib/storage-change.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -63,6 +83,20 @@ import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachm
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
+import {
+  excludeScope, releaseScope, resetExclusions, onExclusionChange, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
+  isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
+} from '/lib/offline-policy.js';
+import {
+  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError,
+} from '/lib/offline-writes.js';
+import { searchLocal, renderLocalResults } from '/lib/local-search.js';
+import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
+import { startExclusionSync } from '/lib/exclusion-sync.js';
+import { createSyncEngine } from '/lib/sync-engine.js';
+import { createConflictApi } from '/lib/conflicts.js';
+import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
+import { createSyncPanel } from '/lib/sync-panel.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, isIntegrationUsable, integrationHealth, logIntegrationBlocked, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
@@ -75,6 +109,7 @@ import {
 } from '/lib/trash.js';
 import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/lib/auth.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
+import { createInstaller } from '/lib/install.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
   getPlacement, setPlacement, togglePlacement, applyPlacement,
@@ -91,7 +126,7 @@ import {
   getKeybindings, setKeybinding, resetKeybindings, DEFAULT_KEYBINDINGS,
   KEYBINDING_LABELS, matchesBinding,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder, getSidebarHidden, setSidebarHidden,
-  getLastNotebook, setLastNotebook, getTopbarLayout,
+  getLastNotebook, setLastNotebook, getTopbarLayout, addTopbarItem, removeTopbarItem,
 } from '/lib/prefs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -127,6 +162,7 @@ function showLoginForm() {
         modal.hidden = true;
         console.info("[auth] signed in");
         refreshAccount();
+        resumeSyncAfterSignIn();
         resolve(true);
         return;
       }
@@ -146,8 +182,23 @@ let authWatch = true;
 globalThis.fetch = createAuthFetch(globalThis.fetch.bind(globalThis), loginGate, () => authWatch);
 
 // Show who is signed in (Settings → About) when login mode is on.
+// The account the session reported last (null: no accounts, or signed out).
+// Offline edits are bound to it (#153); it is only replaced by a session read
+// that succeeded, so going offline keeps the account that was working.
+let sessionUser = null;
+let identityReads = 0;
+async function readIdentity() {
+  const mine = ++identityReads;
+  const session = await fetchSession();
+  if (session.mode === "unknown") throw new Error("session unknown");
+  // A read that finishes after a newer one started must not put its older answer back.
+  if (mine === identityReads) sessionUser = session.user ?? null;
+  return session.user ?? null;
+}
+
 async function refreshAccount() {
   const s = await fetchSession();
+  if (s.mode !== "unknown") sessionUser = s.user ?? null;
   if (s.mode !== "login" && s.mode !== "unknown") authWatch = false;
   const row = $("account-row");
   if (row) row.hidden = !(s.mode === "login" && s.authenticated);
@@ -160,20 +211,239 @@ refreshAccount().then((s) => {
   if (s.mode === "login" && !s.authenticated) loginGate();
 });
 
+// The local note store and outbox (#150) hold this browser's own copy of
+// notes (#158) and the edits made offline (#151). Opened lazily, but only
+// once the notebook list has told which notebooks are locked: opening it
+// imports the localStorage crash-pad drafts (#151), and a draft of a
+// locked, encrypted or never-checked notebook must stay where it is.
+let localStorePromise = null;
+let exclusionsKnown = () => {};
+const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
+function localStore() {
+  localStorePromise ??= exclusionsReady
+    .then(() => import('/lib/offline-store.js'))
+    .then((m) => m.tryOpenOfflineStore({
+      accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
+      log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
+    }))
+    .catch((e) => {
+      console.warn("[offline] local store could not be opened", e);
+      return null;
+    });
+  return localStorePromise;
+}
+
+// Offline note updates (#151): notes-api.js queues a save that cannot reach
+// the server through this wiring. Every tab shares what it learns about
+// locked and encrypted notebooks (memory only, never written to storage).
+configureOfflineWrites({
+  getStore: localStore,
+  storage: (() => { try { return window.localStorage; } catch { return null; } })(),
+  fetchEncryptionStatus: (s) => notesApi.encryptionStatus(s),
+  currentUser: () => sessionUser,
+  // An edit refused for another account's unsynced changes: offer Keep/Discard too.
+  onAccountMismatch: () => promptAboutOtherAccount(),
+  onAccountReplaced: () => handleAccountReplaced(),
+  log: { debug: () => {}, warn: (...a) => console.info('[offline-writes]', ...a) },
+});
+startExclusionSync();
+
+// Sync engine (#153): replays the outbox when the app is online again (one
+// tab at a time; the other tabs follow its state). It starts once the local
+// store has opened, i.e. once the notebook list is known, and also runs when
+// connectivity returns (the heartbeat, #127, feeds that).
+const syncEngine = createSyncEngine({
+  getStore: localStore,
+  // Queued edits are only ever sent under the account that made them: the
+  // session user (null where there are no accounts, then nothing is checked).
+  getIdentity: readIdentity,
+  onAccountReplaced: () => handleAccountReplaced(),
+  log: {
+    debug() {},
+    info: (...a) => console.info("[sync]", ...a),
+    warn: (...a) => console.warn("[sync]", ...a),
+    error: (...a) => console.error("[sync]", ...a),
+  },
+});
+localStore().then(async (store) => {
+  if (!store) return;
+  await syncEngine.claimOwner();
+  syncEngine.start();
+});
+
+// Edits queued by another account than the one signed in now are never sent.
+// Keep leaves them on this device unsent; Discard clears the local store.
+let accountPromptShown = false;
+// Another account took over an empty local store (the session was read online):
+// nothing of the previous account stays, so its read cache goes and the
+// notebooks are checked again before they are kept offline.
+async function handleAccountReplaced() {
+  forgetPlain(null);
+  await deleteOfflineCache();
+  // The session was read online, so the open notebook can be proven plain again at once.
+  if (slug) verifyNotebook(slug).catch(() => {});
+}
+
+// True when the stored changes were discarded.
+async function askAboutOtherAccount() {
+  let owner = null;
+  try {
+    owner = await (await localStore())?.getOwner();
+  } catch { /* the question is asked without the name */ }
+  const whose = owner ? `another account (${owner})` : "another account";
+  const discard = await formDialog({
+    title: "Changes from another account",
+    message: `Unsynced changes from ${whose} are stored on this device. Keep them (they stay unsent) or discard them. Discarding also removes this device's offline copies of notes.`,
+    okLabel: "Discard",
+    cancelLabel: "Keep",
+    danger: true,
+  });
+  if (!discard) {
+    console.info("[sync] changes of another account kept on this device, unsent");
+    return false;
+  }
+  await dropLocalCopies(null);
+  await deleteOfflineCache(); // everything sign-out clears
+  await syncEngine.claimOwner();
+  syncEngine.resume();
+  return true;
+}
+// One question at a time; asked again only after the state has been left.
+let accountPromptOpen = false;
+let wasAccountMismatch = false;
+function promptAboutOtherAccount() {
+  if (accountPromptOpen || accountPromptShown) return;
+  accountPromptOpen = true;
+  askAboutOtherAccount()
+    // After Keep the question is not asked again in this page lifetime (a refused
+    // edit then only shows its message) until the halted engine has left the state.
+    .then((discarded) => { accountPromptShown = !discarded; })
+    .catch((e) => console.warn("[sync] could not ask about the other account", e))
+    .finally(() => { accountPromptOpen = false; });
+}
+syncEngine.subscribe((state) => {
+  const mismatch = state.state === "account-mismatch";
+  if (mismatch) promptAboutOtherAccount();
+  else if (wasAccountMismatch) accountPromptShown = false;
+  wasAccountMismatch = mismatch;
+});
+
+// Conflicts (#154) and the sync indicator, the pending-changes list and the
+// conflict dialog (#155). The logic is in lib/sync-status.js and lib/sync-panel.js.
+const conflictApi = createConflictApi({ getStore: localStore });
+const syncPanel = createSyncPanel({
+  engine: syncEngine,
+  conflicts: conflictApi,
+  createNote: (s, p, text) => notesApi.createNote(s, p, text),
+  signIn: () => loginGate(),
+  toast: (msg, isError) => toast(msg, isError),
+  onChanged: () => { refreshTree().catch((e) => console.warn("[sync] could not refresh the tree", e?.name)); },
+});
+const syncIndicator = bindStatusIndicator({
+  button: $("sync-status"), label: $("sync-status-label"), live: $("sync-live"), signIn: $("sync-signin"),
+});
+const renderSyncStatus = () => syncIndicator.render(statusModel(syncEngine.getState()));
+renderSyncStatus();
+syncEngine.subscribe(renderSyncStatus);
+$("sync-status")?.addEventListener("click", () => syncPanel.open());
+$("sync-signin")?.addEventListener("click", () => loginGate());
+// A change queued offline shows its unsynced mark in the tree (#152, #155).
+const refreshTreeSoon = debounce(() => {
+  refreshTree().catch((e) => console.warn("[sync] could not refresh the tree after queueing", e?.name));
+}, 150);
+window.addEventListener("nr:outbox-changed", refreshTreeSoon);
+// A resolved conflict adds, keeps or removes a conflict copy in the tree.
+window.addEventListener("nr:conflicts-changed", () => {
+  refreshTree().catch((e) => console.warn("[sync] could not refresh the tree after a conflict", e?.name));
+});
+
+// After a sign-in (login form, or coming back to the tab after signing in
+// elsewhere) replay continues from the first unsent operation.
+async function resumeSyncAfterSignIn() {
+  const state = syncEngine.getState().state;
+  if (state === "needs-sign-in") {
+    syncEngine.resume();
+    return;
+  }
+  if (state !== "account-mismatch") return;
+  // After Keep: the account that owns the stored changes signed in again.
+  try {
+    const user = await readIdentity();
+    const owner = await (await localStore())?.getOwner();
+    if (user && user === owner) syncEngine.resume();
+  } catch { /* the session cannot be read now: stay as it is */ }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeSyncAfterSignIn(); });
+
+// A replay that sent something: the note on screen may have been showing its
+// unsynced edit as source; show the server's formatted version now. The tree
+// follows too (#152): created, renamed and deleted items are the server's now,
+// and a conflict has added a copy.
+window.addEventListener("nr:replay-finished", (e) => {
+  if (e.detail?.sent > 0 && !editing && current && document.getElementById("unsynced-banner")) openNote(current);
+  if ((e.detail?.sent > 0 || e.detail?.outcome === "drained") && slug) {
+    refreshTree().catch((err) => console.warn("[sync] could not refresh the tree after a replay", err?.name));
+  }
+});
+
+// Ask before local data with unsynced changes is dropped; true to go ahead.
+// A store that cannot be read never blocks the action it guards.
+async function confirmLocalDiscard(scopeSlug, path, action) {
+  try {
+    const store = await localStore();
+    return await confirmDiscard(
+      store,
+      () => (scopeSlug === null ? unsyncedAll(store) : unsyncedIn(store, scopeSlug, path)),
+      (message) => confirmDialog({ title: "Unsynced offline changes", message, okLabel: "Discard them", danger: true }),
+      { action },
+    );
+  } catch (e) {
+    console.warn("[offline] could not check for unsynced changes", e);
+    return true;
+  }
+}
+
+// The service worker's read cache of server responses (notes, tree, pictures)
+// is this browser's plaintext of the notes: sign-out and Discard remove it. The
+// static app cache stays.
+async function deleteOfflineCache() {
+  try {
+    if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
+  } catch (e) {
+    console.warn("[offline] could not clear the offline cache", e);
+  }
+}
+
+// Remove the local copies of a scope (null slug: everything).
+async function dropLocalCopies(scopeSlug, path = "") {
+  await syncEngine.stop(); // a replay in progress ends before the records go
+  // The "checked, not protected" marker goes with the copies (#158): after a
+  // lock, encryption, delete or sign-out it must be proven again online.
+  forgetPlain(scopeSlug);
+  try {
+    const store = await localStore();
+    if (scopeSlug === null) await clearAll(store);
+    else await clearScope(store, scopeSlug, path);
+  } catch (e) {
+    console.warn("[offline] could not clear local copies", e);
+  }
+  // stop() ended the run for every notebook: the other notebooks' queued edits
+  // go on now (signing out clears everything, nothing to send).
+  if (scopeSlug !== null) syncEngine.restart();
+}
+
 $("signout")?.addEventListener("click", async () => {
   const btn = $("signout");
+  if (!(await confirmLocalDiscard(null, "", "Signing out clears this browser's offline copies."))) return;
   btn.disabled = true;
   if (!(await signOut())) {
     toast("Could not sign out. Try again.", true);
     btn.disabled = false;
     return;
   }
-  // The offline copies are this browser's own plaintext of the notes.
-  try {
-    if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
-  } catch (e) {
-    console.warn("[auth] could not clear the offline cache on sign-out", e);
-  }
+  await dropLocalCopies(null);
+  resetExclusions();
+  await deleteOfflineCache();
   console.info("[auth] signed out");
   window.location.reload();
 });
@@ -586,7 +856,7 @@ async function refreshNoteCacheStatus() {
 let tagsSeq = 0;
 
 function drawTagsCollapsed() {
-  const on = getTagsCollapsed();
+  const on = getTagsCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("tags-list").hidden = on;
   $("tags-caret").textContent = on ? "▸" : "▾";
   $("tags-toggle").setAttribute("aria-expanded", String(!on));
@@ -690,14 +960,22 @@ async function showTagNotes(name, paths) {
 }
 
 $("tags-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setTagsCollapsed(!getTagsCollapsed());
   drawTagsCollapsed();
 });
 
-// Near-duplicate report (#263): asked for on demand, so nothing is fetched
-// until the button is used. Reporting only: the view offers no merge or
-// delete. The poll ends when the dialog closes or the notebook changes.
+// Near-duplicate report (#263, moved to Settings > Data in #312): asked for
+// on demand, so nothing is fetched until the button is used. Reporting only:
+// the view offers no merge or delete. The poll ends when the dialog closes
+// or the notebook changes.
 async function showDuplicates() {
+  if (!slug) return;
+  if (notebookLock.locked && !notebookLock.unlocked) {
+    toast("Unlock this notebook to look for near-duplicate notes.", true);
+    return;
+  }
+  closeSettingsModal();
   const mine = slug;
   const box = document.createElement("div");
   box.className = "dup-box";
@@ -705,7 +983,7 @@ async function showDuplicates() {
   let closed = false;
   const dialog = infoDialog({
     title: "Near-duplicate notes",
-    message: "",
+    message: "Notes whose text is almost identical, such as accidental copies. This is not a list of related or linked notes.",
     extra: box,
     okLabel: "Close",
   }).then(() => { closed = true; });
@@ -728,6 +1006,11 @@ async function showDuplicates() {
     if (!closed) box.replaceChildren(renderStatus({ kind: "error", message: e.message }));
   }
   await dialog;
+  // The dialog's opener sat in the Settings modal, closed above: give the
+  // focus to the control that opens Settings (the ⋮ menu on a phone, where
+  // the gear is folded away) rather than letting it drop.
+  const back = [$("settingsbtn"), $("morebtn")].find((b) => b && getComputedStyle(b).display !== "none");
+  back?.focus();
 }
 
 $("dup-open")?.addEventListener("click", () => { showDuplicates(); });
@@ -742,7 +1025,7 @@ let collectionViewSeq = 0;
 let collectionItems = [];
 
 function drawCollectionsCollapsed() {
-  const on = getCollectionsCollapsed();
+  const on = getCollectionsCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("collections-list").hidden = on;
   $("collections-caret").textContent = on ? "▸" : "▾";
   $("collections-toggle").setAttribute("aria-expanded", String(!on));
@@ -938,6 +1221,7 @@ async function removeCollection(c) {
 }
 
 $("collections-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setCollectionsCollapsed(!getCollectionsCollapsed());
   drawCollectionsCollapsed();
 });
@@ -1025,7 +1309,10 @@ async function cacheAllNotes() {
   toast(`Caching ${paths.length} note${paths.length === 1 ? "" : "s"} for offline…`);
   const res = await precacheNotes(paths, async (p) => {
     if (slug !== mySlug) { ctl.abort(); return; }
-    await Promise.all([notesApi.getNote(mySlug, p), notesApi.getSource(mySlug, p)]);
+    const [, src] = await Promise.all([notesApi.getNote(mySlug, p), notesApi.getSource(mySlug, p, undefined, { preferLocal: false })]);
+    // Also keep it as an editable local copy with the sha it was read at (#156);
+    // a notebook that is excluded or not known to be plain keeps nothing.
+    await rememberFetched(mySlug, p, src.text, src.sha).catch((e) => console.warn("[offline] could not keep a local copy", e?.name));
   }, {
     signal: ctl.signal,
     onProgress: ({ done, total }) => {
@@ -1216,13 +1503,14 @@ async function refreshDailyNotes() {
 // section is") — same persisted-across-reload fold state, not just the
 // same look.
 function drawDailyNotesCollapsed() {
-  const on = getDailyNotesCollapsed();
+  const on = getDailyNotesCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("daily-notes-list").hidden = on;
   $("daily-notes-caret").textContent = on ? "▸" : "▾";
   $("daily-notes-toggle").setAttribute("aria-expanded", String(!on));
 }
 
 $("daily-notes-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setDailyNotesCollapsed(!getDailyNotesCollapsed());
   drawDailyNotesCollapsed();
 });
@@ -1549,7 +1837,9 @@ function drawTree() {
     refreshTrashSection();
   }
   drawBookmarks();
-  const displayData = treeWithoutDailyFolder(treeData);
+  const displayData = withoutHiddenFolders(
+    treeWithoutDailyFolder(treeData), parseHiddenFolders(getSetting('hiddenFolders')),
+    [current, splitOpen ? splitPath : null]);
   const totals = renderTree($("tree"), displayData, {
     current,
     splitPath: splitOpen ? splitPath : null,
@@ -1656,14 +1946,15 @@ async function refreshTree() {
 // are mounted by the plugins, so the saved layout, the Settings > Top bar
 // list all depend on what is running (#168).
 async function syncPlugins(s) {
-  await syncUiPlugins(s, UI_PLUGIN_REGISTRY);
+  await syncUiPlugins(s, pluginRegistry.list());
   applyTopbarLayout(getTopbarLayout());
   const tb = $("topbar-settings");
   if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
 }
 
 function topbarItemAvailable(item) {
-  return !item.plugin || Boolean(slug && getUiPluginEnabled(slug, item.plugin));
+  const owner = pluginRegistry.pluginForTopbarItem(item.id);
+  return !owner || Boolean(slug && getUiPluginEnabled(slug, owner.id));
 }
 
 $("morebtn")?.addEventListener("click", (e) => {
@@ -1857,11 +2148,21 @@ async function openNote(path, btn) {
   setStatus("Read", { text: null });
   revealPath(path);
   try {
-    const [n, src] = await Promise.all([
-      notesApi.getNote(slug, path),
-      notesApi.getSource(slug, path),
-    ]);
+    // An edit made offline and not yet synced is the newest text there is:
+    // show it, not the server's or the cached copy (#151).
+    // The server reads start at once; a local draft, when there is one, wins.
+    const fetched = Promise.all([notesApi.getNote(slug, path), notesApi.getSource(slug, path, undefined, { preferLocal: false })]);
+    fetched.catch(() => {}); // handled below, or deliberately ignored when a draft wins
+    const draft = notesApi.mayHaveLocalDraft(slug, path) ? await notesApi.getLocalDraft(slug, path) : null;
     if (seq !== openSeq) return;
+    if (draft) {
+      showLocalDraft(path, draft);
+      return;
+    }
+    const [n, src] = await fetched;
+    if (seq !== openSeq) return;
+    // Keep what was read as a clean local copy so it can be edited offline.
+    rememberFetched(slug, path, src.text, src.sha).catch((e) => console.warn("[offline] could not keep a local copy", e?.name));
     lastNote = { path, sha: src.sha, id: n.id || "", title: n.title || path, ready: Promise.resolve() };
     document.title = (n.title || path) + " — noteroot";
     renderRead(n);
@@ -1872,6 +2173,7 @@ async function openNote(path, btn) {
     // Reading the note just (re-)cached it for offline use (sw.js);
     // refresh the tree's cache-status dots to reflect that (#119).
     refreshNoteCacheStatus();
+    applyOfflineUI();
   } catch (e) {
     if (seq !== openSeq) return;
     lastNote = null;
@@ -1890,6 +2192,16 @@ async function openNote(path, btn) {
       showLockedState(path);
       return;
     }
+    // No server and no cached page, but a copy kept on this device (#156): read it,
+    // and the editor starts from it.
+    if (!isOnline() || isNetworkError(e)) {
+      const copy = await getLocalCopy(slug, path).catch(() => null);
+      if (seq !== openSeq) return;
+      if (copy) {
+        showLocalDraft(path, copy);
+        return;
+      }
+    }
     $("note").replaceChildren(offlineAware(path) || emptyState({
       icon: "⚠️",
       title: "Could not open this note",
@@ -1897,6 +2209,31 @@ async function openNote(path, btn) {
     }));
     setView("empty");
   }
+}
+
+/**
+ * The read view of a note with an unsynced local edit (#151). There is no
+ * client-side markdown renderer (the server renders), so the text is shown
+ * as source in a labelled preformatted view; the formatted view returns
+ * once the edit has synced.
+ */
+function showLocalDraft(path, draft) {
+  const fm = readFrontmatter(draft.content);
+  const n = {
+    path,
+    id: fm.id || "",
+    title: fm.title || baseName(path),
+    html: `<pre class="local-source">${esc(draft.content)}</pre>`,
+    unsynced: draft.dirty !== false,
+    offlineCopy: draft.dirty === false,
+  };
+  lastNote = { path, sha: draft.baseSha, id: n.id, title: n.title, ready: Promise.resolve() };
+  document.title = n.title + " — noteroot";
+  renderRead(n);
+  setView("read");
+  if (isPhone()) setDrawer(false);
+  setStatus("Read", { text: draft.content });
+  applyOfflineUI();
 }
 
 /**
@@ -1986,6 +2323,8 @@ function tagChips(tags) {
 
 function renderRead(n) {
   const parts = [];
+  if (n.unsynced) parts.push(`<div class="warn" id="unsynced-banner" role="status">Showing your unsynced edit. It is saved on this device and will sync when you are back online; the formatted view returns after that.</div>`);
+  if (n.offlineCopy) parts.push(`<div class="warn" id="offline-copy-banner" role="status">Showing the copy of this note kept on this device, as source. The formatted view returns when you are back online.</div>`);
   if (n.frontmatterError) parts.push(`<div class="warn">frontmatter: ${esc(n.frontmatterError)}</div>`);
   if (n.renderError) parts.push(`<div class="warn">render: ${esc(n.renderError)}</div>`);
   parts.push(rewriteImageThumbs(n.html || "", slug, { maxWidth: 800, maxHeight: 600 }));
@@ -2021,7 +2360,8 @@ function activateTaskCheckboxes(container, n) {
         const { text, sha } = await notesApi.getSource(slug, n.path);
         const updated = toggleNthCheckbox(text, idx, checked);
         if (updated === text) return;
-        await notesApi.saveNote(slug, n.path, updated, { baseSha: sha });
+        const saved = await notesApi.saveNote(slug, n.path, updated, { baseSha: sha });
+        if (saved.queued) toast(SAVED_OFFLINE_TEXT + ".");
         // Refresh the read pane silently (don't re-render scrolling position)
         const fresh = await notesApi.getNote(slug, n.path);
         if (fresh) {
@@ -2183,6 +2523,7 @@ function formatFrontmatterValue(v) {
  */
 async function ensureFrontmatter(path, rendered, src, seq) {
   if (readPad(path)) return;
+  if (!isOnline()) return; // a background header fix is never queued for later
   const fm = readFrontmatter(src.text);
   const sp = splitFrontmatter(src.text);
   const body = sp.ok ? sp.body : src.text;
@@ -2206,7 +2547,11 @@ async function ensureFrontmatter(path, rendered, src, seq) {
     content = sp2.ok ? `${sp2.head}${sp2.block}${sp2.close}${bodyWithH1}` : bodyWithH1;
   }
   try {
-    const res = await notesApi.saveNote(slug, path, content, { baseSha: src.sha });
+    // A header fix nobody asked for is never queued for later (#151).
+    const res = await notesApi.saveNote(slug, path, content, { baseSha: src.sha, queueOffline: false });
+    // The clean local copy kept on open holds the old text and sha; an offline
+    // edit started from it would replay against a sha the server no longer has.
+    if (res?.sha) rememberFetched(slug, path, content, res.sha).catch((e) => console.warn("[offline] could not refresh the local copy", e?.name));
     if (seq !== openSeq || !lastNote || lastNote.path !== path) return;
     lastNote.sha = res.sha || src.sha;
     lastNote.id = res.id || norm.id;
@@ -2299,7 +2644,7 @@ function closeSplitPane() {
 async function openInSplit(path) {
   if (!slug || !path) return;
   if (splitSession) {
-    await flushSplit();
+    if (!(await flushSplitOrWarn())) return;
     closeSplitEditor();
   }
   if (!splitOpen) await setSplitOpen(true);
@@ -2395,6 +2740,17 @@ async function flushSplit() {
   return saveSplitContent(content, false);
 }
 
+/**
+ * Save the second pane before something replaces it. A failed save (read-only
+ * storage, a conflict, the network) leaves the editor and what was typed in
+ * place (#307); the save state says why, and Done or Save retries.
+ */
+async function flushSplitOrWarn() {
+  const ok = await flushSplit();
+  if (!ok) toast("Could not save the second-pane note; your text is still there.", true);
+  return ok;
+}
+
 async function saveSplitContent(content, manual) {
   const s = splitSession;
   if (!s) return false;
@@ -2440,11 +2796,14 @@ async function saveAndCloseSplit() {
   if (!splitSession) return;
   const path = splitSession.path;
   const ok = await flushSplit();
-  closeSplitEditor();
+  // A failed save (read-only storage, a conflict, the network) keeps the
+  // editor and what was typed (#301); the save state says why.
   if (!ok) {
     toast("Could not save the second-pane note; your text is still there.", true);
     return;
   }
+  if (splitSession?.path !== path) return; // the pane moved on during the save
+  closeSplitEditor();
   try {
     const n = await notesApi.getNote(slug, path);
     if (splitPath === path) renderSplitRead(n);
@@ -2508,6 +2867,7 @@ async function swapPanes() {
   if (!splitPath || !current) return;
   const a = current;
   const b = splitPath;
+  if (!(await flushSplitOrWarn())) return;
   await openNote(b);
   await openInSplit(a);
 }
@@ -2919,7 +3279,15 @@ async function boot() {
   loadSidebarHidden(); // not awaited: never delay the first notebook load
   storageStatus.refresh(); // not awaited either
   fetchVersion(); // not awaited: never delay the first notebook load
-  const { notebooks } = await api("/api/v1/notebooks");
+  let notebooks;
+  try {
+    ({ notebooks } = await api("/api/v1/notebooks"));
+    // Every locked notebook, not only the open one (the list is cached by
+    // the service worker, so this also works after an offline reload).
+    for (const n of notebooks) if (n.locked) excludeScope(n.slug, "", "lock");
+  } finally {
+    exclusionsKnown(); // the local store may open now (crash-pad import)
+  }
   fillNotebookOptions(notebooks);
   $("notebooks").onchange = () => onNotebookSelect($("notebooks").value);
   if (!notebooks.length) {
@@ -2983,6 +3351,7 @@ async function onNotebookSelect(value) {
 
 async function refreshNotebookList(selectSlug) {
   const { notebooks } = await api("/api/v1/notebooks");
+  for (const n of notebooks) if (n.locked) excludeScope(n.slug, "", "lock");
   fillNotebookOptions(notebooks);
   const target = selectSlug
     || (notebooks.some((n) => n.slug === slug) ? slug : notebooks[0]?.slug);
@@ -2999,14 +3368,21 @@ async function refreshNotebookList(selectSlug) {
 async function switchNotebook(s) {
   if (s === slug) return;
   await flushEditor();
+  // Picking an encrypted notebook always asks for its password again,
+  // even when the dialog was cancelled the last time.
+  encryptionPrompted = "";
   await loadTree(s);
 }
 
 async function loadTree(s) {
   if (slug) await flushEditor();
-  destroyAllUiPlugins();
   // The second pane belongs to the old notebook: save it, then let it go.
-  if (splitSession) await flushSplit();
+  // If it cannot be saved, stay on the old notebook with the text intact.
+  if (splitSession && !(await flushSplitOrWarn())) {
+    $("notebooks").value = slug || "";
+    return;
+  }
+  destroyAllUiPlugins();
   closeSplitEditor();
   closeSplitPane();
   splitOpen = false;
@@ -3015,7 +3391,11 @@ async function loadTree(s) {
   $("splitbtn").setAttribute("aria-pressed", "false");
   cancelCacheJob(); // a running cache-all belongs to the notebook being left
   slug = s;
+  applyOfflineUI(); // the offline notice depends on the notebook
   setLastNotebook(s); // #115: reopen this notebook on the next visit
+  // Learn (and remember) that this notebook is neither locked nor encrypted,
+  // so edits made later without a connection may be kept (#151). Not awaited.
+  if (isOnline()) verifyNotebook(s);
   current = null;
   lastNote = null;
   sessionUnlocked.clear();
@@ -3103,6 +3483,16 @@ async function search(query) {
   document.querySelectorAll(".node.active").forEach((n) => n.classList.remove("active"));
   setStatus("Read", { text: null });
   setView("results");
+  // No server: look through the notes kept on this device instead (#156).
+  const local = async () => {
+    const hits = await searchLocal(slug, text);
+    renderLocalResults($("note"), hits, text, (p) => openNote(p, null));
+    $("note").scrollTop = 0;
+  };
+  if (!isOnline()) {
+    await local();
+    return;
+  }
   try {
     const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=50`);
     if (!r.hits.length) {
@@ -3122,6 +3512,10 @@ async function search(query) {
     $("note").replaceChildren(frag);
     $("note").scrollTop = 0;
   } catch (e) {
+    if (isNetworkError(e)) {
+      await local();
+      return;
+    }
     $("note").replaceChildren(emptyState({ icon: "⚠️", title: "Search failed", body: e.message }));
   }
 }
@@ -3168,12 +3562,25 @@ function makeLiveSearch(boxId, onPick) {
     const text = query.trim();
     const mine = ++seq;
     if (!slug || !text) { renderSearchResults(box, null, "", () => {}); return; }
+    // No server: the notes kept on this device are searched instead (#156).
+    const local = async () => {
+      const hits = await searchLocal(slug, text);
+      if (mine === seq) renderLocalResults(box, hits, text, onPick);
+    };
+    if (!isOnline()) {
+      await local();
+      return;
+    }
     try {
       const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=20`);
       if (mine !== seq) return;
       renderSearchResults(box, r.hits, text, onPick);
     } catch (e) {
       if (mine !== seq) return;
+      if (isNetworkError(e)) {
+        await local();
+        return;
+      }
       console.warn("[search] live search failed", e);
       const p = document.createElement("p");
       p.className = "muted";
@@ -3382,7 +3789,7 @@ function releaseLock(path, keepalive) {
 
 async function openEditor() {
   if (!lastNote || editing) return;
-  if (!isOnline()) { toast(OFFLINE_WRITE_MESSAGE, true); return; }
+  if (!isOnline() && !offlineEditAllowed(lastNote.path)) return;
   if (lastNote.ready) await lastNote.ready; // let an on-open header fix land first
   const path = lastNote.path;
   if (current !== path) return;
@@ -3796,6 +4203,9 @@ async function actionRenameNotebook() {
   const next = r.slug.trim().toLowerCase();
   await guarded(async () => {
     await flushEditor();
+    // Before the server renames anything: a second pane that cannot be
+    // saved must not be left pointing at a notebook that no longer exists.
+    if (!(await flushSplitOrWarn())) return;
     await notesApi.renameNotebook(slug, next);
     await refreshNotebookList(next);
     toast(`Renamed to “${next}”.`);
@@ -3812,9 +4222,12 @@ async function actionDeleteNotebook() {
     danger: true,
   });
   if (!ok) return;
+  if (!(await confirmLocalDiscard(target, "", "This notebook is being deleted."))) return;
   await guarded(async () => {
     await flushEditor();
+    if (!(await flushSplitOrWarn())) return;
     await notesApi.deleteNotebook(target);
+    await dropLocalCopies(target);
     toast(`Archived notebook “${target}”.`);
     await refreshNotebookList(null);
   });
@@ -3958,6 +4371,18 @@ async function saveNoteContent(content, manual, checkRename = manual) {
   try {
     const res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: ed.baseSha });
     if (editing !== ed) return true;
+    if (res.queued) {
+      // Kept on this device and queued (#151): not a failure and not a
+      // conflict. baseSha stays what the edit started from, so the queued
+      // update and any further offline save keep guarding the same version.
+      ed.lastSaved = sent;
+      ed.dirty = false;
+      clearPad(ed.path);
+      setSaveState(SAVED_OFFLINE_TEXT, "queued");
+      updateEditorStatus();
+      if (renamePath) toast("Saved on this device. Rename the file once you are back online.");
+      return true;
+    }
     ed.baseSha = res.sha;
     ed.noteId = res.id || norm.id || ed.noteId;
     ed.lastSaved = sent;
@@ -4019,8 +4444,9 @@ function conflictBanner(mine) {
     const ed = editing;
     if (!ed) return;
     try {
-      const src = await notesApi.getSource(slug, ed.path);
+      const src = await notesApi.getSource(slug, ed.path, undefined, { preferLocal: false });
       if (editing !== ed) return;
+      await notesApi.discardLocalDraft(slug, ed.path);
       ed.baseSha = src.sha;
       ed.lastSaved = src.text;
       const meta = readFrontmatter(src.text);
@@ -5316,9 +5742,10 @@ async function actionSetSourceUrl(node) {
   if (next === currentUrl) return;
   await guarded(async () => {
     const content = next ? setFrontmatterField(src.text, "url", next) : removeFrontmatterField(src.text, "url");
-    await notesApi.saveNote(slug, node.path, content, { baseSha: src.sha });
+    const saved = await notesApi.saveNote(slug, node.path, content, { baseSha: src.sha });
     if (current === node.path) await openNote(node.path, null);
-    toast(next ? "Source URL set." : "Source URL removed.");
+    if (saved.queued) toast(`${next ? "Source URL set" : "Source URL removed"}. ${SAVED_OFFLINE_TEXT}.`);
+    else toast(next ? "Source URL set." : "Source URL removed.");
   });
 }
 
@@ -5840,8 +6267,11 @@ async function actionLock(node, kindOverride) {
     },
   });
   if (!values || values.__action) return;
+  if (!(await confirmLocalDiscard(slug, target, "Locking keeps this out of the browser's offline storage."))) return;
   try {
     await notesApi.setLock(slug, target, kind, values.password);
+    excludeScope(slug, target, "lock");
+    await dropLocalCopies(slug, target);
     toast(`Locked: ${lockDisplayName(target, kind)}`);
     await refreshTree();
     if (current === target) await openNote(target, null);
@@ -5896,8 +6326,11 @@ async function actionUnlock(node) {
 /** Re-lock a scope, dropping the session that opened it. */
 async function actionRelock(path, kind) {
   if (!slug) return;
+  if (!(await confirmLocalDiscard(slug, path, "Locking keeps this out of the browser's offline storage."))) return;
   try {
     await notesApi.relock(slug, path, kind);
+    excludeScope(slug, path, "lock");
+    await dropLocalCopies(slug, path);
     // Any session-unlocked paths inside the relocked scope are locked again.
     for (const p of [...sessionUnlocked]) {
       if (p === path || isWithin(p, path)) sessionUnlocked.delete(p);
@@ -5931,12 +6364,14 @@ async function actionRemoveLock(node) {
   // retry so the user completes the operation in one flow.
   try {
     await notesApi.removeLock(slug, path, kind);
+    releaseScope(slug, path, "lock");
   } catch (e) {
     if (e.status === 423) {
       const unlocked = await promptUnlock(path, kind);
       if (!unlocked) return;
       try {
         await notesApi.removeLock(slug, path, kind);
+        releaseScope(slug, path, "lock");
       } catch (e2) {
         toast(e2.message, true);
         return;
@@ -6121,13 +6556,14 @@ function trashRow(en) {
 }
 
 function drawTrashCollapsed() {
-  const on = getTrashCollapsed();
+  const on = getTrashCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("trash-sidebar-list").hidden = on;
   $("trash-caret").textContent = on ? "▸" : "▾";
   $("trash-toggle").setAttribute("aria-expanded", String(!on));
 }
 
 $("trash-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setTrashCollapsed(!getTrashCollapsed());
   drawTrashCollapsed();
 });
@@ -6313,6 +6749,8 @@ async function refreshEncryption({ promptIfLocked = false } = {}) {
     const st = await notesApi.encryptionStatus(forSlug);
     if (forSlug !== slug) return; // switched notebooks mid-request
     encryptionState = st;
+    if (st.enabled) excludeScope(forSlug, "", "encryption");
+    else releaseScope(forSlug, "", "encryption");
   } catch (e) {
     console.warn(`[encryption] status check failed for "${forSlug}"`, e);
     return;
@@ -6394,7 +6832,9 @@ async function promptEncryptionUnlockOnce() {
   for (;;) {
     const values = await formDialog({
       title: "Unlock encrypted notebook",
-      message: problem ? `${problem} Try again.` : "This notebook is encrypted on the server. Enter its password to open it.",
+      message: problem
+        ? `${problem}\nTry again.`
+        : "This notebook is encrypted on the server.\nEnter its password to open it.",
       fields: [{ name: "password", label: "Password", type: "password" }],
       okLabel: "Unlock",
     });
@@ -6432,11 +6872,14 @@ async function actionEnableEncryption() {
     },
   });
   if (!values) return;
+  if (!(await confirmLocalDiscard(slug, "", "Encrypted notebooks are kept out of the browser's offline storage."))) return;
   await guarded(async () => {
     // Key derivation and the history archive can take a while before the 202.
     $("encryption-job").textContent = describeJob({ state: "starting", direction: "encrypt" });
     try {
       encryptionState = await notesApi.enableEncryption(slug, values.password);
+      excludeScope(slug, "", "encryption");
+      await dropLocalCopies(slug);
     } catch (e) {
       $("encryption-job").textContent = "";
       throw e;
@@ -6548,8 +6991,11 @@ async function actionCancelEncryption() {
 
 async function actionLockEncryption() {
   if (!slug) return;
+  if (!(await confirmLocalDiscard(slug, "", "Locking keeps this out of the browser's offline storage."))) return;
   await guarded(async () => {
     encryptionState = await notesApi.lockEncryption(slug);
+    excludeScope(slug, "", "encryption");
+    await dropLocalCopies(slug);
     syncEncryptionSettings();
     toast("Locked");
     await globalRefresh();
@@ -6708,6 +7154,7 @@ $("remove-lock-notebook")?.addEventListener("click", async () => {
   if (!ok) return;
   try {
     await notesApi.removeLock(slug, "", "notebook");
+    releaseScope(slug, "", "lock");
     toast("Lock removed");
     await refreshNotebookLock();
     await refreshTree();
@@ -7149,7 +7596,7 @@ setupTreeDropZone();
 
 // --- theme, tree placement, phone drawer ---
 
-const THEME_ICON = { auto: "◐", light: "☀", dark: "☾", "solarized-light": "☼", "solarized-dark": "☽" };
+const THEME_ICON = { auto: "◐", light: "☀", dark: "☾" };
 
 function syncThemeUI() {
   const t = getTheme();
@@ -7211,10 +7658,46 @@ function syncPhoneLayout() {
     delete document.body.dataset.phone;
     closeSearchPopup();
   }
+  drawTagsCollapsed();
+  drawCollectionsCollapsed();
+  drawDailyNotesCollapsed();
+  drawTrashCollapsed();
   setView(view);
   applyTopbarLayout(getTopbarLayout());
 }
 syncPhoneLayout();
+
+// Phone sheets (ADR 0011): the tree and the table of contents take the whole
+// sheet; the other sections are views on a bottom tab bar. The dock exists on
+// every screen size; style.css only acts on it in the phone layout.
+const dockBySheet = {
+  sidebar: createDock({
+    root: $("sidebar"),
+    label: "Sidebar views",
+    // a selection made in the tree would be invisible on another view
+    onSelect: (id) => { if (id !== "notes") clearMultiNotes(); },
+    views: [
+      {
+        id: "notes", label: "Notes", icon: "🗒", always: true,
+        els: ["bookmarks-section", "multi-bar", "tree-tools", "tree-locked", "tree", "tree-status"].map($),
+      },
+      { id: "daily-notes", label: "Daily", icon: "📅", els: [$("daily-notes-section")] },
+      { id: "tags", label: "Tags", icon: "🏷", els: [$("tags-section")] },
+      { id: "collections", label: "Collections", icon: "🗂", els: [$("collections-section")] },
+      { id: "trash", label: "Trash", icon: "🗑", els: [$("trash-section")] },
+    ],
+  }),
+  readpane: createDock({
+    root: $("readpane"),
+    label: "Note panel views",
+    views: [
+      { id: "contents", label: "Contents", icon: "☰", els: [$("rp-toc")] },
+      { id: "links", label: "Links", icon: "🔗", els: [$("rp-out"), $("rp-back")] },
+      { id: "tags", label: "Tags", icon: "🏷", els: [$("rp-tags")] },
+      { id: "info", label: "Info", icon: "ⓘ", els: [$("rp-source"), $("rp-frontmatter")] },
+    ],
+  }),
+};
 // Settings (#167) fires this after the user changes the layout.
 window.addEventListener("nr:topbar-layout", () => applyTopbarLayout(getTopbarLayout()));
 
@@ -7349,7 +7832,7 @@ async function updateOfflineCacheSize() {
   const el = $("offline-cache-size");
   if (!el) return;
   el.textContent = "Calculating…";
-  const size = await offlineCacheSize();
+  const size = await offlineCacheSize() + await localCacheSize(await localStore().catch(() => null));
   if ($("offline-cache-size") !== el) return; // settings DOM was replaced meanwhile
   el.textContent = humanBytes(size);
 }
@@ -7515,6 +7998,57 @@ $("probe-s3")?.addEventListener("click", async (e) => {
   }
 });
 
+// Change the object store location (#252): check, then confirm one choice.
+function storageChangeLocation() {
+  return {
+    endpoint: $("sc-endpoint").value.trim(),
+    bucket: $("sc-bucket").value.trim(),
+    region: $("sc-region").value.trim(),
+    pathStyle: $("sc-pathstyle").checked,
+  };
+}
+
+async function refreshStorageChangePending() {
+  const box = $("storage-change-pending");
+  if (!box) return;
+  const st = await readStorageChange().catch(() => null);
+  box.hidden = !st?.pending;
+  $("sc-cancel").hidden = !st?.pending;
+  if (st?.pending) box.textContent = `A change (${st.choice}) is queued and takes effect when NoteRoot restarts.`;
+}
+
+$("sc-check")?.addEventListener("click", async () => {
+  const result = $("sc-result");
+  result.textContent = "Checking…";
+  renderChangeOptions($("sc-options"), null, () => {});
+  try {
+    const loc = storageChangeLocation();
+    const answer = await checkStorageChange(loc);
+    result.textContent = "";
+    renderChangeOptions($("sc-options"), answer, async (choice) => {
+      result.textContent = "Applying…";
+      try {
+        const done = await confirmStorageChange(loc, choice);
+        renderChangeOptions($("sc-options"), null, () => {});
+        result.textContent = done.message;
+        refreshStorageChangePending();
+      } catch (err) {
+        result.textContent = `Not applied: ${err.message}`;
+      }
+    });
+  } catch (err) {
+    result.textContent = `Check failed: ${err.message}`;
+  }
+});
+
+$("sc-cancel")?.addEventListener("click", async () => {
+  await cancelStorageChange().catch(() => {});
+  $("sc-result").textContent = "The queued change was cancelled; the current location stays.";
+  refreshStorageChangePending();
+});
+
+refreshStorageChangePending();
+
 function humanBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "—";
   if (n < 1024) return `${n} B`;
@@ -7593,7 +8127,7 @@ $("reload-lua-plugins")?.addEventListener("click", async () => {
     });
     renderPluginsSection();
     refreshPluginPanels(slug);
-    toast("Lua plugins reloaded.");
+    toast("Server-side (Lua) plugins reloaded.");
   });
 });
 
@@ -7608,6 +8142,7 @@ document.addEventListener("change", (e) => {
   // The daily-notes folder name controls which folder is hidden from the
   // main tree and shown in the daily-notes section — refresh both.
   if (key === "dailyNotesFolder") globalRefresh();
+  if (key === "hiddenFolders") drawTree();
   // Trash rows carry their "deleted at" moment in a tooltip, formatted
   // with this setting — redraw so a change doesn't need a reload.
   if (key === "timezone") drawTrashList();
@@ -7702,6 +8237,7 @@ $("reset-prefs")?.addEventListener("click", () => {
   applyUserTheme(getTheme());
   applyPlacement(getPlacement());
   syncSettingsForm();
+  drawTree();
   toast("Preferences reset.");
 });
 
@@ -7831,7 +8367,7 @@ function renderPluginsSection() {
 
   // Front-end plugins
   uiList.replaceChildren();
-  for (const plugin of UI_PLUGIN_REGISTRY) {
+  for (const plugin of pluginRegistry.list()) {
     const row = document.createElement("div");
     row.className = "plugin-row";
 
@@ -7867,7 +8403,7 @@ function renderPluginsSection() {
   if (!slug) {
     const p = document.createElement("p");
     p.className = "help-text muted";
-    p.textContent = "Open a notebook to view its Lua plugins.";
+    p.textContent = "Open a notebook to view its server-side (Lua) plugins.";
     luaList.append(p);
     return;
   }
@@ -7878,7 +8414,7 @@ function renderPluginsSection() {
       if (!infos.length) {
         const p = document.createElement("p");
         p.className = "help-text muted";
-        p.textContent = "No Lua plugins found.";
+        p.textContent = "No server-side (Lua) plugins found.";
         luaList.append(p);
         return;
       }
@@ -8140,7 +8676,7 @@ boot()
   });
 
 // Expose a couple of helpers for debugging in the console.
-window.nr = { openNote, openEditor, current: () => current };
+window.nr = { openNote, openEditor, current: () => current, unregisterPlugin: (id) => pluginRegistry.unregister(id) };
 
 // --- Attachments manager (dedicated window) ---
 
@@ -8706,7 +9242,17 @@ fetchIntegrationStatus()
 // --- PWA service worker registration ---
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("[sw] service worker registration failed; offline support unavailable", e));
+    // #160: a new worker waits until no tab replays (cross-tab: the replaying
+    // tab holds a Web Lock, #153), then takes over; the user reloads from the notice.
+    const swUpdater = createSwUpdater({
+      container: navigator.serviceWorker,
+      target: window,
+      banner: $("update-banner"),
+      storage: window.sessionStorage,
+      isReplaying: () => syncEngine.isReplaying(),
+    });
+    navigator.serviceWorker.register("/sw.js").then((reg) => swUpdater.watch(reg))
+      .catch((e) => console.warn("[sw] service worker registration failed; offline support unavailable", e));
   });
 }
 
@@ -8718,16 +9264,32 @@ if ("serviceWorker" in navigator) {
 // which is the real guarantee — this list is just the small set of
 // "start something new" controls worth disabling proactively so an
 // attempt doesn't have to fail first to tell the user why.
-const OFFLINE_GATED_IDS = ["editbtn", "new-note", "new-note-named", "new-more", "todays-note", "split-edit"];
+//
+// Editing an existing note is no longer gated (#151): it stays available
+// offline for notes that may be kept on this device (offlineEditAllowed);
+// creating, renaming, moving and deleting are kept and queued too (#152, the
+// notes-api calls do it), so only what still needs the server stays gated: the
+// daily note (it reads before it creates) and the second pane's editor.
+const OFFLINE_GATED_IDS = ["todays-note", "split-edit"];
+const SAVED_OFFLINE_TEXT = "Saved on this device, will sync when online";
+
+// Whether `path` may be edited without a connection; when not, say why.
+function offlineEditAllowed(path) {
+  const why = offlineEditBlock(slug, path);
+  if (!why) return true;
+  toast(why === "excluded" ? EXCLUDED_WRITE_MESSAGE : OFFLINE_WRITE_MESSAGE, true);
+  return false;
+}
 
 function updateNetStatus() {
   const el = $("netstatus");
   if (!el) return;
   const online = isOnline();
+  const notice = offlineNotice({ online, excluded: !!slug && offlineEditBlock(slug) !== null });
   el.hidden = online;
-  el.dataset.state = online ? "online" : "offline";
-  el.textContent = online ? "" : "Offline — read-only";
-  el.title = online ? "" : OFFLINE_WRITE_MESSAGE;
+  el.dataset.state = notice.state;
+  el.textContent = notice.text;
+  el.title = notice.title;
 }
 
 // Persistent green/red connectivity dot by the app title (#119),
@@ -8739,7 +9301,7 @@ function updateOnlineDot() {
   if (!el) return;
   const online = isOnline();
   el.setAttribute("aria-label", online ? "Online" : "Offline");
-  el.title = online ? "Online" : OFFLINE_WRITE_MESSAGE;
+  el.title = online ? "Online" : offlineNotice({ online, excluded: !!slug && offlineEditBlock(slug) !== null }).title;
 }
 
 function applyOfflineUI() {
@@ -8749,6 +9311,9 @@ function applyOfflineUI() {
     const el = $(id);
     if (el) el.disabled = offline;
   }
+  // Edit stays on for a note that may be kept offline; off for the rest.
+  const edit = $("editbtn");
+  if (edit) edit.disabled = offline && (!slug || !current || offlineEditBlock(slug, current) !== null);
   updateNetStatus();
   updateOnlineDot();
 }
@@ -8756,6 +9321,7 @@ function applyOfflineUI() {
 window.addEventListener("online", () => setOnline(true));
 window.addEventListener("offline", () => setOnline(false));
 onOfflineChange(applyOfflineUI);
+onExclusionChange(() => applyOfflineUI());
 applyOfflineUI();
 // A periodic heartbeat (#127) catches what the events above can't: the
 // network interface staying up while the server itself is unreachable.
@@ -8776,13 +9342,58 @@ $("notereloadbtn")?.addEventListener("click", async () => {
   }
 });
 
+// --- install entry (#292) ---
+{
+  const row = $("install-row");
+  const btn = $("install-app");
+  const hint = $("install-ios-hint");
+  if (row && btn && hint) {
+    const installer = createInstaller({
+      win: window,
+      storage: window.localStorage,
+      log: (msg, fields) => console.info(`[install] ${msg}`, fields ?? ""),
+      onChange: ({ canInstall, showIosHint }) => {
+        btn.hidden = !canInstall;
+        hint.hidden = !showIosHint;
+        row.hidden = !canInstall && !showIosHint;
+      },
+    });
+    btn.addEventListener("click", () => installer.prompt());
+    $("install-ios-dismiss")?.addEventListener("click", () => {
+      installer.dismissIosHint();
+      $("clear-offline-cache")?.focus(); // the hint holding focus just disappeared
+    });
+  }
+}
+
 $("clear-offline-cache")?.addEventListener("click", async () => {
-  if (!("caches" in window)) {
+  let store = null;
+  try {
+    store = await localStore();
+  } catch { /* no local store: only the read cache is cleared */ }
+  if (!("caches" in window) && !store) {
     toast("This browser has no offline cache to clear.", true);
     return;
   }
-  const had = await caches.delete(OFFLINE_CACHE_NAME);
-  toast(had ? "Offline cache cleared." : "Offline cache was already empty.");
+  const had = "caches" in window ? await caches.delete(OFFLINE_CACHE_NAME) : false;
+  // The local note store (#156): clean copies go; unsynced changes only after a
+  // confirmation, and they stay when it is declined.
+  let outcome = { removed: 0, kept: 0, discarded: false };
+  try {
+    outcome = await clearLocalCache(store, {
+      ask: (message) => confirmDialog({ title: "Unsynced offline changes", message, okLabel: "Discard them", danger: true }),
+      discardAll: async () => {
+        await dropLocalCopies(null);
+        syncEngine.restart();
+        if (slug) verifyNotebook(slug).catch(() => {});
+      },
+    });
+  } catch (e) {
+    console.warn("[offline] could not clear the local copies", e);
+    toast("Could not clear the offline copies kept on this device.", true);
+    return;
+  }
+  toast(describeClearOutcome(outcome, had));
   noteCacheTimestamps = new Map();
   drawTree();
   updateOfflineCacheSize();

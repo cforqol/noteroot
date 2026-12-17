@@ -9,6 +9,13 @@
  */
 
 import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
+import { observeResponse } from './offline-policy.js';
+import {
+  queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft, getLocalCopy, rememberTree, readLocalTree,
+} from './offline-writes.js';
+import {
+  queueCreateNote, queueCreateFolder, queueMoveNote, queueMoveFolder, queueDeleteNote, queueDeleteFolder, overlayTree, mayHaveQueuedChanges,
+} from './offline-structure.js';
 
 const enc = encodeURIComponent;
 
@@ -23,7 +30,33 @@ async function failure(r) {
   err.status = r.status;
   err.currentSha = data.currentSha;
   err.code = data.code;
+  const retryAfter = r.headers?.get?.('Retry-After');
+  if (retryAfter) err.retryAfter = retryAfter;
   return err;
+}
+
+/**
+ * A replayed write (#153) was answered by something that is not the API: a
+ * login redirect, a login page, a 401. It is neither success nor conflict;
+ * the sync engine pauses and keeps the outbox as it is.
+ */
+export class AuthRequiredError extends Error {
+  constructor(reason) {
+    super('Sign in again to send your saved changes.');
+    this.name = 'AuthRequiredError';
+    this.authRequired = true;
+    this.reason = reason;
+  }
+}
+
+// Whether an answer to a replayed write came from a login wall rather than
+// the API. 429 and 5xx are the server (or a proxy) failing, not signing in.
+function loginWall(r) {
+  if (r.type === 'opaqueredirect' || r.redirected) return 'redirect';
+  if (r.status === 401) return 'unauthorized';
+  if (r.status === 429 || r.status >= 500) return null;
+  const type = r.headers?.get?.('Content-Type') || '';
+  return type && !/json/i.test(type) ? 'not-json' : null;
 }
 
 /**
@@ -48,18 +81,37 @@ async function failure(r) {
  * exactly the case where sw.js's own fetch interception, which would
  * otherwise do this, never gets a chance to run at all.
  */
-async function request(method, url, { body, headers = {}, offlineCache = false } = {}, fetchImpl = globalThis.fetch) {
+async function request(method, url, {
+  body, headers = {}, offlineCache = false, replay = false, onNetworkError,
+} = {}, fetchImpl = globalThis.fetch) {
   if (method !== 'GET' && !isOnline()) throw new OfflineError();
   const init = { method, headers: { Accept: 'application/json', ...headers } };
   if (body !== undefined) init.body = body;
-  const r = await fetchImpl(url, init);
+  // A replay never follows a redirect: a cross-origin login redirect would
+  // fail as an opaque network error, and a followed one answers 200 HTML.
+  if (replay) init.redirect = 'manual';
+  let r;
+  try {
+    r = await fetchImpl(url, init);
+  } catch (e) {
+    // `onNetworkError` keeps the change for later instead (#152); a plain
+    // `await` here costs the online path no extra turn of the event loop.
+    if (onNetworkError && isNetworkError(e)) return onNetworkError(e);
+    throw e;
+  }
   syncOnlineFromResponse(r);
+  observeResponse(url, r);
+  if (replay) {
+    const wall = loginWall(r);
+    if (wall) throw new AuthRequiredError(wall);
+  }
   if (!r.ok) throw await failure(r);
   // 202 is a progress answer, not content (#222): never mirror it.
   if (offlineCache && r.status !== 202) await cacheIfUncontrolled(url, r);
   try {
     return await r.json();
   } catch {
+    if (replay) throw new AuthRequiredError('not-json'); // a 2xx that is not the API's JSON
     return {};
   }
 }
@@ -81,10 +133,71 @@ const MARKDOWN_TYPE = { 'Content-Type': 'text/markdown; charset=utf-8' };
  * actually filed about) is what matters most to get right here.
  */
 export function getTree(slug, f) {
-  return request('GET', `/n/${enc(slug)}/tree`, {}, f);
+  // Online, the answer is kept for the next time there is no server (#156);
+  // offline (or when the request fails like the network does) the kept one is
+  // drawn, and the service worker's cached answer is only the last resort.
+  const live = () => request('GET', `/n/${enc(slug)}/tree`, { onNetworkError: (e) => keptOr(slug, 'tree', e) }, f);
+  const tree = isOnline() ? keeping(live(), `${slug}\ntree`, (t) => keepTree(slug, { tree: t })) : keptTree(slug, 'tree').then((t) => t || live());
+  // Structure changes still queued on this device are part of what the user sees (#152).
+  return mayHaveQueuedChanges(slug) ? tree.then((t) => overlayTree(slug, t)) : tree;
+}
+
+// Requests of one kind (a notebook's tree or tags) are numbered when they start;
+// an answer is kept only when no later request has been kept already, so an old
+// answer that arrives late never replaces a newer snapshot (#156).
+const started = new Map();
+const kept = new Map();
+
+/**
+ * Run `keep` on what `answer` resolves to, without making the caller wait a
+ * turn longer for it. An answer `usable` rejects (a tags answer still being
+ * built) is not kept and does not make older complete answers stale.
+ */
+function keeping(answer, key, keep, usable = () => true) {
+  const n = (started.get(key) || 0) + 1;
+  started.set(key, n);
+  answer.then((data) => {
+    if (n < (kept.get(key) || 0) || !usable(data)) return;
+    kept.set(key, n);
+    keep(data);
+  }, () => {});
+  return answer;
+}
+
+/** The kept `field` for a failed network request, or the failure itself when nothing is kept. */
+async function keptOr(slug, field, error) {
+  return (await keptTree(slug, field)) || Promise.reject(error);
+}
+
+/** Keep what the server sent for the offline sidebar; failing to do so never fails the read. */
+function keepTree(slug, fields) {
+  rememberTree(slug, fields).catch((e) => console.warn('[notes-api] the tree could not be kept locally', e?.name));
+}
+
+/** The kept `tree` or `tags` of a notebook, or null (also when the store cannot be read). */
+async function keptTree(slug, field) {
+  try {
+    return (await readLocalTree(slug))?.[field] ?? null;
+  } catch (e) {
+    console.warn('[notes-api] the kept tree could not be read', e?.name);
+    return null;
+  }
 }
 
 const TAGS_POLL_MS = 1000;
+
+// One read of the tag map; kept and served locally like the tree (#156).
+function tagsOnce(slug, f) {
+  const kept = async () => {
+    const tags = await keptTree(slug, 'tags');
+    return tags && { tags };
+  };
+  const live = () => request('GET', `/n/${enc(slug)}/tags`, {
+    offlineCache: true, onNetworkError: async (e) => (await kept()) || Promise.reject(e),
+  }, f);
+  if (!isOnline()) return kept().then((local) => local || live());
+  return keeping(live(), `${slug}\ntags`, (data) => keepTree(slug, { tags: data.tags }), (data) => !data?.building && !!data?.tags);
+}
 
 /**
  * Frontmatter tags: {tags: {tag: [note paths]}}.
@@ -97,7 +210,7 @@ const TAGS_POLL_MS = 1000;
  */
 export async function listTags(slug, f, { onProgress, cancelled, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   for (;;) {
-    const data = await request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
+    const data = await tagsOnce(slug, f);
     if (!data?.building) return data;
     onProgress?.(data);
     if (cancelled?.()) return { tags: {} };
@@ -189,10 +302,32 @@ export async function getRaw(slug, path, f = globalThis.fetch) {
  * (Last-Modified in ms, null if absent)}. Guard writes derived from
  * `text` with this `sha`, never with one read separately.
  */
-export async function getSource(slug, path, f = globalThis.fetch) {
+export async function getSource(slug, path, f = globalThis.fetch, { preferLocal = true } = {}) {
+  // An unsynced local edit is the newest text there is (#151): `sha` is the
+  // version it started from, so writes derived from it stay guarded.
+  const local = preferLocal && mayHaveLocalDraft(slug, path) ? await getLocalDraft(slug, path) : null;
+  if (local) return { text: local.content, sha: local.baseSha, modified: local.updatedAt, local: true };
+  // Without the server, the local copy (kept when the note was opened or
+  // cached online, #156) is what the editor starts from, at the sha it was fetched at.
+  const kept = async () => {
+    const copy = await getLocalCopy(slug, path);
+    return copy && { text: copy.content, sha: copy.baseSha, modified: copy.updatedAt, local: copy.dirty, cached: true };
+  };
+  if (!isOnline()) {
+    const copy = await kept();
+    if (copy) return copy;
+  }
   const url = `/n/${enc(slug)}/raw?path=${enc(path)}`;
-  const r = await f(url);
+  let r;
+  try {
+    r = await f(url);
+  } catch (e) {
+    const copy = isNetworkError(e) ? await kept() : null;
+    if (copy) return copy;
+    throw e;
+  }
   syncOnlineFromResponse(r);
+  observeResponse(url, r);
   if (!r.ok) throw await failure(r);
   await cacheIfUncontrolled(url, r);
   const header = (name) => r.headers?.get?.(name) || '';
@@ -201,47 +336,216 @@ export async function getSource(slug, path, f = globalThis.fetch) {
   return { text: await r.text(), sha, modified };
 }
 
+// Headers of a note save, shared by the online path and the replay of a
+// queued one (#153) so both guard the write the same way.
+function saveHeaders({ baseSha, createOnly }) {
+  const headers = { ...MARKDOWN_TYPE };
+  if (baseSha) headers['If-Match'] = `"${baseSha}"`;
+  else if (createOnly) headers['If-None-Match'] = '*';
+  return headers;
+}
+
+const notePutUrl = (slug, path) => `/n/${enc(slug)}/note?path=${enc(path)}`;
+
+/**
+ * Send a queued update again (#153): the same PUT, headers and `If-Match`
+ * as an online save, plus `Idempotency-Key` (the operation id, so a retry
+ * after a lost response has its effect once). It never queues, never
+ * touches the local copy (the sync engine settles that) and never follows a
+ * redirect: a login redirect, a login page or a 401 throws
+ * {@link AuthRequiredError}. Other failures carry `status`, `currentSha`
+ * (412) and `retryAfter` like any request.
+ */
+export function replayUpdate(slug, path, content, { baseSha = null, idempotencyKey }, f) {
+  const headers = { ...saveHeaders({ baseSha, createOnly: false }), 'Idempotency-Key': idempotencyKey };
+  return request('PUT', notePutUrl(slug, path), { body: content, headers, replay: true }, f);
+}
+
+/**
+ * Create a note while replaying (#154), e.g. a conflict copy: `If-None-Match:
+ * *` so an existing path is a 412, an `Idempotency-Key` so a retry after a
+ * lost answer finds the same note, no redirects (a login wall throws
+ * {@link AuthRequiredError}) and no queueing.
+ */
+export function replayCreate(slug, path, content, { idempotencyKey }, f) {
+  const headers = { ...saveHeaders({ baseSha: null, createOnly: true }), 'Idempotency-Key': idempotencyKey };
+  return request('PUT', notePutUrl(slug, path), { body: content, headers, replay: true }, f);
+}
+
 /**
  * Save a note's source: {path, id, sha, mtime}. `baseSha` refuses to
  * overwrite a change made elsewhere (412), `createOnly` refuses an
  * existing path (412), `force` overwrites regardless.
+ *
+ * An update (neither `createOnly` nor `force`) that cannot reach the
+ * server, because the app is offline (nothing is sent) or the request
+ * failed with a network error, is kept on this device and queued instead
+ * (#151): the result is then `{queued: true, path, sha: null}` and the
+ * caller keeps its `baseSha`. A refusal by the server (4xx, 5xx, 412) is
+ * never queued, and an excluded notebook is refused with an explanation.
+ * `queueOffline: false` opts a background write out of queueing: it then
+ * fails offline like any other mutation.
  */
-export function saveNote(slug, path, content, { baseSha = null, createOnly = false, force = false } = {}, f) {
-  const headers = { ...MARKDOWN_TYPE };
-  if (baseSha) headers['If-Match'] = `"${baseSha}"`;
-  else if (createOnly) headers['If-None-Match'] = '*';
+export function saveNote(slug, path, content, { baseSha = null, createOnly = false, force = false, queueOffline = true } = {}, f) {
+  const headers = saveHeaders({ baseSha, createOnly });
   const q = force ? '&force=1' : '';
-  return request('PUT', `/n/${enc(slug)}/note?path=${enc(path)}${q}`, { body: content, headers }, f);
+  const queueable = !createOnly && !force && queueOffline;
+  if (queueable && !isOnline()) return queueUpdate(slug, path, content, baseSha);
+  const sent = request('PUT', `${notePutUrl(slug, path)}${q}`, { body: content, headers }, f);
+  // Plain chaining (no async wrapper): the online path adds as few turns
+  // of the event loop as possible, and a new note has nothing to reconcile.
+  if (createOnly) return sent;
+  return sent.then(
+    (res) => (mayHaveLocalDraft(slug, path) ? reconcile(slug, path, content, res) : res),
+    (e) => {
+      if (queueable && isNetworkError(e)) return queueUpdate(slug, path, content, baseSha);
+      throw e;
+    },
+  );
 }
 
-/** Create a note; fails with 412 when the path already exists. */
-export function createNote(slug, path, content, f) {
-  return saveNote(slug, path, content, { createOnly: true }, f);
+// An online save supersedes an unsynced local edit of the same note; a
+// failure here must not fail the save that went through.
+async function reconcile(slug, path, content, res) {
+  try {
+    await settleOnlineSave(slug, path, content, res?.sha);
+  } catch (e) {
+    console.warn('[notes-api] a queued edit could not be reconciled with the saved note', e?.name);
+  }
+  return res;
 }
 
-/** Soft-delete a note into the trash, guarded by its current sha. */
-export async function deleteNote(slug, path, f) {
-  const note = await getNote(slug, path, f);
-  return request('DELETE', `/n/${enc(slug)}/note?path=${enc(path)}`, {
-    headers: { ...JSON_TYPE, 'If-Match': `"${note.sha}"` },
-  }, f);
+export { getLocalDraft, discardLocalDraft, mayHaveLocalDraft } from './offline-writes.js';
+
+// Structure changes (create, rename, move, delete) are kept on this device and
+// queued (#152) when the app is offline, or when the request failed with a
+// network error although it believed it was online. A refusal by the server is
+// never queued. `queueOffline: false` opts out: the call then fails offline
+// like any other mutation (conflict resolution does: it acts on what the server
+// holds now). `send(onNetworkError)` hands the queueing to `request`.
+function sendOrQueue(queueOffline, queue, send) {
+  if (queueOffline && !isOnline()) return queue();
+  return send(queueOffline ? queue : undefined);
 }
 
-export function moveNote(slug, from, to, f) {
-  return request('PATCH', `/n/${enc(slug)}/note`, { body: JSON.stringify({ from, to }), headers: JSON_TYPE }, f);
+/**
+ * Create a note; fails with 412 when the path already exists. Offline it is
+ * queued as a create (`{queued: true, path, sha: null, tempId}`): the note
+ * exists here, as an unsynced one, until the server has it.
+ */
+export function createNote(slug, path, content, f, { queueOffline = true } = {}) {
+  return sendOrQueue(queueOffline, () => queueCreateNote(slug, path, content), (onNetworkError) => request('PUT', notePutUrl(slug, path), {
+    body: content, headers: saveHeaders({ createOnly: true }), onNetworkError,
+  }, f));
 }
 
-export function createFolder(slug, path, f) {
-  return request('POST', `/n/${enc(slug)}/folder`, { body: JSON.stringify({ path }), headers: JSON_TYPE }, f);
+/**
+ * Soft-delete a note into the trash, guarded by its current sha, or by
+ * `baseSha` when the caller knows the version it means to delete (a change
+ * since is then a 412). Offline it is queued with the version this device knows.
+ */
+export function deleteNote(slug, path, f, { baseSha, queueOffline = true } = {}) {
+  const queue = () => queueDeleteNote(slug, path, { baseSha });
+  return sendOrQueue(queueOffline, queue, async (onNetworkError) => {
+    try {
+      const sha = baseSha ?? (await getNote(slug, path, f)).sha;
+      return await request('DELETE', `/n/${enc(slug)}/note?path=${enc(path)}`, {
+        headers: { ...JSON_TYPE, 'If-Match': `"${sha}"` }, onNetworkError,
+      }, f);
+    } catch (e) {
+      if (onNetworkError && isNetworkError(e)) return onNetworkError();
+      throw e;
+    }
+  });
 }
 
-export function moveFolder(slug, from, to, f) {
-  return request('PATCH', `/n/${enc(slug)}/folder`, { body: JSON.stringify({ from, to }), headers: JSON_TYPE }, f);
+export function moveNote(slug, from, to, f, { queueOffline = true } = {}) {
+  return sendOrQueue(queueOffline, () => queueMoveNote(slug, from, to), (onNetworkError) => request('PATCH', `/n/${enc(slug)}/note`, {
+    body: JSON.stringify({ from, to }), headers: JSON_TYPE, onNetworkError,
+  }, f));
+}
+
+export function createFolder(slug, path, f, { queueOffline = true } = {}) {
+  return sendOrQueue(queueOffline, () => queueCreateFolder(slug, path), (onNetworkError) => request('POST', `/n/${enc(slug)}/folder`, {
+    body: JSON.stringify({ path }), headers: JSON_TYPE, onNetworkError,
+  }, f));
+}
+
+export function moveFolder(slug, from, to, f, { queueOffline = true } = {}) {
+  return sendOrQueue(queueOffline, () => queueMoveFolder(slug, from, to), (onNetworkError) => request('PATCH', `/n/${enc(slug)}/folder`, {
+    body: JSON.stringify({ from, to }), headers: JSON_TYPE, onNetworkError,
+  }, f));
 }
 
 /** Trash every note in a folder and remove the folder. */
-export function deleteFolder(slug, path, f) {
-  return request('DELETE', `/n/${enc(slug)}/folder?path=${enc(path)}`, { headers: JSON_TYPE }, f);
+export function deleteFolder(slug, path, f, { queueOffline = true } = {}) {
+  return sendOrQueue(queueOffline, () => queueDeleteFolder(slug, path), (onNetworkError) => request('DELETE', `/n/${enc(slug)}/folder?path=${enc(path)}`, {
+    headers: JSON_TYPE, onNetworkError,
+  }, f));
+}
+
+// --- replaying queued structure changes (#152) ---
+//
+// The same requests as the online calls above, plus the operation id as
+// `Idempotency-Key`, no redirect followed (a login wall throws
+// AuthRequiredError) and nothing queued. The server stores the first answer of
+// a key, so a retry after a lost answer has its effect once.
+
+const replayKey = (idempotencyKey) => ({ ...JSON_TYPE, 'Idempotency-Key': idempotencyKey });
+
+/**
+ * Send a queued note delete. It is guarded by `baseSha`, the version the user
+ * deleted: a change since is a 412 (delete-edit conflict) and nothing is
+ * deleted. Without one the note's current sha is read first. 404: the note is
+ * gone already.
+ */
+export async function replayDelete(slug, path, { baseSha = null, idempotencyKey }, f) {
+  const sha = baseSha ?? (await request('GET', `/n/${enc(slug)}/note?path=${enc(path)}`, { replay: true }, f)).sha;
+  return request('DELETE', `/n/${enc(slug)}/note?path=${enc(path)}`, {
+    headers: { ...replayKey(idempotencyKey), 'If-Match': `"${sha}"` }, replay: true,
+  }, f);
+}
+
+/** Send a queued note rename or move: `{from, to, uid}`. 409: the target exists; 404: the source is gone. */
+export function replayMove(slug, from, to, { idempotencyKey }, f) {
+  return request('PATCH', `/n/${enc(slug)}/note`, {
+    body: JSON.stringify({ from, to }), headers: replayKey(idempotencyKey), replay: true,
+  }, f);
+}
+
+/** Send a queued folder create. 409: the folder exists already. */
+export function replayCreateFolder(slug, path, { idempotencyKey }, f) {
+  return request('POST', `/n/${enc(slug)}/folder`, {
+    body: JSON.stringify({ path }), headers: replayKey(idempotencyKey), replay: true,
+  }, f);
+}
+
+/** Send a queued folder rename or move. */
+export function replayMoveFolder(slug, from, to, { idempotencyKey }, f) {
+  return request('PATCH', `/n/${enc(slug)}/folder`, {
+    body: JSON.stringify({ from, to }), headers: replayKey(idempotencyKey), replay: true,
+  }, f);
+}
+
+/** Send a queued folder delete (its notes go to the trash). 404: the folder is gone already. */
+export function replayDeleteFolder(slug, path, { idempotencyKey }, f) {
+  return request('DELETE', `/n/${enc(slug)}/folder?path=${enc(path)}`, {
+    headers: replayKey(idempotencyKey), replay: true,
+  }, f);
+}
+
+/**
+ * Send a queued operation that carries no text, by its outbox record: a note
+ * rename, move or delete, or a folder create, rename, move or delete. The
+ * operation id is the `Idempotency-Key`.
+ */
+export function replayStructure(op, f) {
+  const key = { idempotencyKey: op.opId };
+  if (op.type === 'delete') {
+    return op.folder ? replayDeleteFolder(op.slug, op.path, key, f) : replayDelete(op.slug, op.path, { baseSha: op.baseSha, ...key }, f);
+  }
+  if (op.type === 'create') return replayCreateFolder(op.slug, op.path, key, f);
+  return op.folder ? replayMoveFolder(op.slug, op.path, op.newPath, key, f) : replayMove(op.slug, op.path, op.newPath, key, f);
 }
 
 /**

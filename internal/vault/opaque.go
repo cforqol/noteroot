@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -215,6 +216,9 @@ func resealWithPath(abs string, k crypt.Key, newPath string) error {
 
 // renameOpaque is Rename for a note the index knows.
 func (v *Vault) renameOpaque(idx *NameIndex, src, dst string) error {
+	// the paths stay locked from the header put to the saved index, as in a
+	// plain rename: a reconcile pass aligning headers waits for them (#300)
+	defer v.lockPair(src, dst)()
 	if v.legacyExists(dst) {
 		return ErrConflict
 	}
@@ -370,12 +374,41 @@ func notesUnder(idx *NameIndex, dir string) []string {
 	return out
 }
 
+// afterDirRead is a test seam: it runs between reading the notes under a
+// folder and locking their paths.
+var afterDirRead func()
+
+// lockNotesUnder returns the notes under src and holds the locks of their
+// old and new paths. The set is read again once the locks are held: a note
+// moved into the folder in between would otherwise be renamed with the
+// folder but not resealed (#308). It retries until the set is stable; only
+// constant churn inside this one folder could keep it from settling, and
+// each retry is a cheap in-memory read of the index.
+func lockNotesUnder(v *Vault, idx *NameIndex, src, dst string) ([]string, func()) {
+	for {
+		moved := notesUnder(idx, src)
+		if afterDirRead != nil {
+			afterDirRead()
+		}
+		all := make([]string, 0, 2*len(moved))
+		for _, p := range moved {
+			all = append(all, p, dst+p[len(src):])
+		}
+		unlock := v.lockPaths(all)
+		if slices.Equal(moved, notesUnder(idx, src)) {
+			return moved, unlock
+		}
+		unlock()
+	}
+}
+
 // renameDirOpaque is RenameDir for a folder the index knows.
 func (v *Vault) renameDirOpaque(idx *NameIndex, src, dst string) error {
 	if v.legacyExists(dst) {
 		return ErrConflict
 	}
-	moved := notesUnder(idx, src)
+	moved, unlock := lockNotesUnder(v, idx, src, dst)
+	defer unlock()
 	pairs := make([][2]string, len(moved))
 	for i, p := range moved {
 		pairs[i] = [2]string{p, dst + p[len(src):]}

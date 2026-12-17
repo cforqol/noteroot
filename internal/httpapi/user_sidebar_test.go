@@ -53,6 +53,7 @@ func TestUserSidebar_storesAndSurvivesARestart(t *testing.T) {
 	}
 	// A second server on the same data dir (another device, after a restart).
 	again := New(srv.cfg, newTestLogger(), srv.reg)
+	stopBackgroundOnCleanup(t, again)
 	if got := sidebarHidden(t, again, nil); len(got) != 2 {
 		t.Fatalf("after restart hidden = %v", got)
 	}
@@ -128,16 +129,16 @@ func TestUserSidebar_requiresCredentialsAndRefusesTokens(t *testing.T) {
 func TestUserSidebar_logsTheChangeWithoutPersonalData(t *testing.T) {
 	var buf bytes.Buffer
 	srv := newTestServer(t, config.AuthNone, nil)
-	srv.log = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv.log = slog.New(slog.NewJSONHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	if code := putSidebar(t, srv, `{"hidden":["tags"]}`, nil); code != http.StatusOK {
 		t.Fatalf("PUT = %d", code)
 	}
-	line := buf.String()
+	line := string(lockedBytes(&buf))
 	if !strings.Contains(line, "sidebar sections updated") || !strings.Contains(line, `"hidden":1`) {
 		t.Errorf("missing log event: %s", line)
 	}
 	var rec map[string]any
-	_ = json.Unmarshal(bytes.SplitN(buf.Bytes(), []byte("\n"), 2)[0], &rec)
+	_ = json.Unmarshal(bytes.SplitN(lockedBytes(&buf), []byte("\n"), 2)[0], &rec)
 	if _, has := rec["user"]; has {
 		t.Errorf("log carries the user: %s", line)
 	}

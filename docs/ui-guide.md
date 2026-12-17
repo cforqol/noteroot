@@ -43,6 +43,13 @@ and in code comments:
 - Each folder shows a **`[n]`** badge — the number of notes anywhere beneath
   it, visible even when collapsed. The line under the sidebar reads
   `N notes · M folders` for the whole notebook.
+- **Hidden folders** (Settings → Sidebar): a comma-separated list of folder
+  names (not paths) the tree hides at any depth, matched case-insensitively;
+  a folder that holds the open note stays visible, and the count line below
+  the tree covers the visible folders only. The default is
+  `resources, drafts`; an empty list shows every folder. Only the sidebar tree
+  changes: search, links and the API still see those folders. Stored per
+  browser, like the other sidebar settings.
 - **Icon and name color** are assigned by you: ⋯ (or right-click) →
   *Icon & color…*. Unset folders show 📁 / 📂 by state. *Reset* clears both.
   Decorations are stored server-side, per notebook (`GET`/`PUT
@@ -110,7 +117,8 @@ Settings → Sidebar has a **Sidebar sections shown** group of checkboxes
 (#277), one per section: Daily Notes, Tags, Collections, and any section added
 later. Each is a labelled checkbox you can reach with the keyboard; clear it
 to remove that section's entry from the sidebar. **Trash** is always shown:
-its checkbox is checked, disabled and described as *Always shown*. Hiding only
+its checkbox is checked, disabled and described as *Always shown*. On phones this also removes the section's tab from the dock
+([Appearance and layout](#appearance-and-layout)). Hiding only
 removes the sidebar entry; the notes, routes, search and links keep working.
 
 The choice is stored per user on the server (`user-prefs.json` in the data
@@ -159,12 +167,20 @@ The section uses the session routes described under Collections in
 
 ## Near-duplicate notes
 
-The sidebar **Tags** section has a **Find near-duplicate notes** button
-(`#dup-open`). It is part of the Tags section, so it is hidden together with
-it for a locked encrypted notebook. Nothing is requested from the server
-until the button is clicked (#263, parent #43).
+Settings > Data has a **Near-duplicate notes** row with a **Find
+near-duplicates…** button (`#dup-open`, in `#set-data`). The row says it lists
+notes whose text is almost identical, such as accidental copies, that it does
+not find related or linked notes, and that it changes nothing. The button used
+to be in the sidebar Tags section; it moved to Settings in #312. Nothing is
+requested from the server until the button is clicked (#263, parent #43).
 
-The button opens a dialog titled **Near-duplicate notes**. It asks the
+Clicking the button closes Settings and opens the report dialog. With no
+notebook open it does nothing. With a locked notebook it shows the toast
+`Unlock this notebook to look for near-duplicate notes.` and requests nothing.
+
+The dialog is titled **Near-duplicate notes** and starts with the line `Notes
+whose text is almost identical, such as accidental copies. This is not a list
+of related or linked notes.` It asks the
 duplicates endpoint (see `docs/api.md`, "Notebook duplicates") and shows one
 of these states:
 
@@ -506,10 +522,15 @@ integrations](architecture.md#plugins-vs-integrations). A *widget* is not a
 separate concept: Calendar and Pomodoro are plugins that happen to show a
 floating widget.
 
+To write a new front-end plugin, see [Writing a front-end plugin](writing-a-plugin.md).
+The in-app help (the ? button) has a **Plugins & integrations** section that
+says the same in short.
+
 Settings → Extensions → **Plugins** lists the two kinds of plugin there are
-today: front-end plugins (browser-side) and server-side (Lua) plugins. A
-planned follow-up will unify the front-end plugin contract and migrate the
-front-end plugins onto it.
+today under two subheadings: **Front-end plugins** (browser-side) and
+**Server-side (Lua) plugins**. Its intro text says plugins extend noteroot from
+the inside and points at Settings → Integrations for connections to external
+services (Karakeep, Slink, S3, webhooks).
 
 ### Front-end plugins
 
@@ -527,7 +548,7 @@ Server-side. Lists every server-side (Lua) plugin found in `.notebook/plugins/` 
 with a status badge: *loaded*, *error* (the plugin has a problem; shown as
 `Error: <problem>`) or *disabled* (not loaded, no problem). A broken plugin
 that has no name is listed as *(unnamed plugin)*. These plugins can publish status panels to the
-status strip at the foot of the window. **Reload Lua plugins** rescans the
+status strip at the foot of the window. **Reload server-side plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
 
 ## Startpage
@@ -576,6 +597,13 @@ operates the bucket; encrypting hides the names and folders, approximate sizes
 stay visible. Encrypted notebook with plain names: use *Hide file names* to
 hide names and folders (when locked: unlock first).
 
+Choosing a locked encrypted notebook in the notebook dropdown opens the *Unlock
+encrypted notebook* dialog at once, every time you choose it (also after you
+cancelled it before). Its message is written as short lines, one sentence each
+("This notebook is encrypted on the server." / "Enter its password to open it.",
+and "Wrong password." / "Try again." after a wrong try). Any dialog message that
+contains line breaks is shown the same way, one line per paragraph.
+
 - **Cancel run** (#278) appears while a conversion is going. It stops the run
   (the job text then reads "canceled. Resume to finish."); the pending marker
   stays, so *Resume* finishes it later, and writes are allowed again in the
@@ -596,7 +624,10 @@ hide names and folders (when locked: unlock first).
 ### Integrations
 
 Settings → *Integrations* (`#set-integrations`) reports on the external
-services noteroot is connected to. See [Plugins vs
+services noteroot is connected to. Its intro says integrations are
+connections to external services, configured on the server, and are not
+plugins (extensions of noteroot itself are under Plugins); no row in this
+section is labelled as a plugin. See [Plugins vs
 integrations](architecture.md#plugins-vs-integrations) for how these differ
 from plugins.
 
@@ -670,7 +701,7 @@ options, split pane, note panel and the settings gear (so there is no longer a
 "Settings cannot be hidden" special case). Layouts saved earlier that mention
 now-fixed items are ignored for those items.
 
-The Calendar and Pomodoro buttons (#168) are mounted by their UI plugins only
+The Calendar and Pomodoro buttons (#168) are mounted by their front-end plugins only
 while enabled, so they are listed here only then (`isAvailable`; unlisted items
 keep their saved position). A plugin button hidden here stays hidden
 everywhere while the plugin keeps running. Enabling or disabling a plugin
@@ -680,14 +711,17 @@ On phones (≤ 720 px) all the right-aligned icons (note options, note panel,
 theme, help, settings, plugin buttons) collapse into one ⋮ **More** button
 (`#morebtn`, `lib/topbar-menu.js`). Its dropdown lists the currently visible
 icons with icon and name (hidden items are not listed; split pane is not
-offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
+offered); choosing one activates it. Plugin entries come from the plugin
+registry, so the menu lists only plugins that are enabled and not hidden in
+Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-only 🧩 menu
 (`#pluginsbtn`) of #168.
 
 ## Appearance and layout
 
-- **Theme**: the header button cycles *auto → light → dark → Solarized Light →
-  Solarized Dark*; settings has the same choices. *Auto* follows the OS (or a
-  theme plugin); an explicit choice overrides both.
+- **Theme**: the header button cycles *auto → light → dark → auto*; settings
+  has the same three choices (a stored legacy `solarized-*` value falls back
+  to *auto*). *Auto* follows the OS (or a theme plugin); an explicit choice
+  overrides both.
 - **Sidebar placement** (settings): left, right, or hidden. ☰ hides the sidebar and
   brings it back on the side it was on.
 - **Phones (≤ 720 px)**: the sidebar is a slide-in drawer (from the side chosen in
@@ -718,12 +752,33 @@ offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
   - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
     dropdown (`#noteactionsbtn`). On wider windows they are separate buttons
     (Edit now carries the ✎ icon).
+  - **One view at a time** ([ADR 0011](adr/0011-phone-sheet-dock.md)). The
+    drawer and the note panel each show a single view and switch between
+    them on a bottom tab bar (the dock: 56 px tabs with icon and label, an
+    accent bar on the selected tab, clear of the home-indicator area).
+    - **Drawer:** *Notes* is the main view and takes the whole sheet: pins,
+      the multi-select bar, tree tools and the notebook tree. *Daily*, *Tags*,
+      *Collections* and *Trash* are the other tabs, each a full view.
+    - **Note panel** (full width on phones): *Contents* (table of contents,
+      main view), *Links* (outgoing links and backlinks), *Tags* and *Info*
+      (source and frontmatter).
+    - A tab is shown only while its section has something to show and is not
+      switched off in Settings → Sidebar ([Hiding sections](#hiding-sections));
+      with fewer than two views the bar is hidden. If the open view
+      disappears, the first available one is shown.
+    - The tabs form a tab list: **←**/**→** move between tabs (wrapping),
+      **Home**/**End** jump to the first/last.
+    - The fold toggles of Daily, Tags, Collections and Trash are ignored on
+      phones (a view is always shown open); the saved state applies again on
+      wider windows. A sheet opens on its main view after a reload.
 
 ## Offline mode
 
-What you have already read stays readable without a connection, **read-only**.
-Nothing is edited, queued or synced offline — the server stays the only place
-a write can land (ADR 0001).
+What you have already read stays readable without a connection, and an
+opened note can be **edited offline** (#151): the edit is saved on this device
+and queued, and sent to the server when you are back online (#153). You can
+also **create, rename, move and delete** notes and folders offline (#152):
+those changes are queued the same way and sent in order.
 
 - **What is kept**: the app itself, the notebook list and — every time you
   open them while online — a note, its notebook's folder tree, tags and folder
@@ -741,7 +796,9 @@ a write can land (ADR 0001).
   note a second time for it to count as cached.
 - **Encrypted notebooks.** Enabling or locking encryption at rest (Settings
   → Encryption, #93) purges the notebook's offline copies; while the notebook
-  is unlocked, notes you open are cached like any others. File names and the
+  is unlocked, notes you open are still cached for reading like any others,
+  but an encrypted notebook is never kept in the browser's local note store
+  (see *Local copies and unsynced changes* below). File names and the
   tree are hidden on disk (notes are stored under random ids; notebooks
   encrypted before this release keep plain names until you convert them, see
   [Encryption](#encryption)); git history from before encryption (and, after a
@@ -755,14 +812,125 @@ a write can land (ADR 0001).
   copies that notebook already had. A notebook or folder you have unlocked
   has no offline folder tree either, since the tree would list what the lock
   hides.
-- **While offline** the top bar shows an **Offline — read-only** badge.
-  **+** (new note) and its ▾ menu, 📅 *Today's note*, **Edit** and the split
-  pane's **Edit** are disabled. Everything else that writes — rename, move,
-  delete, restore, task-list checkboxes, locking and unlocking, import,
-  notebook create/rename/delete, a save from an editor that was already
-  open — is refused with *"You're offline — notebooks are read-only until
-  you're back online."* Everything comes back by itself when the connection
-  does.
+- **Local copies and unsynced changes (#158).** Besides the read cache, the
+  browser keeps a local note store for offline editing (ADR 0009). A locked
+  or encrypted notebook (and a note or folder behind a content lock) is
+  **never stored there** and cannot be edited offline: the edit is refused with
+  an explanation. Signing out, locking or re-locking, enabling or locking
+  encryption, and deleting a notebook clear its local copies. If that would
+  discard changes that have not reached the server yet, you are first asked
+  in a **Unsynced offline changes** dialog that lists them (unsaved note
+  copies, queued changes, unresolved conflicts); **Cancel** stops the action,
+  **Discard them** goes ahead. The copies are removed only after the server
+  accepted the action, so a refused lock or a failed sign-out keeps them.
+  Signing out is the way to clear a shared browser; an expired session does
+  not wipe local data. See the [threat model](threat-model.md).
+- **While offline** the top bar shows an offline notice: **Offline: changes
+  will sync** in a notebook whose changes are kept on this device, **Offline:
+  read-only** in one that is locked, encrypted or not checked yet (#155). 📅 *Today's note* and the
+  split pane's **Edit** are disabled; **+** (new note) and its ▾ menu work. **Edit** stays on for a note of a
+  notebook that is not locked or encrypted and that this browser has checked
+  while online (otherwise it explains why not). Saving (autosave, **Done**,
+  **Save**) shows **Saved on this device, will sync when online**; that is not
+  an error and not a conflict. Further saves of the same note keep one queued
+  update with your latest text, still guarded by the version you started from.
+  Reopening the note offline shows your unsynced text, not the older cached
+  copy. There is no markdown renderer in the browser, so it appears as source
+  text under the banner **Showing your unsynced edit**; the formatted view is
+  back once the edit has synced. A note you only read before (or cached with
+  **Cache all notes for offline**) also opens offline from the copy kept on
+  this device, as source under **Showing the copy of this note kept on this
+  device**, and Edit starts from it. The sidebar's folders, notes and tags are
+  drawn from what was last seen online, with your queued changes on top, and
+  the search box looks through the kept notes only, saying **offline: cached
+  notes only** above the results (title and text match, no ranking). Settings →
+  Offline counts these copies in **Cached size**; **Clear cache** removes the
+  clean ones, and asks before it removes changes that have not synced (Cancel
+  keeps them). Locked and encrypted notebooks keep nothing, and
+  neither do locked or excluded folders and notes: they are not listed in the
+  offline sidebar and not found by the offline search. Copies kept by another
+  account on this browser are not read. Everything else that writes — restore,
+  locking and unlocking, import, settings, tokens, plugins, notebook
+  create/rename/delete — is refused with *"You're offline —
+  notebooks are read-only until you're back online."* A locked or encrypted
+  notebook is never kept or queued: the edit is refused with an explanation.
+  A save that fails with a network error although the app thought it was
+  online is queued the same way. Everything comes back by itself when the
+  connection does.
+- **Creating, renaming, moving and deleting offline (#152).** New notes and
+  folders, renames, moves and deletes of notes and
+  folders are saved on this device and queued, in a notebook that is not locked
+  or encrypted and that this browser has checked while online. The sidebar
+  shows the result at once: a new item appears, a renamed or moved one is at
+  its new place, a deleted one is gone. An item that exists on this device only
+  (new, renamed or moved) is shown in *italics* with a small dot, and its
+  tooltip says **Not synced yet. It is saved on this device and will sync when
+  you are back online.** Screen readers hear the same as "(not synced yet)"
+  after the title. Some changes are refused with an explanation instead
+  of being queued: a name that is already taken; moving a folder into itself;
+  renaming, moving or deleting a folder while notes in it still have changes
+  that are not synced (reconnect so they sync, then try again); changing an
+  item that is being sent right now or needs attention (try again in a moment);
+  and **deleting a note this browser has never opened while online**, because
+  the delete could remove a newer version made elsewhere (open it once while
+  online, or delete it when you are back online). Creating a note and deleting
+  it again before reconnecting cancels both, and renaming a new note just
+  gives it the new name.
+- **Back online (#153).** Edits saved on this device are sent by themselves,
+  oldest first, as soon as the app can reach the server again (also when the
+  page is opened with edits still waiting). Nothing is removed from the queue
+  until the server has accepted it, a failed send is tried again after a
+  growing pause, and with several tabs open only one of them sends. Once an
+  edit has gone through, the note shows its formatted view again. If your
+  session has expired, sending stops and the edits stay queued; sign in again
+  (or return to the tab after signing in elsewhere) and sending continues from
+  the first edit not yet sent. A note that was changed elsewhere in the
+  meantime is not overwritten: its queued edit is kept aside, kept as a
+  conflict copy (`<name> (conflict YYYY-MM-DD).md`) next to the current note
+  and listed as an unresolved conflict until you resolve it (see *Sync status,
+  pending changes and conflicts* below); your other edits still
+  go through. Structure changes follow the same rule: a new folder is created
+  before the notes made in it, and a folder that cannot be created keeps what is
+  inside it waiting. A new note whose name the server already has (made
+  elsewhere meanwhile) never overwrites it; yours is saved as a conflict copy.
+  A note you deleted offline that was changed elsewhere in the meantime is **not
+  deleted**: it stays, and an unresolved conflict offers *delete anyway* or
+  *keep* (see below). A rename or move whose target now exists,
+  or whose source is gone, is shown as failed and needs attention. Once
+  everything is sent, the tree is refreshed from the server.
+- **Sync status, pending changes and conflicts (#155).** A sync indicator
+  sits in the top bar next to the connectivity dot. It shows just the
+  ⟳ icon when everything is synced, and otherwise one of: **N pending**
+  (also offline), **Syncing…**, **N failed**, **N conflicts**, **Sign in to
+  sync** (with a **Sign in** button next to it), **Other account** (unsynced
+  changes of another account are stored here and are not sent), **Sync
+  paused**, or **Offline**. Failures outrank conflicts, which outrank
+  pending. Its tooltip and accessible name spell the state out, and changes
+  are announced politely to screen readers (counts and states only, never note
+  names or text). Click it to open **Pending changes**:
+  - Each queued change shows its type (*Edit*, *New note*, *Rename*, *Move*,
+    *Delete*, and the folder forms), the note, its age, its state and, when
+    it needs attention, why. **Retry** sends it again now; **Discard** asks
+    first and, for an edit or a new note, has **Keep my text as a new note**
+    ticked by default (saved as `<name> (conflict YYYY-MM-DD).md`; if that
+    cannot be saved nothing is discarded). Discarding an edit also drops the
+    note's other queued edits and its local copy. A change being sent right
+    now cannot be discarded. **Sync now** replays at once. While the account
+    is not confirmed the text is not offered for keeping, and in *Other
+    account* that account's changes and conflicts are not listed.
+  - Each unresolved conflict has **Review**, which opens a dialog with the
+    server's version and your local version side by side (stacked on a phone),
+    read-only. Actions: **Keep both** (the default: nothing changes, both
+    versions stay), **Use local** (your text replaces the server note; asks
+    first), **Use remote** (asks first, with an option to keep your text as a
+    new note instead of the trash), **Dismiss** (clears the entry), and
+    **Close**. For a note you deleted that changed on the server, only the
+    server side is shown, with **Keep note** and **Delete anyway** (asks
+    first; the note goes to the trash). If the server note changed again in
+    the meantime the action is refused and the dialog reopens with the newest
+    text.
+  - Escape or the backdrop closes the list; Tab stays inside it, and focus
+    returns to the indicator.
 - Unlike that badge, which only appears once you're offline, a small
   **connectivity dot** just left of the *noteroot* title in the top bar is
   always visible: green while online, red once the browser/service worker
@@ -794,6 +962,21 @@ a write can land (ADR 0001).
   itself if the connection drops or you switch notebook. It is safe to
   re-run — that refreshes the copies. The resulting size shows under
   Settings → Offline.
+- **Install app** (#292, #293): needs HTTPS or `localhost`.
+  - **Desktop Chrome/Edge**: Settings → *Offline* → **Install…** (shown only
+    when the browser offers installation), or the browser's own install icon
+    in the address bar.
+  - **Android Chrome**: the same **Install…** button, or the browser menu →
+    *Install app*.
+  - **iOS Safari**: Share → *Add to Home Screen*. Safari never offers the
+    button, so the app shows a hint saying so; **Dismiss** is remembered in
+    `localStorage` (`noteroot.installHintDismissed`). iOS also needs HTTPS or
+    `localhost` for the service worker.
+  - Nothing is offered when the app already runs standalone, minimal-ui or
+    fullscreen. Offline, an installed app opened on a route the cache lacks
+    shows the cached shell.
+- Offline editing, replay, conflicts and their resolution are described
+  above ([ADR 0009](adr/0009-offline-editing-and-sync.md), epic #148).
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),
@@ -809,7 +992,12 @@ a write can land (ADR 0001).
   missing size information is sized by reading its body, and any Cache
   Storage error reads as `0 B` rather than showing an error.
 - **Settings → *Offline* → Clear cache** deletes every saved note and image
-  copy from this browser. The app itself stays available offline.
+  copy from this browser. The app itself stays available offline. Changes
+  that have not synced yet are kept unless you confirm the dialog that lists
+  them.
+- **Not supported offline:** uploading attachments (it waits until you are
+  back online), search over notes you have not opened (offline search covers
+  the kept notes only), and anything in a locked or encrypted notebook.
 
 Connectivity is read from the browser's own online/offline signal, corrected
 both ways by reads (a note served from its saved copy switches the app to
@@ -825,7 +1013,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 
 | Key | Content |
 |---|---|
-| `nr.theme` | `auto` / `light` / `dark` / `solarized-light` / `solarized-dark` |
+| `nr.theme` | `auto` / `light` / `dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
 | `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are in the registry but only exist while their plugin is enabled. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, and a corrupt value falls back to the default. Only the configurable items (theme, help, calendar and pomodoro buttons) are kept; ids of now-fixed items in an older saved layout are ignored (#172) |
@@ -850,7 +1038,7 @@ keys in the current browser.
 
 The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v1` for the app itself). Exporting, importing or
+images, `noteroot-static-v8-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 

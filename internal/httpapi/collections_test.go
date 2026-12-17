@@ -246,12 +246,12 @@ func TestCollections_corruptFileIsAServerErrorNotEmpty(t *testing.T) {
 func TestCollections_logsCarryNoNamesOrQueries(t *testing.T) {
 	srv := collServer(t)
 	var buf bytes.Buffer
-	srv.log = slog.New(slog.NewTextHandler(&drillLogSink{w: &buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv.log = slog.New(slog.NewTextHandler(lockedWriter{&buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	c := createColl(t, srv, "zebra-name", "zebraquery")
 	opReq(t, srv, http.MethodPatch, "/n/work/collections/"+c.ID, `{"name":"zebra-two","query":"zebraqtwo"}`)
 	get(t, srv, "/n/work/collections/"+c.ID+"/notes", nil)
 	opReq(t, srv, http.MethodDelete, "/n/work/collections/"+c.ID, "")
-	out := buf.String()
+	out := string(lockedBytes(&buf))
 	if strings.Contains(out, "zebra") {
 		t.Fatalf("log leaks a name or query:\n%s", out)
 	}

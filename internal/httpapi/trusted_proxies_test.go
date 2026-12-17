@@ -147,6 +147,7 @@ func TestServer_trustedProxiesEndToEnd(t *testing.T) {
 	cfg := config.Config{DataDir: t.TempDir(), ListenAddr: ":0", LogLevel: "debug",
 		AuthMode: config.AuthForward, TrustedProxies: mustTrust(t, "10.0.0.0/8")}
 	srv := New(cfg, l, reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	do := func(remote string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/admin/health", nil)

@@ -41,7 +41,7 @@ func newGlobalQuotaServer(t *testing.T, quotaBytes, globalQuotaBytes int64) *Ser
 		GlobalQuotaBytes: globalQuotaBytes,
 		GCInterval:       "999h",
 	}
-	return New(cfg, newTestLogger(), twoResourceNotebooks(t))
+	return stopBackgroundOnCleanup(t, New(cfg, newTestLogger(), twoResourceNotebooks(t)))
 }
 
 func TestGlobalQuota_zeroMeansUnlimited(t *testing.T) {

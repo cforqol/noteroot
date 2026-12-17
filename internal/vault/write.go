@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,34 @@ func (v *Vault) lockPair(a, b string) func() {
 	return func() {
 		second.Unlock()
 		first.Unlock()
+	}
+}
+
+// lockPaths locks the stripes of every path, each once, in ascending
+// position (the order lockPair takes two), and returns the unlock. An opaque
+// folder rename holds the stripes of all the notes it moves.
+func (v *Vault) lockPaths(paths []string) func() {
+	seen := map[int]bool{}
+	var idx []int
+	for _, p := range paths {
+		if i := stripeIndex(p); !seen[i] {
+			seen[i] = true
+			idx = append(idx, i)
+		}
+	}
+	sort.Ints(idx)
+	set, ok := stripeSets.Load(v.root)
+	if !ok {
+		set, _ = stripeSets.LoadOrStore(v.root, new([64]sync.Mutex))
+	}
+	locks := set.(*[64]sync.Mutex)
+	for _, i := range idx {
+		locks[i].Lock()
+	}
+	return func() {
+		for j := len(idx) - 1; j >= 0; j-- {
+			locks[idx[j]].Unlock()
+		}
 	}
 }
 

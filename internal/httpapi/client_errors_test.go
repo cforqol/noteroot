@@ -26,7 +26,7 @@ func postClientError(t *testing.T, srv *Server, body string, hdr map[string]stri
 func clientErrorLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for _, l := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+	for _, l := range bytes.Split(bytes.TrimSpace(lockedBytes(buf)), []byte("\n")) {
 		m := map[string]any{}
 		if err := json.Unmarshal(l, &m); err != nil {
 			t.Fatalf("log line is not JSON: %q", l)
@@ -155,7 +155,7 @@ func TestClientErrors_rateLimited(t *testing.T) {
 	if n := len(clientErrorLines(t, buf)); n != clientErrorBurst {
 		t.Errorf("logged %d reports, want %d", n, clientErrorBurst)
 	}
-	if n := strings.Count(buf.String(), "client error reports dropped: rate limit reached"); n != 1 {
+	if n := strings.Count(string(lockedBytes(buf)), "client error reports dropped: rate limit reached"); n != 1 {
 		t.Errorf("the drop should be announced once per window, got %d", n)
 	}
 

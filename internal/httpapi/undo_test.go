@@ -25,8 +25,8 @@ func TestUndo_logsOnlyRealFailures(t *testing.T) {
 	// lost nothing.
 	srv.undo(ctx, "work", "journal abort", resources.ErrBadState, "entry", "e1")
 	srv.undo(ctx, "work", "journal abort", fmt.Errorf("abort: %w", resources.ErrEntryNotFound), "entry", "e1")
-	if buf.Len() != 0 {
-		t.Fatalf("nothing failed, nothing should be logged: %s", buf)
+	if len(lockedBytes(buf)) != 0 {
+		t.Fatalf("nothing failed, nothing should be logged: %s", lockedBytes(buf))
 	}
 
 	signed := &url.Error{Op: "Delete", URL: "https://s3.example.com/b/k?X-Amz-Signature=SIGSECRET", Err: errors.New("EOF")}
@@ -39,7 +39,7 @@ func TestUndo_logsOnlyRealFailures(t *testing.T) {
 	if _, has := line["request_id"]; has {
 		t.Errorf("no request, no request_id: %v", line)
 	}
-	assertNoLeak(t, "log", buf.String(), "SIGSECRET")
+	assertNoLeak(t, "log", string(lockedBytes(buf)), "SIGSECRET")
 
 	var withID context.Context
 	RequestID(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { withID = r.Context() })).

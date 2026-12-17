@@ -97,6 +97,8 @@ type Server struct {
 	reconcileGrace time.Duration
 	// notesRemote is the object store of the S3-primary note mode (#251).
 	notesRemote notesRemote
+	// migr is the recorded migration to a new store location (#253).
+	migr migrationRun
 	// storeHealth is the read-only switch of the notes store (#231).
 	storeHealth *objstore.Health
 	// probe is the last capability probe of the S3 store (#236).
@@ -209,6 +211,10 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/notebooks", auth(s.listNotebooks))
 	mux.Handle("POST /api/v1/client-errors", mutating(s.clientError))
 	mux.Handle("GET /api/v1/storage/status", auth(s.storageStatus))
+	mux.Handle("GET /api/v1/storage/change", auth(s.storageChangeStatus))
+	mux.Handle("POST /api/v1/storage/change", mutating(s.checkStorageChange))
+	mux.Handle("DELETE /api/v1/storage/change", mutating(s.cancelStorageChange))
+	mux.Handle("POST /api/v1/storage/change/confirm", mutating(s.confirmStorageChange))
 	mux.Handle("GET /api/v1/user/sidebar", auth(s.getUserSidebar))
 	mux.Handle("PUT /api/v1/user/sidebar", mutating(s.putUserSidebar))
 	mux.Handle("POST /api/v1/notebooks", mutating(s.createNotebook))
@@ -230,12 +236,12 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("DELETE /n/{slug}/collections/{id}", nbMutating(s.deleteCollection))
 	mux.Handle("GET /n/{slug}/trash", nbAuth(s.listTrash))
 	mux.Handle("GET /n/{slug}/trash/note", nbAuth(s.trashedNote))
-	mux.Handle("PUT /n/{slug}/note", nbMutating(s.putNote))
-	mux.Handle("PATCH /n/{slug}/note", nbMutating(s.moveNote))
-	mux.Handle("DELETE /n/{slug}/note", nbMutating(s.deleteNote))
-	mux.Handle("POST /n/{slug}/folder", nbMutating(s.createFolder))
-	mux.Handle("PATCH /n/{slug}/folder", nbMutating(s.moveFolder))
-	mux.Handle("DELETE /n/{slug}/folder", nbMutating(s.deleteFolder))
+	mux.Handle("PUT /n/{slug}/note", nbMutating(s.idem(s.putNote)))
+	mux.Handle("PATCH /n/{slug}/note", nbMutating(s.idem(s.moveNote)))
+	mux.Handle("DELETE /n/{slug}/note", nbMutating(s.idem(s.deleteNote)))
+	mux.Handle("POST /n/{slug}/folder", nbMutating(s.idem(s.createFolder)))
+	mux.Handle("PATCH /n/{slug}/folder", nbMutating(s.idem(s.moveFolder)))
+	mux.Handle("DELETE /n/{slug}/folder", nbMutating(s.idem(s.deleteFolder)))
 	mux.Handle("GET /n/{slug}/folder-prefs", nbAuth(s.listFolderPrefs))
 	mux.Handle("PUT /n/{slug}/folder-prefs", nbMutating(s.setFolderPref))
 	mux.Handle("POST /n/{slug}/trash/restore", nbMutating(s.restoreTrash))
@@ -355,9 +361,9 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	qname := func(r *http.Request) string { return r.URL.Query().Get("name") }
 	qsha := func(r *http.Request) string { return r.PathValue("sha") }
 	mux.Handle("GET /api/v1/n/{slug}/note", s.bearer("note", "read", qpath, s.note))
-	mux.Handle("PUT /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.putNote))
-	mux.Handle("PATCH /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.moveNote))
-	mux.Handle("DELETE /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.deleteNote))
+	mux.Handle("PUT /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.idem(s.putNote)))
+	mux.Handle("PATCH /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.idem(s.moveNote)))
+	mux.Handle("DELETE /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.idem(s.deleteNote)))
 	mux.Handle("GET /api/v1/n/{slug}/raw", s.bearer("note", "read", qpath, s.raw))
 	mux.Handle("GET /api/v1/n/{slug}/search", s.bearer("search", "read", qnone, s.search))
 	mux.Handle("GET /api/v1/n/{slug}/collections", s.bearer("collections", "read", qnone, s.listCollections))
@@ -432,7 +438,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		extraConnect = append(extraConnect, o)
 	}
 	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
-	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), s.conversionGuard, SharedArrayBuffer, secHdrs, Gzip)
+	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), s.conversionGuard, s.migrationGuard, SharedArrayBuffer, secHdrs, Gzip)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,
@@ -444,6 +450,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.git = map[string]*git.Flusher{}
 	s.purgeTrash()
 	s.warnVisibleKeys()
+	s.initMigration()
 	s.startStorageProbe() // first: the store marker waits for its result
 	if s.noteRemoteEnabled() {
 		// A fresh disk with an intact store comes back in the background; the

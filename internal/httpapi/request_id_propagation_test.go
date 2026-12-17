@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,9 +20,7 @@ import (
 func logLines(t *testing.T, buf *bytes.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	capturedLogMu.Lock()
-	data := bytes.Clone(buf.Bytes())
-	capturedLogMu.Unlock()
+	data := lockedBytes(buf)
 	for _, l := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
 		m := map[string]any{}
 		if json.Unmarshal(l, &m) == nil && m["msg"] == msg {
@@ -42,7 +41,13 @@ func tracedServer(t *testing.T, reg *notebooks.Registry) (*Server, *bytes.Buffer
 		S3Endpoint: f.srv.URL, S3Bucket: "testbucket", S3Region: "us-east-1",
 		S3AccessKey: "AKIDEXAMPLE", S3SecretKey: "SECRETKEY", S3PathStyle: true,
 	}
-	return New(cfg, l, reg), buf
+	srv := stopBackgroundOnCleanup(t, New(cfg, l, reg))
+	// The start-up capability probe talks to the fake with no request id;
+	// let it finish so its lines cannot land in a test's window.
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelWait()
+	srv.waitStartProbe(waitCtx)
+	return srv, buf
 }
 
 // wantRequestID asserts every line carries the request's own id.

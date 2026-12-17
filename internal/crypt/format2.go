@@ -133,6 +133,23 @@ func readHeader(r io.Reader, aead cipherAEAD) (header, prefix []byte, ver byte, 
 	return append(header, sealed...), prefix, ver, m, nil
 }
 
+// MaxHeaderLen bounds the bytes ReadMeta reads: a header with the longest
+// path the format allows.
+const MaxHeaderLen = headerLen + 2 + tagLen + 10 + maxPathLen + metaUnit
+
+// ReadMeta authenticates the header at the start of r and returns the sealed
+// metadata. It reads at most MaxHeaderLen bytes and none of the body, so a
+// caller can stop a download after the header (#300). A version 1 file has
+// no metadata: the result is the zero Meta.
+func ReadMeta(r io.Reader, k Key) (Meta, error) {
+	aead, err := newAEAD(k)
+	if err != nil {
+		return Meta{}, err
+	}
+	_, _, _, m, err := readHeader(io.LimitReader(r, MaxHeaderLen), aead)
+	return m, err
+}
+
 // Info describes an encrypted file without reading all of it.
 type Info struct {
 	PlainSize int64

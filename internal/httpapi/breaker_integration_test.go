@@ -53,6 +53,7 @@ func TestNotebookBreaker_integration_isolatesBrokenVaultFromHealthySibling(t *te
 		BreakerCooldown:  "30ms",
 	}
 	srv := New(cfg, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	badSearch := "/n/bad/search?q=" + url.QueryEscape("hello")
 	workSearch := "/n/work/search?q=" + url.QueryEscape("hello")
@@ -132,6 +133,7 @@ func TestNotebookBreaker_integration_adminRoutesBypassBreaker(t *testing.T) {
 		BreakerCooldown:  time.Hour.String(),
 	}
 	srv := New(cfg, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	if rec := get(t, srv, "/n/bad/search?q=x", nil); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("priming failure: status = %d, want 500", rec.Code)
@@ -162,6 +164,7 @@ func TestNotebookBreaker_integration_bearerRouteTripsAndBlocks(t *testing.T) {
 		BreakerCooldown:  time.Hour.String(),
 	}
 	srv := New(cfg, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 
 	tok := issueTokenFor(t, srv, "bad", `{"name":"ci","scopes":"search:read"}`)
 	bearer := map[string]string{"Authorization": "Bearer " + tok.Token}

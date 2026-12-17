@@ -47,6 +47,7 @@ export const HELP_SECTIONS = [
     items: [
       'Edits save automatically (set the delay in **Settings → Editor**) and whenever you switch notes or press **Done**.',
       'If a save fails, for example offline, your text is kept in this browser and offered back the next time you open the note.',
+      'Offline, notes and folders you have opened can still be edited, created, renamed, moved and deleted: the changes wait on this device and sync when you are back online. The top-bar sync indicator lists them. Locked and encrypted notebooks are not kept offline, offline search covers only the notes kept here, and attachments cannot be uploaded offline.',
       'If the note changed elsewhere, you choose: reload theirs or keep yours.',
     ],
   },
@@ -77,6 +78,15 @@ export const HELP_SECTIONS = [
       '**Import** takes such an archive (you see what will change before anything does) or `.md` files, which go into a folder you pick. You can also drop files onto the sidebar.',
       'Download a single note as `.md` from its **⋯** menu.',
       '**Back up now** keeps a full snapshot (history and database) on the server.',
+    ],
+  },
+  {
+    id: 'extensions',
+    title: 'Plugins & integrations',
+    items: [
+      '**Plugins** extend noteroot itself. **Front-end plugins** (Calendar, Pomodoro and the HTML renderer) run in your browser: switch them on or off for each notebook in **Settings → Plugins**. **Server-side (Lua) plugins** run in the server and are set up by whoever runs it.',
+      '**Integrations** are connections to other services, such as Karakeep, Slink, S3 or webhooks. They are set up on the server and shown in **Settings → Integrations**. An integration is not a plugin.',
+      'A plugin may need an integration to work. Turning a plugin on or off never changes an integration.',
     ],
   },
   {

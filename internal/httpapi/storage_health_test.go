@@ -362,8 +362,8 @@ func TestVaultError_aRefusedReadOnlyWriteIsNotAWarningPerRequest(t *testing.T) {
 	if rec.Code != http.StatusLocked {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	if strings.Contains(buf.String(), `"level":"WARN"`) || strings.Contains(buf.String(), `"level":"ERROR"`) {
-		t.Fatalf("a refused write must not warn on every request: %s", buf.String())
+	if strings.Contains(string(lockedBytes(buf)), `"level":"WARN"`) || strings.Contains(string(lockedBytes(buf)), `"level":"ERROR"`) {
+		t.Fatalf("a refused write must not warn on every request: %s", string(lockedBytes(buf)))
 	}
 }
 
@@ -372,6 +372,7 @@ func TestNew_theHealthSwitchTakesItsSettingsFromTheConfig(t *testing.T) {
 		S3FailAfter: 2, S3RecoverAfter: 1, S3ProbeSeconds: 7}
 	reg := openTestRegistry(t, "work")
 	srv := New(cfg, newTestLogger(), reg)
+	stopBackgroundOnCleanup(t, srv)
 	srv.storeHealth.Report(objstore.ErrUnavailable)
 	if ro, _ := srv.storeHealth.ReadOnly(); ro {
 		t.Fatal("one failure must not flip with FailAfter 2")

@@ -1,6 +1,6 @@
 # ADR 0001 — No local-first in v1
 
-**Status:** accepted
+**Status:** superseded by [ADR 0009](0009-offline-editing-and-sync.md)
 **Date:** 2026-10
 
 ## Context

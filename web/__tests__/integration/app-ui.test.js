@@ -642,7 +642,7 @@ describe('CRUD', () => {
 });
 
 describe('theme', () => {
-  test('header button cycles auto → light → dark → solarized-light → solarized-dark → auto and persists', () => {
+  test('header button cycles auto → light → dark → auto and persists', () => {
     const root = document.documentElement;
     expect($('themebtn').getAttribute('aria-label')).toBe('Theme: auto');
     $('themebtn').click();
@@ -651,11 +651,6 @@ describe('theme', () => {
     expect(root.dataset.theme).toBe('dark');
     expect(localStorage.getItem('nr.theme')).toBe('dark');
     expect($('themebtn').getAttribute('aria-label')).toBe('Theme: dark');
-    $('themebtn').click();
-    expect(root.dataset.theme).toBe('solarized-light');
-    $('themebtn').click();
-    expect(root.dataset.theme).toBe('solarized-dark');
-    expect(localStorage.getItem('nr.theme')).toBe('solarized-dark');
     $('themebtn').click();
     expect(root.dataset.theme).toBeUndefined();
     expect(localStorage.getItem('nr.theme')).toBe('auto');
@@ -2477,5 +2472,24 @@ describe('edit toolbar Copy and Paste (#11)', () => {
     await until(() => $('toast').textContent === 'Could not reach the clipboard.', 'error toast');
     expect($('toast').className).toContain('error');
     document.execCommand = exec;
+  });
+});
+
+describe('unregistering a plugin at runtime (#179)', () => {
+  test('its button, top bar row and Settings row go, and it stops running', async () => {
+    $('settingsbtn').click();
+    const cb = qa('#ui-plugins-list .plugin-row')
+      .find((r) => r.textContent.toLowerCase().includes('calendar')).querySelector('input[type=checkbox]');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change'));
+    await until(() => $('cal-toggle'), 'calendar mounted');
+    await until(() => q('#topbar-settings .topbar-row[data-id="calendar"]'), 'top bar row');
+
+    expect(window.nr.unregisterPlugin('calendar')).toBe(true);
+    await until(() => !$('cal-toggle'), 'button removed');
+    expect(q('#topbar-settings .topbar-row[data-id="calendar"]')).toBeNull();
+    expect(qa('#ui-plugins-list .plugin-row').some((r) => r.textContent.toLowerCase().includes('calendar'))).toBe(false);
+    expect(window.nr.unregisterPlugin('calendar')).toBe(false);
+    $('settings-close').click();
   });
 });

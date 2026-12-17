@@ -10,6 +10,11 @@ export const calendarPlugin = {
   id: "calendar",
   name: "Calendar widget",
   description: "Shows a floating monthly calendar you can keep open while taking notes.",
+  kind: "ui",
+  contributes: {
+    topbarItem: { id: "calendar", elementId: "cal-toggle", label: "Calendar", icon: "📅" },
+    floatingWidget: { id: "calendar" },
+  },
 
   init(_slug) {
     return mountCalendar();
@@ -128,3 +133,5 @@ function mountCalendar() {
     },
   };
 }
+
+export default calendarPlugin;

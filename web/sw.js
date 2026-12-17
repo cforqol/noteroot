@@ -10,7 +10,19 @@
 // backups, uploads, every other mutation) is never cached: either it
 // would be too large to keep around, or it must never be served stale.
 
-const STATIC_CACHE = "noteroot-static-v1";
+// BEGIN generated:plugins (scripts/gen-plugins.mjs, do not edit by hand)
+const PLUGIN_VERSION = "64af7ee7";
+const PLUGIN_ASSETS = [
+  "/plugins/index.js",
+  "/plugins/calendar/plugin.js",
+  "/plugins/html-renderer/plugin.js",
+  "/plugins/pomodoro/plugin.js",
+];
+// END generated:plugins
+
+// The plugin version is a hash of the plugin files: a changed plugin file gets a new
+// cache name, and the old one is deleted on activate (#180).
+const STATIC_CACHE = `noteroot-static-v12-${PLUGIN_VERSION}`;
 const OFFLINE_CACHE = "noteroot-offline-v1";
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
@@ -18,39 +30,81 @@ const OFFLINE_CACHE = "noteroot-offline-v1";
 // boot offline (cache.addAll is all-or-nothing, so a single missing
 // entry — as this list used to have — also silently breaks install
 // for every other file; #118 is what finally exercised this path).
-// Modules app.js only ever reaches via a dynamic `import()` (paste.js,
-// templates.js, turndown) aren't needed to boot and are left out.
+// Modules app.js only ever reaches via a dynamic `import()` (templates.js,
+// turndown) aren't needed to boot and are left out. The icons the
+// manifest and the apple-touch-icon link name are listed too, so an
+// installed app shows them offline (#293). /index.html is deliberately
+// absent: the server redirects it to "/", and a navigation refuses a
+// redirected response from the cache; web/__tests__/unit/sw.test.js
+// checks this list against the real import graph.
 const STATIC_ASSETS = [
+  ...PLUGIN_ASSETS,
   "/",
-  "/index.html",
   "/app.js",
   "/style.css",
   "/manifest.json",
   "/icon.svg",
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+  "/icons/icon-maskable-512.png",
+  "/icons/apple-touch-icon.png",
   "/lib/attach.js",
+  "/lib/auth.js",
+  "/lib/collections.js",
+  "/lib/daily-notes.js",
   "/lib/dialog.js",
   "/lib/duplicates.js",
+  "/lib/encryption.js",
   "/lib/error-log.js",
   "/lib/frame.js",
   "/lib/frontmatter.js",
   "/lib/help.js",
   "/lib/import-attachments.js",
+  "/lib/install.js",
+  "/lib/local-search.js",
+  "/lib/lua-plugins.js",
+  "/lib/mobile.js",
   "/lib/notes-api.js",
+  "/lib/offline-cache.js",
+  "/lib/offline-policy.js",
+  "/lib/offline-structure.js",
+  "/lib/offline-store.js",
+  "/lib/offline-writes.js",
   "/lib/offline.js",
+  "/lib/conflicts.js",
+  "/lib/exclusion-sync.js",
   "/lib/panels.js",
-  "/lib/plugins/calendar.js",
-  "/lib/plugins/html-renderer.js",
-  "/lib/plugins/pomodoro.js",
+  "/lib/paste.js",
+  "/lib/plugin-registry.js",
   "/lib/prefs.js",
+  "/lib/scratchpad.js",
   "/lib/services.js",
+  "/lib/sidebar-nav.js",
+  "/lib/sheet-dock.js",
+  "/lib/sidebar-visibility.js",
   "/lib/stats.js",
+  "/lib/storage-capabilities.js",
+  "/lib/storage-change.js",
+  "/lib/storage-status.js",
+  "/lib/sw-update.js",
+  "/lib/sync-engine.js",
+  "/lib/sync-panel.js",
+  "/lib/sync-status.js",
+  "/lib/sync-lock.js",
+  "/lib/table-dialog.js",
+  "/lib/table-tools.js",
   "/lib/tables.js",
+  "/lib/templates.js",
   "/lib/textedit.js",
+  "/lib/topbar-menu.js",
+  "/lib/topbar-settings.js",
+  "/lib/topbar.js",
   "/lib/transfer.js",
   "/lib/trash.js",
-  "/lib/tree.js",
   "/lib/tree-view.js",
-  "/lib/daily-notes.js",
+  "/lib/tree.js",
+  "/lib/turndown.js",
+  "/lib/turndown.umd.js",
   "/lib/ui-plugins.js",
   "/lib/upload.js",
   "/lib/vim-editor.js",
@@ -89,11 +143,25 @@ function isOfflineCacheable(pathname) {
   return OFFLINE_GET_RE.test(pathname) || OFFLINE_RESOURCE_RE.test(pathname) || OFFLINE_NOTEBOOKS_RE.test(pathname);
 }
 
+// A new worker waits instead of taking over at once (#160): taking over
+// mid-replay could swap the assets under a running page. A first install
+// has no waiting worker, so it still activates immediately. The page
+// (lib/sw-update.js) asks for activation with SKIP_WAITING once no replay
+// is running, or when the user accepts the update.
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(STATIC_CACHE).then((cache) => cache.addAll(STATIC_ASSETS)).then(() => self.skipWaiting()),
-  );
+  event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.addAll(STATIC_ASSETS)));
 });
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+// What must never be kept: a redirected answer (the auth redirect to the
+// login page, followed by fetch) and an HTML page where data was asked for
+// (a login page served with 200). The page still gets the live response.
+function isKeepable(response) {
+  return !response.redirected && !(response.headers.get("Content-Type") || "").startsWith("text/html");
+}
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -124,7 +192,7 @@ async function networkFirstOffline(request) {
     if (lockProtected) {
       const cache = await caches.open(OFFLINE_CACHE);
       await cache.delete(request);
-    } else if (response.ok && response.status !== 202) {
+    } else if (response.ok && response.status !== 202 && isKeepable(response)) {
       // 202 is a progress answer (tags while the index builds, #222),
       // not content worth serving offline.
       const cache = await caches.open(OFFLINE_CACHE);
@@ -168,16 +236,25 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static shell: cache-first, refresh in background on miss.
+  // Static shell: cache-first, refresh in background on miss. A page
+  // navigation that finds neither the network nor its own cache entry
+  // (a deep link, a query string, a path the app routes itself) gets
+  // the cached shell, so an installed app opens offline (#293).
+  const navigation = request.mode === "navigate";
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetched = fetch(request).then((response) => {
-        if (response.ok) {
+        if (response.ok && !response.redirected) {
           const clone = response.clone();
           caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
         }
         return response;
-      }).catch(() => cached);
+      }).catch(async () => {
+        if (cached) return cached;
+        const shell = navigation ? await caches.match("/", { cacheName: STATIC_CACHE }) : undefined;
+        if (shell) console.debug("[sw] offline navigation served the cached shell", new URL(request.url).pathname);
+        return shell || Response.error();
+      });
       return cached || fetched;
     }),
   );

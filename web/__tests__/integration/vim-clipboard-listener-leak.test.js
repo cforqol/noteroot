@@ -89,16 +89,21 @@ test('reopening a Vim session does not stack clipboard listeners on #vim-input',
   // The clipboard listener is attached asynchronously, some time after
   // Vim becomes "running" (it's wired up only once editor.open()'s
   // promise settles, back in app.js's openVimEditor). Retry the
-  // keystroke rather than guessing a fixed delay.
+  // keystroke until the listener takes it (it calls preventDefault
+  // synchronously), then send no more: the copy itself finishes later
+  // (reading the buffer and writing the clipboard are async), and a
+  // keystroke repeated while it is still running under load copies the
+  // same text again and makes the count below wrong.
   const ctrlCUntilCopied = async (expectedLen) => {
-    for (let i = 0; i < 200; i += 1) {
-      $('vim-input').dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'c', ctrlKey: true, bubbles: true, cancelable: true,
-      }));
-      await sleep(5);
-      if (copied.length >= expectedLen) return;
+    let taken = false;
+    for (let i = 0; i < 200 && !taken; i += 1) {
+      const ev = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
+      $('vim-input').dispatchEvent(ev);
+      taken = ev.defaultPrevented;
+      if (!taken) await sleep(5);
     }
-    throw new Error(`timed out waiting for ${expectedLen} clipboard writes (got ${copied.length})`);
+    if (!taken) throw new Error('timed out waiting for the clipboard listener');
+    await until(() => copied.length >= expectedLen, `${expectedLen} clipboard writes (got ${copied.length})`);
   };
 
   // First Vim session.

@@ -30,6 +30,7 @@ func withFakeS3(t *testing.T, srv *Server) *objstoretest.FakeS3 {
 	t.Helper()
 	f := objstoretest.NewFakeS3("bkt")
 	t.Cleanup(f.Close)
+	stopBackgroundOnCleanup(t, srv) // runs before f.Close
 	srv.cfg.S3Endpoint = f.URL
 	srv.cfg.S3Bucket = f.Bucket
 	srv.cfg.S3Region = "us-east-1"

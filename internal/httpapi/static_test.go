@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"noteroot/web"
 )
 
 func testStaticFS() fstest.MapFS {
@@ -314,5 +316,38 @@ func TestGzipWriterUnwrap(t *testing.T) {
 	rec := httptest.NewRecorder()
 	if (&gzipWriter{ResponseWriter: rec}).Unwrap() != http.ResponseWriter(rec) {
 		t.Fatal("Unwrap must return the underlying writer")
+	}
+}
+
+func TestStaticHandlerServesManifestAsWebManifest(t *testing.T) {
+	h := StaticHandler(fstest.MapFS{"manifest.json": {Data: []byte(`{"name":"x"}`)}})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/manifest.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/manifest+json" {
+		t.Fatalf("Content-Type = %q, want application/manifest+json", ct)
+	}
+}
+
+func TestStaticHandlerServesEmbeddedIconsWithTypes(t *testing.T) {
+	h := StaticHandler(web.FS)
+	for path, want := range map[string]string{
+		"/icons/icon-192.png":          "image/png",
+		"/icons/icon-512.png":          "image/png",
+		"/icons/icon-maskable-512.png": "image/png",
+		"/icons/apple-touch-icon.png":  "image/png",
+		"/icon.svg":                    "image/svg+xml",
+		"/manifest.json":               "application/manifest+json",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: status = %d, want 200", path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != want {
+			t.Errorf("%s: Content-Type = %q, want %q", path, ct, want)
+		}
 	}
 }

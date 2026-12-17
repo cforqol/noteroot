@@ -129,6 +129,67 @@ Not on this surface, by design: folder create/move/delete (a path-qualified
 scope cannot describe a whole subtree), notebook create/rename/delete,
 token management, plugins and integrations. Those need a signed-in person.
 
+A note on words: **integrations** are connections between noteroot and
+external services (webhooks, Karakeep, Slink, S3), configured on the server;
+they are not plugins. Their session routes keep the `integrations` name
+(`/api/v1/integrations/*`, `/n/{slug}/integrations`, `/hooks/{slug}/{name}`):
+the routes were not renamed and there are no aliases. Plugins (front-end
+plugins, which run in the browser and have no API, and server-side (Lua)
+plugins, under `/n/{slug}/plugins`) are a separate thing; see
+[ADR 0010](adr/0010-plugins-vs-integrations.md).
+
+### Conditional writes (`If-Match`, `If-None-Match`)
+
+Note `PUT` takes `If-Match: "<sha>"` (the sha of the version the client read) or
+`If-None-Match: *` (create only). A mismatch answers `412` with
+`{"error": "precondition failed", "currentSha": "<sha>"}` (`"already exists"`
+for a create-only write onto an existing path; `currentSha` is the version the
+server holds now) and writes nothing. `If-Match: *` requires the note to exist.
+`?force=1` on a `PUT` overwrites after a mismatch (the response then carries
+`externalChange: true`). Delete to trash requires `If-Match` (`428` without it)
+and answers `412` with `currentSha` when the note changed. The offline client
+relies on exactly these answers: a `412` is settled as a conflict, never
+retried blindly.
+
+### Idempotent writes (`Idempotency-Key`, #159)
+
+Note `PUT`, `PATCH`, `DELETE` and folder `POST`, `PATCH`, `DELETE` accept an
+optional `Idempotency-Key` header (1-128 characters of `A-Z a-z 0-9 . _ : -`,
+else `400`). Without it nothing changes. Auth, the CSRF Origin/Referer check
+and the notebook breaker run before the key is looked at, so a key never
+bypasses them.
+
+- The first request with a key runs normally. When it answers 2xx, the status,
+  `Content-Type`, `ETag` and body are stored in the notebook's `state.db`
+  (the response only, never the request body; it names the note path, so an encrypted notebook ignores the key and keeps nothing).
+- The same key with the same request (method, path and query, user,
+  `If-Match`/`If-None-Match`, body) returns the stored answer, adds
+  `Idempotent-Replayed: true`, and applies nothing again: no second write, no
+  second git commit. This includes a delete replayed after the note is in the
+  trash.
+- The same key with a different request answers `422` and applies nothing.
+- A different key for a create that already happened is a new request: with
+  `If-None-Match: *` it answers `412` and overwrites nothing.
+- An answer over 64 KiB is not stored (a warning is logged), so its replay is applied again.
+- Failures (non-2xx) are not stored, so they can be retried with the same key.
+- Keys are kept for 7 days and pruned on write. After that a replay is a normal
+  request, which `If-Match` / `If-None-Match` still make safe. Keys are not
+  secrets but are never logged with note content. The retention is fixed for
+  now.
+- The web client's offline replay (#153, #152) sends every queued operation
+  with its operation id as the key: note create (`If-None-Match: *`), update,
+  rename and move (`PATCH`), guarded delete (`If-Match`), and the folder create,
+  rename or move, and delete. No server change was needed: a `412` on a
+  create-only write or a guarded delete is what the client settles as a
+  conflict, and a `404` on a delete or a `409` on a folder create as already
+  done.
+- Replay semantics in short: the key identifies one logical operation, so a
+  retry after a lost answer returns the first result (`Idempotent-Replayed:
+  true`); a changed request under the same key is `422` (the client then
+  rotates the key once); a different key for work that already happened is
+  settled by the `If-Match` / `If-None-Match` guards above (`412`), never by a
+  duplicate write.
+
 ## Archive import (browser API)
 
 `POST /n/{slug}/import/archive` (#140) imports notes and their attachments
@@ -595,6 +656,33 @@ platform.db (#230), cache eviction. Without the opt-in none of this applies.
 ### Rename and move with the object store opt-in (#274)
 
 The note rename (PATCH note, session and bearer) and the folder rename (PATCH folder): a plain notebook rename puts the new object under the new key first, then renames locally, then deletes the old key. A failed put changes nothing; a failed local rename drops the new key; a failed delete of the old key is logged at WARN ("stale object after rename") and not returned (the reconcile pass of #275 removes it). A folder rename does the same for every note: the cache is warmed first, each file is copied, all new objects are dropped on any failure, and the old ones are removed after the local rename. A single note rename also fills a cache that is not marked complete first (as the folder rename does), so a name taken only in the store is a conflict (409); a cache marked complete is trusted and makes no store request. A note present only in the store is fetched before its rename. Opaque layout: ids do not change so no object moves, but each renamed note's sealed header is re-sealed with the new name and put to the store before the name index saves; a failure restores the previous object. With the opt-in a store failure answers `503`, `504` or `502` and the note or folder stays where it was.
+
+### Changing the storage location (#252)
+
+Browser API (needs a signed-in person). Credentials are never sent: the candidate location is dialled with the server's `NOTEROOT_S3_ACCESS_KEY` and `NOTEROOT_S3_SECRET_KEY`. A body is `{"endpoint","bucket","region","pathStyle"}`.
+
+| Method | Path | Effect |
+|---|---|---|
+| `POST` | `/api/v1/storage/change` | Read-only check. Answers `{"state","options":[{"choice","available","reason","plan"}],"location","current"}`; `plan` (`{"objects","bytes","notebooks","estimateSeconds"}`) is present on `migrate` when it is available. `state` is `empty`, `data` (objects, no marker), `same`, `other` (another store), `corrupt` or `unsupported`. Nothing is written or queued. |
+| `POST` | `/api/v1/storage/change/confirm` | Body plus `"choice"`: `start_fresh`, `attach` or `migrate`. The first two queue the switch and answer `{"restartRequired":true,"message"}`. `migrate` starts the background copy and answers `202 {"choice","migrating":true,"plan","migration","message"}` (see **Migrate** below). |
+| `GET` | `/api/v1/storage/change` | `{"pending","choice","location","current"}`, plus `"migration"` while a migration is recorded. |
+| `DELETE` | `/api/v1/storage/change` | Cancels a queued change or a recorded migration (stops the copy, forgets the record); the current location stays. |
+
+- **Start fresh** needs a location with no objects at all. It creates a new store id and marker there; the previous location's objects and marker are not touched, and the answer says so. Otherwise `409`.
+- **Attach** adopts the marker already at the location without modifying it. It is refused (`409`, with `problems`) when an encrypted notebook's own key does not match the fingerprint recorded in the location (`<store id>/<slug>/.key-fingerprint`, a hash of the public key check, never key material), or when a notebook that has notes here has none there.
+- The switch happens at the next start: `config.Load` applies the queued change (`s3-pending.json` in the data directory) into `s3-location.json` and the expected store id. A broken file stops the start.
+- Start-check refusals (`423`, codes `store_mismatch`, `marker_missing`, `marker_corrupt`, `marker_unsupported`) now also carry `"options":["migrate","start_fresh","attach"]` and `"change":"/api/v1/storage/change"`.
+- **Migrate (#253, ADR 0007)** copies the whole store to a new, empty location. It is available only when the target is empty (`state` `empty`) and the current location holds this server's own store (its marker matches the remembered store id); otherwise the option carries a `reason`, and a confirm answers `409 migrate_unavailable` (`409 migration_exists` when one is already recorded, `409 change_pending` when a change is queued).
+  - The plan counts every object under the store id, every legacy bare-sha attachment blob and a scoped copy of each legacy blob a notebook references: `objects`, `bytes`, `notebooks`, `estimateSeconds` (a rough guide).
+  - The copy runs in the background under a **new store id**. Each object is written, read back from the destination and compared (size and sha256) with the source; a mismatch is `verify`. Transient failures are retried 3 times. After the last object the source and destination listings are reconciled (objects shipped to the source meanwhile are carried over), then the destination marker is written last and only then is the switch queued in `s3-pending.json` (choice `migrate`).
+  - Progress is recorded after every verified object in `s3-migration.json` in the data directory (plan, unit, cursor, counts, `state` `running`, `failed` or `complete`). A killed server resumes at the next start without copying a verified object again. Confirming `migrate` for the same location after a `failed` state resumes it.
+  - **Writes are paused.** While a migration is recorded every write (any method but GET, HEAD, OPTIONS) answers `423` with `code`, a `migration` object (`state`, `objects`, `bytes`, `totalObjects`, `totalBytes`, `unit`, `units`, `reason` on failure), `"change"` and `Retry-After: 30`: `storage_migrating` while it runs, `storage_migration_failed` after a failure (reasons such as `verify`, `source_changed`, `timeout`, `access_denied`, `unavailable`, `not_configured`), `storage_migrated_restart` once it is complete. Exempt: the `storage` routes, the `auth` routes and the notebook encryption and content-lock unlock/lock routes. Reads keep working.
+  - The owner then restarts onto the new location (`config.Load` applies the queued change and removes `s3-migration.json`) or cancels with `DELETE` on the change route, which stops the copy and lifts the pause; what was copied stays at the destination.
+  - The source is only ever read: nothing in it is modified or deleted, so the old location remains as a copy. Responses, logs and the record carry counts and reason codes only, never keys, endpoints, buckets or credentials.
+- **Which endpoints may be dialled.** The candidate is contacted with the server's S3 credentials, so the endpoint must be the configured one (another bucket there) or listed in `NOTEROOT_S3_CHANGE_ENDPOINTS` (comma separated); anything else is `403 endpoint_not_allowed` before any request leaves. Answers never name the current or the candidate endpoint or bucket.
+- **Failure leaves nothing behind.** If start fresh cannot record its fingerprints or queue the change, the marker and fingerprints it just wrote are removed again, so the location is empty and the call can be repeated.
+- **Undoing a completed switch.** After the restart `s3-location.json` in the data directory overrides the environment's endpoint, bucket and region; remove it (and set the environment) to go back. A notebook encrypted after the store was first opened records no fingerprint, so attach refuses it with a message until one is recorded (a known limit).
+- Errors never contain a credential, endpoint or presigned URL: `502`, `503` or `504` with a classified `reason`; `409 storage_not_configured` when no credentials are set; `409 same_location`.
 
 ### Storage status and read-only notes (#231)
 

@@ -1,6 +1,6 @@
 /**
- * Integration tests for #263: the near-duplicate report opened from the
- * sidebar. Own fake server and own app.js instance per test, same pattern
+ * Integration tests for #263 and #312: the near-duplicate report, opened
+ * from Settings > Data. Own fake server and own app.js instance per test, same pattern
  * as sidebar-features.test.js.
  */
 import { jest } from '@jest/globals';
@@ -28,6 +28,7 @@ function resetServer() {
   requests = [];
   server = {
     builds: 0,
+    locked: false,
     dupStatus: 200,
     report: {
       distance: 10,
@@ -52,7 +53,7 @@ async function fakeFetch(url, init = {}) {
     });
     case 'GET /n/nb/note': return respond(200, { path: u.searchParams.get('path'), title: 'T', html: '<p>body</p>', outgoing: [], backlinks: [] });
     case 'GET /n/nb/raw': return respond(200, 'body\n');
-    case 'GET /n/nb/contentlock': return respond(200, { locked: false, unlocked: true });
+    case 'GET /n/nb/contentlock': return respond(200, { locked: server.locked, unlocked: !server.locked });
     case 'GET /n/nb/encryption': return respond(200, { enabled: false, locked: false, pending: '', job: null });
     case 'GET /n/nb/trash': return respond(200, { retentionDays: 30, entries: [] });
     case 'GET /n/nb/tags': return respond(200, { tags: {} });
@@ -91,13 +92,13 @@ function freshDom() {
   };
 }
 
-async function bootApp() {
+async function bootApp({ locked = false } = {}) {
   globalThis.fetch = fakeFetch;
   window.fetch = fakeFetch;
   await import('../../app.js');
   await until(() => $('notebooks').value === 'nb', 'booted');
   await until(() => qa('#tree .node').length > 0, 'tree drawn');
-  await until(() => !$('tags-section').hidden, 'tags section shown');
+  if (!locked) await until(() => !$('tags-section').hidden, 'tags section shown');
 }
 
 beforeEach(() => {
@@ -108,9 +109,9 @@ beforeEach(() => {
 });
 
 describe('#263 near-duplicate report', () => {
-  test('the sidebar offers the report; nothing is requested until it is asked for', async () => {
+  test('Settings > Data offers the report; nothing is requested until it is asked for', async () => {
     await bootApp();
-    expect($('dup-open')).not.toBeNull();
+    expect($('set-data').contains($('dup-open'))).toBe(true);
     expect(requests.some((r) => r.includes('/duplicates'))).toBe(false);
   });
 
@@ -121,6 +122,8 @@ describe('#263 near-duplicate report', () => {
     expect(document.querySelector('.dialog').textContent).toContain('Alpha');
     expect(document.querySelector('.dialog').textContent).toContain('94% similar');
     expect(document.querySelector('.dialog').textContent).toMatch(/only reported/);
+    expect(document.querySelector('.dialog').textContent).toMatch(/almost identical/i);
+    expect(document.querySelector('.dialog').textContent).toMatch(/not.*related/i);
     qa('.dup-note')[1].click();
     await until(() => requests.includes('GET /n/nb/note?path=b.md'), 'note requested');
   });
@@ -149,12 +152,37 @@ describe('#263 near-duplicate report', () => {
     expect($('tags-section').hidden).toBe(false);
   });
 
-  test('the control is a labelled button inside the tags section, so it is hidden with it', async () => {
+  test('the control is a labelled button in Settings > Data, not in the sidebar, and closes Settings', async () => {
     await bootApp();
     const b = $('dup-open');
     expect(b.tagName).toBe('BUTTON');
     expect(b.type).toBe('button');
-    expect(b.textContent.trim()).toBe('Find near-duplicate notes');
-    expect($('tags-section').contains(b)).toBe(true);
+    expect(b.textContent.trim()).toMatch(/^Find/);
+    expect($('tags-section').contains(b)).toBe(false);
+    expect($('sidebar').contains(b)).toBe(false);
+    $('settings-modal').hidden = false;
+    b.click();
+    await until(() => document.querySelector('.dup-report'), 'report shown');
+    expect($('settings-modal').hidden).toBe(true);
+  });
+
+  test('closing the report puts the focus back on the Settings button, not on a hidden control', async () => {
+    await bootApp();
+    $('settings-modal').hidden = false;
+    $('dup-open').click();
+    await until(() => document.querySelector('.dup-report'), 'report shown');
+    document.querySelector('.dialog .dialog-buttons button:last-child').click();
+    await until(() => !document.querySelector('.dialog'), 'dialog closed');
+    await until(() => document.activeElement === $('settingsbtn'), 'focus back on the Settings button');
+  });
+
+  test('a locked notebook is not asked for a report', async () => {
+    resetServer();
+    server.locked = true;
+    await bootApp({ locked: true });
+    $('dup-open').click();
+    await until(() => /unlock/i.test($('toast').textContent), 'locked toast');
+    expect(requests.some((r) => r.includes('/duplicates'))).toBe(false);
+    expect(document.querySelector('.dup-box')).toBeNull();
   });
 });

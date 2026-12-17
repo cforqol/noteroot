@@ -7,13 +7,21 @@
 <meta name="theme-color" content="#1e1e2e">
 <title>noteroot</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="manifest" href="/manifest.json">
+<link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="noteroot">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header class="topbar">
   <button id="treebtn" class="btn icon-btn ghost" aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded="true">☰</button>
   <span id="online-dot" class="online-dot" role="status" aria-label="Online"></span>
+  <button id="sync-status" type="button" class="sync-status" data-kind="idle" aria-haspopup="dialog" aria-label="Sync status: All changes synced. Open the list of changes." title="All changes synced."><span class="sync-icon" aria-hidden="true">⟳</span><span id="sync-status-label" class="sync-label" hidden></span></button>
+  <button id="sync-signin" type="button" class="btn small primary sync-signin" hidden>Sign in</button>
+  <span id="sync-live" class="sr-only" role="status" aria-live="polite"></span>
   <span id="brand" class="brand">noteroot<small id="app-version" class="brand-version" hidden></small></span>
   <select id="notebooks" aria-label="Notebook"></select>
   <button id="notebook-lock-btn" class="btn icon-btn ghost" aria-label="Notebook lock" title="Lock this notebook…" hidden>🔓</button>
@@ -90,7 +98,6 @@
         <span id="tags-caret" class="caret">▾</span><span>Tags</span>
       </button>
       <div id="tags-list" class="tags-list" role="list" aria-label="Tags"></div>
-      <button id="dup-open" type="button" class="btn small ghost dup-open">Find near-duplicate notes</button>
     </div>
     <div id="collections-section" class="collections-section sidebar-section" data-sidebar-section="collections" hidden>
       <div class="collections-header">
@@ -117,6 +124,11 @@
   </aside>
   <div id="tree-scrim" class="tree-scrim"></div>
   <div id="content">
+    <div id="update-banner" class="warn storage-banner update-banner" role="status" aria-live="polite" hidden>
+      <span data-update-text>A new version is ready. Reload to use it.</span>
+      <button type="button" class="btn small" data-update-reload>Reload</button>
+      <button type="button" class="btn small ghost" data-update-dismiss>Dismiss</button>
+    </div>
     <div id="storage-banner" class="warn storage-banner" role="status" aria-live="polite" hidden></div>
     <div id="note-bar" class="split-head note-bar" hidden>
       <span id="note-path" class="split-path"></span>
@@ -296,8 +308,6 @@
               <label><input type="radio" name="theme" value="auto" checked><span>Auto (follow system)</span></label>
               <label><input type="radio" name="theme" value="light"><span>Light</span></label>
               <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
-              <label><input type="radio" name="theme" value="solarized-light"><span>Solarized Light</span></label>
-              <label><input type="radio" name="theme" value="solarized-dark"><span>Solarized Dark</span></label>
             </div>
           </div>
           <label class="setting">
@@ -380,6 +390,10 @@
             <span class="setting-label">Lock section order<small>When off, drag a section's title (Daily Notes, Tags, Trash) up or down to reorder it. Pins and the notebook tree always stay put.</small></span>
             <input type="checkbox" data-setting="sidebarSectionsLocked">
           </label>
+          <div class="setting">
+            <div class="setting-label">Hidden folders<small>Comma-separated folder names (not paths) the tree hides at any depth; a folder holding the open note stays. Search, links and the API still see them. Leave empty to show every folder.</small></div>
+            <input type="text" data-setting="hiddenFolders" placeholder="resources, drafts">
+          </div>
           <div id="sidebar-sections-settings" class="sidebar-sections-settings"></div>
           <p class="help-text small">Hiding a section only removes it from the sidebar; its notes, search and links keep working. The choice is saved on the server for your account, so it follows you to other devices. The trash is always shown.</p>
         </section>
@@ -601,6 +615,10 @@
             <input id="import-file" type="file" accept=".gz,.tgz,.zip,.tar,.md,.markdown,.txt,application/gzip,application/x-gzip,application/zip,application/x-zip-compressed,application/x-tar,text/markdown,text/plain" multiple hidden>
           </div>
           <div class="setting">
+            <div class="setting-label">Near-duplicate notes<small>Lists notes whose text is almost identical, such as an accidental copy, so you can review them. It does not find related or linked notes, and it changes nothing.</small></div>
+            <button id="dup-open" type="button" class="btn">Find near-duplicates…</button>
+          </div>
+          <div class="setting">
             <div class="setting-label">Server backup<small>A full snapshot (history and database), kept on the server.</small></div>
             <button id="create-backup" class="btn">Back up now</button>
           </div>
@@ -643,6 +661,12 @@
         <section class="settings-section" id="set-offline">
           <h3>Offline</h3>
           <p class="help-text">A note, its folder tree and the resized images it shows (never the original file) are kept in this browser the first time you open them while online, so they still open read-only without a connection. Writing anything — editing, moving, trashing, locking — needs to be online.</p>
+          <div class="setting" id="install-row" hidden>
+            <div class="setting-label">Install app<small>Use noteroot as its own app, with an icon and a window of its own.</small></div>
+            <button id="install-app" class="btn" aria-label="Install noteroot as an app" hidden>Install…</button>
+            <div id="install-ios-hint" role="status" hidden>On iPhone or iPad, tap Share, then Add to Home Screen.
+              <button type="button" id="install-ios-dismiss" class="btn" aria-label="Dismiss the install hint">Dismiss</button></div>
+          </div>
           <div class="setting">
             <div class="setting-label">Offline copies<small>Notes and images saved in this browser for reading without a connection.</small></div>
             <button id="clear-offline-cache" class="btn">Clear cache</button>
@@ -688,7 +712,7 @@
 
         <section class="settings-section" id="set-integrations">
           <h3>Integrations</h3>
-          <p class="help-text">External services connected to noteroot. Configure each by setting environment variables and restarting the server.</p>
+          <p class="help-text">Connections to external services, configured on the server. Integrations are not plugins: extensions of noteroot itself are under Plugins. Configure each by setting environment variables and restarting the server.</p>
           <dl id="integrations-info" class="info-list">
             <dt>Status</dt><dd class="muted">Loading…</dd>
           </dl>
@@ -724,15 +748,16 @@
 
         <section class="settings-section" id="set-plugins">
           <h3>Plugins</h3>
+          <p class="help-text">Plugins extend noteroot from the inside. Connections to external services (Karakeep, Slink, S3, webhooks) are under Integrations.</p>
           <h4 class="settings-subheading">Front-end plugins</h4>
-          <p class="help-text">Toggle these per notebook. Changes take effect immediately.</p>
+          <p class="help-text">Optional extensions that run in the browser. Toggle them per notebook. Changes take effect immediately.</p>
           <div id="ui-plugins-list" class="plugin-list"></div>
-          <h4 class="settings-subheading settings-subheading--spaced">Lua plugins</h4>
-          <p class="help-text">Lua plugins live in <code>.notebook/plugins/</code> inside the notebook folder.
+          <h4 class="settings-subheading settings-subheading--spaced">Server-side (Lua) plugins</h4>
+          <p class="help-text">Server-side (Lua) plugins run in the server, for this notebook. They live in <code>.notebook/plugins/</code> inside the notebook folder.
             Install by placing a directory there with a <code>plugin.toml</code> manifest and a <code>plugin.lua</code> script.</p>
           <div id="lua-plugins-list" class="plugin-list"></div>
           <div class="setting setting--spaced">
-            <button id="reload-lua-plugins" class="btn">Reload Lua plugins</button>
+            <button id="reload-lua-plugins" class="btn">Reload server-side plugins</button>
           </div>
         </section>
 
@@ -743,6 +768,16 @@
           <p class="help-text"><strong>Upload limit:</strong> a server-wide cap, applied to each notebook separately. It is not set here: put
             <code>NOTEROOT_QUOTA_BYTES=1073741824</code> (1 GiB; <code>0</code> or unset means no limit) in the server's environment — for Docker,
             the <code>environment:</code> list in <code>deploy/compose.yaml</code> — and restart noteroot. Once a notebook is full, uploads are refused.</p>
+          <h4>Object storage location</h4>
+          <p class="help-text">Point NoteRoot at another S3 location. Checking only reads it. Nothing changes until you pick start fresh or attach, and then only after a restart; the previous location is never touched or deleted. Credentials stay in the server's environment.</p>
+          <div id="storage-change-pending" class="help-text" hidden></div>
+          <div class="setting"><div class="setting-label">Endpoint</div><input type="text" id="sc-endpoint" placeholder="https://s3.example.com"></div>
+          <div class="setting"><div class="setting-label">Bucket</div><input type="text" id="sc-bucket"></div>
+          <div class="setting"><div class="setting-label">Region</div><input type="text" id="sc-region" placeholder="us-east-1"></div>
+          <label class="setting switch"><span class="setting-label">Path-style addressing</span><input type="checkbox" id="sc-pathstyle"></label>
+          <div class="setting setting--spaced"><button id="sc-check" class="btn" type="button">Check location</button> <button id="sc-cancel" class="btn" type="button" hidden>Cancel queued change</button></div>
+          <div id="sc-options"></div>
+          <p id="sc-result" class="help-text" role="status"></p>
         </section>
 
         <section class="settings-section" id="set-about">

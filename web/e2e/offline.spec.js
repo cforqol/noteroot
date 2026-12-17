@@ -149,8 +149,8 @@ test('a note opened while online still opens, read-only, after going offline and
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
 
-  // Read-only: the Edit button and the topbar status both say so.
-  await expect(page.locator('#editbtn')).toBeDisabled();
+  // Editing an opened note stays possible (#151); the topbar says we are offline.
+  await expect(page.locator('#editbtn')).toBeEnabled();
   await expect(page.locator('#netstatus')).toContainText('Offline');
 
   await context.setOffline(false);
@@ -174,8 +174,8 @@ test('going offline disables mutating controls; coming back online restores them
 
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-  await expect(page.locator('#editbtn')).toBeDisabled();
-  await expect(page.locator('#new-note')).toBeDisabled();
+  await expect(page.locator('#editbtn')).toBeEnabled(); // editing offline is allowed (#151)
+  await expect(page.locator('#new-note')).toBeEnabled(); // creating queues offline (#152)
 
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -242,8 +242,8 @@ test('a note behind a content lock is never kept for offline reading', async ({ 
   await context.setOffline(true);
   await page.reload();
   await selectNotebookAndWaitForTree(page);
-  await openSecret();
-  await expect(page.locator('#note')).toContainText("You're offline");
+  // Not kept, so it is not listed in the offline tree either (#156).
+  await expect(page.locator('#tree [data-path="secret.md"]')).toHaveCount(0);
   await expect(page.locator('#note')).not.toContainText('for my eyes only');
   await context.setOffline(false);
 });
@@ -270,20 +270,72 @@ test('Reload fetches the open note again and refreshes its offline copy', async 
   await context.setOffline(false);
 });
 
-test('offline, the E shortcut does not open the editor', async ({ page, context }) => {
+test('offline, the E shortcut opens the editor for a note kept on this device (#151)', async ({ page, context }) => {
   await openApp(page);
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
+  await page.waitForTimeout(300);
 
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-  await expect(page.locator('#editbtn')).toBeDisabled();
-  // The shortcut does not go through the disabled button.
   await page.keyboard.press('e');
-  await expect(page.locator('#toast')).toContainText('read-only until you');
-  await expect(page.locator('#editor')).toBeHidden();
-  await expect(page.locator('#note')).toContainText('opened while online');
+  await expect(page.locator('#editor')).toBeVisible();
   await context.setOffline(false);
+});
+
+test('a note edited offline is saved on this device and queued, reopens with the local text, and nothing is lost (#151)', async ({ page, context }) => {
+  // Complete frontmatter, so opening the note does not rewrite it on the server
+  // (the header fix would move the sha under the cached copy the edit starts from).
+  await put('offline-edit.md', '---\nid: 01ABCDEFGHJKMNPQRSTVWXYZ01\ntitle: Offline edit\ncreated: 2026-01-01T00:00\nupdated: 2026-01-01T00:00\n---\n\n# Offline edit\n\nServer text.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="offline-edit.md"]').click();
+  await expect(page.locator('#note')).toContainText('Server text.');
+  await page.waitForTimeout(500); // the service worker and the local copy settle
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.click('#editbtn');
+  await expect(page.locator('#editor')).toBeVisible();
+  await page.fill('#editbody', '# Offline edit\n\nWritten without a connection.\n');
+  await page.click('#savebtn');
+  await expect(page.locator('#savestate')).toContainText('Saved on this device');
+  await expect(page.locator('#banner')).toBeEmpty(); // not a conflict
+  await page.click('#closebtn');
+  await expect(page.locator('#editor')).toBeHidden();
+
+  // Reopening shows the local text, labelled, not the cached server copy.
+  await expect(page.locator('#unsynced-banner')).toContainText('unsynced edit');
+  await expect(page.locator('#note')).toContainText('Written without a connection.');
+  await expect(page.locator('#note')).not.toContainText('Server text.');
+
+  // The update waits in IndexedDB with the sha the edit started from.
+  const readOutbox = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const o = indexedDB.open('noteroot-offline');
+    o.onerror = () => reject(o.error);
+    o.onsuccess = () => {
+      const db = o.result;
+      const r = db.transaction('outbox').objectStore('outbox').getAll();
+      r.onsuccess = () => { db.close(); resolve(r.result.map((x) => ({ type: x.type, slug: x.slug, state: x.state }))); };
+    };
+  }));
+  expect(await readOutbox()).toEqual([{ type: 'update', slug: SLUG, state: 'pending' }]);
+
+  // Back online (#153): the queued update is sent once, with its operation id as
+  // Idempotency-Key, leaves the outbox, and the server now holds the new text.
+  const sent = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().includes('/note?path=offline-edit.md')) sent.push(r.headers());
+  });
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(readOutbox, { timeout: 15000 }).toEqual([]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]['idempotency-key']).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+  expect(sent[0]['if-match']).toMatch(/^"[0-9a-f]{64}"$/);
+  const raw = await (await fetch(`${BASE}/n/${SLUG}/raw?path=offline-edit.md`)).text();
+  expect(raw).toContain('Written without a connection.');
+  await expect(page.locator('#unsynced-banner')).toHaveCount(0); // the formatted view is back
+  await expect(page.locator('#note')).toContainText('Written without a connection.');
 });
 
 test('offline, the second pane is read-only and says why a note is missing', async ({ page, context }) => {
@@ -513,4 +565,66 @@ test('the toolbar Paste converts rich text to Markdown (#286)', async ({ page, c
   await expect(page.locator('#editbody')).toHaveValue(/## Pasted heading/);
   await expect(page.locator('#editbody')).toHaveValue(/\*\*bold\*\* words/);
   await expect(page.locator('#editbody')).not.toHaveValue(/<h2>/);
+});
+
+test('the sync indicator counts an offline edit, the list fits a phone without sideways scrolling, and it returns to idle after the replay (#155)', async ({ page, context }) => {
+  await put('offline-ui.md', '---\nid: 01ABCDEFGHJKMNPQRSTVWXYZ02\ntitle: Offline ui\ncreated: 2026-01-01T00:00\nupdated: 2026-01-01T00:00\n---\n\n# Offline ui\n\nServer text.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="offline-ui.md"]').click();
+  await expect(page.locator('#note')).toContainText('Server text.');
+  await page.waitForTimeout(500);
+  await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'idle');
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.click('#editbtn');
+  await page.fill('#editbody', '# Offline ui\n\nWritten offline.\n');
+  await page.click('#savebtn');
+  await expect(page.locator('#savestate')).toContainText('Saved on this device');
+  await page.click('#closebtn');
+
+  await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'pending');
+  await expect(page.locator('#sync-status-label')).toHaveText('1 pending');
+  await expect(page.locator('#netstatus')).toHaveText('Offline: changes will sync');
+  await expect(page.locator('#sync-live')).toContainText('1 change will sync');
+
+  // The edited note's row carries the unsynced mark, with text for screen readers (QA-1.2).
+  await expect(page.locator('#tree [data-path="offline-ui.md"].unsynced')).toHaveCount(1);
+  await expect(page.locator('#tree [data-path="offline-ui.md"] .sr-only')).toHaveText('(not synced yet)');
+
+  await page.setViewportSize({ width: 375, height: 700 });
+  // The topbar with the indicator and the offline notice fits a phone.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.click('#sync-status');
+  await expect(page.locator('.sync-panel .sync-item')).toHaveCount(1);
+  await expect(page.locator('.sync-panel .sync-item')).toContainText('offline-ui.md');
+  const fits = await page.evaluate(() => {
+    const body = document.querySelector('.sync-panel-body');
+    return body.scrollWidth <= body.clientWidth && document.documentElement.scrollWidth <= window.innerWidth;
+  });
+  expect(fits).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sync-panel')).toHaveCount(0);
+
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'idle', { timeout: 15000 });
+  await expect(page.locator('#tree .node.unsynced')).toHaveCount(0);
+});
+
+test('offline, search looks through the notes kept on this device and says so (#156)', async ({ page, context }) => {
+  await put('zebra.md', '# Zebra notes\n\nA unique zebra paragraph about stripes.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="zebra.md"]').click();
+  await expect(page.locator('#note')).toContainText('unique zebra');
+  await page.waitForTimeout(500); // the local copy is written in the background
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.fill('#q', 'stripes');
+  await page.press('#q', 'Enter');
+  await expect(page.locator('#note .local-search-label')).toHaveText('offline: cached notes only');
+  await expect(page.locator('#note .hit')).toHaveCount(1);
+  await expect(page.locator('#note .hit .hit-title')).toHaveText('Zebra notes');
+  await context.setOffline(false);
 });

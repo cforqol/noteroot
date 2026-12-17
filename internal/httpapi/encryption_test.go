@@ -398,6 +398,7 @@ func TestEncryption_loggingAndRedaction(t *testing.T) {
 	reg := notesFixture(t, map[string]string{"a.md": "x"})
 	cfg := config.Config{DataDir: t.TempDir(), ListenAddr: ":0", LogLevel: "debug", AuthMode: config.AuthNone}
 	srv := New(cfg, slog.New(slog.NewJSONHandler(io.Writer(&encLogWriter{w: &buf}), &slog.HandlerOptions{Level: slog.LevelDebug})), reg)
+	stopBackgroundOnCleanup(t, srv)
 	srv.encParams = fastKDF
 	nb, _ := reg.Get("work")
 	t.Cleanup(func() {
