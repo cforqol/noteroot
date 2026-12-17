@@ -76,7 +76,10 @@ export const MIGRATIONS = {
     db.createObjectStore('tree', { keyPath: 'slug' });
     const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true });
     outbox.createIndex('state', 'state');
-    outbox.createIndex('opId', 'opId', { unique: true }); // the Idempotency-Key must be unique
+    // The Idempotency-Key must be unique. This index was part of v1 from the start
+    // (no build with a v1 schema without it shipped), so there is no migration step
+    // for it; an index added later needs its own version.
+    outbox.createIndex('opId', 'opId', { unique: true });
     db.createObjectStore('conflicts', { keyPath: 'id' });
     const meta = db.createObjectStore('meta', { keyPath: 'name' });
     meta.put({ name: 'schemaVersion', value: 1 });
@@ -145,8 +148,16 @@ function openDb(idb, name, schema) {
         reject(new OfflineStoreUnavailableError('upgrade_failed', e));
       }
     };
-    r.onsuccess = () => resolve(r.result);
-    r.onblocked = () => reject(new OfflineStoreUnavailableError('blocked'));
+    let failed = false;
+    r.onsuccess = () => {
+      // The open succeeded after it was reported blocked (#317): nobody holds this connection.
+      if (failed) r.result.close();
+      else resolve(r.result);
+    };
+    r.onblocked = () => {
+      failed = true;
+      reject(new OfflineStoreUnavailableError('blocked'));
+    };
     r.onerror = () => {
       const e = r.error;
       reject(new OfflineStoreUnavailableError(e?.name === 'VersionError' ? 'newer_schema' : 'open_failed', e));
@@ -178,7 +189,7 @@ export async function openOfflineStore({
     if (pads) await store.importCrashPad(pads, { accept });
   } catch (e) {
     store.close();
-    throw e;
+    throw new OfflineStoreUnavailableError('import_failed', e);
   }
   return store;
 }
@@ -199,7 +210,6 @@ export async function tryOpenOfflineStore(opts = {}) {
   try {
     return await openOfflineStore(opts);
   } catch (e) {
-    if (!(e instanceof OfflineStoreUnavailableError)) throw e;
     (opts.log || defaultLog()).warn('offline storage unavailable', { reason: e.kind });
     opts.onUnavailable?.(e.kind);
     return null;
@@ -350,15 +360,23 @@ function makeStore({ db, codec, now, newId, log }) {
   async function enqueueLocked(op, { note } = {}) {
     if (!OP_TYPES.includes(op?.type)) throw new TypeError(`unknown outbox operation type: ${op?.type}`);
     if (!op.slug) throw new TypeError('an outbox operation needs a notebook slug');
+    if (note && !(note.path ?? op.path)) throw new TypeError('a note copy queued with an operation needs a path');
     const rec = await sealOp({
       ...op, opId: op.opId || newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
     });
     let noteRec = null;
     if (note) noteRec = (await noteRecord(op.slug, note.path ?? op.path, note.fields ?? note)).rec;
-    const seq = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
-      if (noteRec) await req(notes.put(noteRec));
-      return req(outbox.add(rec));
-    });
+    let seq;
+    try {
+      seq = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+        if (noteRec) await req(notes.put(noteRec));
+        return req(outbox.add(rec));
+      });
+    } catch (e) {
+      // The unique opId index refused it: say so with a type, not a raw DOM error (#317).
+      if (e?.name === 'ConstraintError') throw new OfflineStoreError('An operation with that id is queued already.', 'duplicate_op', e);
+      throw e;
+    }
     log.debug('operation queued', { opId: rec.opId, type: rec.type, seq });
     return { seq, opId: rec.opId };
   }
@@ -399,17 +417,22 @@ function makeStore({ db, codec, now, newId, log }) {
 
   async function completeOpLocked(seq, { note } = {}) {
     let noteRec = null;
-    let slug;
     if (note) {
       const cur = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
-      slug = cur?.slug;
-      if (slug) noteRec = (await noteRecord(slug, note.path, note.fields ?? note)).rec;
+      // A completion that names a note copy for an operation that is gone (another
+      // tab finished it) stores nothing: it says so instead of dropping the note quietly (#317).
+      if (!cur) {
+        log.debug('operation to complete is gone, its note copy was not stored', { seq });
+        return false;
+      }
+      noteRec = (await noteRecord(cur.slug, note.path, note.fields ?? note)).rec;
     }
     await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
       if (noteRec) await req(notes.put(noteRec));
       await req(outbox.delete(seq));
     });
     log.debug('operation completed', { seq });
+    return true;
   }
 
   /**

@@ -86,13 +86,55 @@ describe('schema', () => {
     expect(await tryOpenOfflineStore({ indexedDB: null })).toBeNull();
   });
 
-  test('tryOpenOfflineStore opens normally and rethrows other errors', async () => {
+  test('tryOpenOfflineStore opens normally and degrades to null when the crash pad cannot be imported', async () => {
     const s = await tryOpenOfflineStore({ indexedDB: idb, storage: memStorage(), log: quiet });
     expect(await s.schemaVersion()).toBe(1);
     s.close();
     const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
     const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
-    await expect(tryOpenOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toThrow('seal');
+    // A crash pad that cannot be imported is "unavailable", so the app goes on online-only (#317).
+    expect(await tryOpenOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).toBeNull();
+    await expect(openOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toMatchObject({ kind: 'import_failed', cause: expect.objectContaining({ message: 'seal' }) });
+  });
+});
+
+describe('queue edge cases (#317)', () => {
+  test('a note copy queued without a path is refused, not stored with a null path', async () => {
+    const s = await open();
+    await expect(s.enqueue({ type: 'update', slug: 'work' }, { note: { content: 'x' } })).rejects.toThrow('needs a path');
+    expect(await s.listOutbox()).toEqual([]);
+    expect(await s.listNotes('work')).toEqual([]);
+    s.close();
+  });
+
+  test('completing an operation that is gone stores no note copy and says so', async () => {
+    const s = await open();
+    expect(await s.completeOp(999, { note: { path: 'a.md', fields: { content: 'x' } } })).toBe(false);
+    expect(await s.listNotes('work')).toEqual([]);
+    const op = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    expect(await s.completeOp(op.seq, { note: { path: 'a.md', fields: { content: 'done', dirty: false } } })).toBe(true);
+    expect((await s.getNote('work', 'a.md')).content).toBe('done');
+    const op2 = await s.enqueue({ type: 'update', slug: 'work', path: 'b.md' });
+    expect(await s.completeOp(op2.seq)).toBe(true);
+    s.close();
+  });
+
+  test('a duplicate operation id is a typed error, and nothing of the second is stored', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', opId: 'same' });
+    await expect(s.enqueue({ type: 'update', slug: 'work', path: 'b.md', opId: 'same' }, { note: { path: 'b.md', fields: { content: 'x' } } }))
+      .rejects.toMatchObject({ name: 'OfflineStoreError', kind: 'duplicate_op' });
+    expect((await s.listOutbox()).map((o) => o.path)).toEqual(['a.md']);
+    expect(await s.getNote('work', 'b.md')).toBeNull();
+    await expect(s.enqueue({ type: 'update', slug: 'work', path: 'c.md', opId: 'x' }, { note: { path: 'c.md', fields: { content: 'x' } } }).then(() => s.close())).resolves.toBeUndefined();
+  });
+
+  test('an open that succeeds after it was reported blocked closes its connection', async () => {
+    const close = jest.fn();
+    const blocked = { open() { const r = { result: { close } }; setTimeout(() => { r.onblocked(); r.onsuccess(); }); return r; } };
+    await expect(open({ indexedDB: blocked })).rejects.toMatchObject({ kind: 'blocked' });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -423,11 +465,11 @@ describe('concurrency and uniqueness', () => {
     expect(await s.listOutbox()).toHaveLength(1);
   });
 
-  test('a failing crash-pad import closes the connection and rethrows', async () => {
+  test('a failing crash-pad import closes the connection and is reported as unavailable', async () => {
     const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
     const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
     const close = jest.spyOn(IDBDatabase.prototype, 'close');
-    await expect(openOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toThrow('seal');
+    await expect(openOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toMatchObject({ kind: 'import_failed' });
     expect(close).toHaveBeenCalled();
     close.mockRestore();
   });

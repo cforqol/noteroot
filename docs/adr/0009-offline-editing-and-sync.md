@@ -170,6 +170,12 @@ harmless. Local writes from several tabs are IndexedDB transactions on the
 same records; the editor tab compares the record's `updatedAt` before
 overwriting it.
 
+Two tabs can each queue a create of the same path: the write queue is per
+connection, so neither sees the other's operation. That is accepted (#317):
+the first create to reach the server wins, the second gets a 412 on replay and
+is settled by the sync engine as a create-create conflict (a conflict copy,
+see Conflict handling), never as an overwrite.
+
 ### Sync engine rules (#153)
 
 - **Triggers:** `whenOnline`, the connectivity heartbeat (#127), app start,
