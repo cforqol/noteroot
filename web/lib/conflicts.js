@@ -120,7 +120,7 @@ export function createConflictApi({
   // A remote that is gone (404) is not an error here: the text is written as a new note.
   async function currentRemoteSha(slug, path) {
     try {
-      return (await read(slug, path, undefined, { preferLocal: false })).sha;
+      return (await read(slug, path, undefined, { preferLocal: false })).sha ?? null;
     } catch (e) {
       if (e?.status === 404) return undefined;
       throw e;
@@ -185,7 +185,11 @@ export function createConflictApi({
       // The guard is the version the entry was recorded against, not whatever
       // is there at click time; an entry without one reads the current sha.
       const sha = entry.remoteSha || await currentRemoteSha(entry.slug, entry.path);
-      const opts = sha === undefined ? { createOnly: true } : { baseSha: sha, force: !sha };
+      // undefined = the remote is gone (404); any other missing sha is refused, never forced.
+      if (sha !== undefined && !sha) {
+        throw new ConflictError('The server note has no version to guard the overwrite. Reload and try again.', 'no-remote-sha');
+      }
+      const opts = sha === undefined ? { createOnly: true } : { baseSha: sha, force: false };
       await guarded(s, entry, () => save(entry.slug, entry.path, entry.localText, { ...opts, queueOffline: false }));
       await finish(s, entry, 'use-local');
     },

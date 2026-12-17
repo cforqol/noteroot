@@ -147,10 +147,11 @@ describe('the resolution API', () => {
     expect(save).toHaveBeenCalledWith('nb', 'a.md', 'local', { baseSha: 'cur', force: false, queueOffline: false });
   });
 
-  test('useLocal with a remote that has no sha forces the overwrite the user confirmed', async () => {
-    const { api, save } = setup([entryOf({ remoteSha: null })], { read: async () => ({ text: 'r', sha: null }) });
-    await api.useLocal('c1', { confirmed: true });
-    expect(save).toHaveBeenCalledWith('nb', 'a.md', 'local', { baseSha: null, force: true, queueOffline: false });
+  test.each([null, '', undefined])('useLocal refuses, never forces, when an existing remote has no sha (%p)', async (sha) => {
+    const { api, save, store } = setup([entryOf({ remoteSha: null })], { read: async () => ({ text: 'r', sha }) });
+    await expect(api.useLocal('c1', { confirmed: true })).rejects.toMatchObject({ code: 'no-remote-sha' });
+    expect(save).not.toHaveBeenCalled();
+    expect(store.items.size).toBe(1);
   });
 
   test('useLocal on a remote that is gone creates the note again, create-only', async () => {
