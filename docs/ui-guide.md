@@ -825,8 +825,9 @@ those changes are queued the same way and sent in order.
   accepted the action, so a refused lock or a failed sign-out keeps them.
   Signing out is the way to clear a shared browser; an expired session does
   not wipe local data. See the [threat model](threat-model.md).
-- **While offline** the top bar shows an **Offline — edits are saved on this
-  device** badge. 📅 *Today's note* and the
+- **While offline** the top bar shows an offline notice: **Offline: changes
+  will sync** in a notebook whose changes are kept on this device, **Offline:
+  read-only** in one that is locked, encrypted or not checked yet (#155). 📅 *Today's note* and the
   split pane's **Edit** are disabled; **+** (new note) and its ▾ menu work. **Edit** stays on for a note of a
   notebook that is not locked or encrypted and that this browser has checked
   while online (otherwise it explains why not). Saving (autosave, **Done**,
@@ -852,7 +853,8 @@ those changes are queued the same way and sent in order.
   its new place, a deleted one is gone. An item that exists on this device only
   (new, renamed or moved) is shown in *italics* with a small dot, and its
   tooltip says **Not synced yet. It is saved on this device and will sync when
-  you are back online.** Some changes are refused with an explanation instead
+  you are back online.** Screen readers hear the same as "(not synced yet)"
+  after the title. Some changes are refused with an explanation instead
   of being queued: a name that is already taken; moving a folder into itself;
   renaming, moving or deleting a folder while notes in it still have changes
   that are not synced (reconnect so they sync, then try again); changing an
@@ -873,17 +875,50 @@ those changes are queued the same way and sent in order.
   the first edit not yet sent. A note that was changed elsewhere in the
   meantime is not overwritten: its queued edit is kept aside, kept as a
   conflict copy (`<name> (conflict YYYY-MM-DD).md`) next to the current note
-  and listed as an unresolved conflict until it can be resolved (the resolution
-  dialog is a later release, #155); your other edits still
+  and listed as an unresolved conflict until you resolve it (see *Sync status,
+  pending changes and conflicts* below); your other edits still
   go through. Structure changes follow the same rule: a new folder is created
   before the notes made in it, and a folder that cannot be created keeps what is
   inside it waiting. A new note whose name the server already has (made
   elsewhere meanwhile) never overwrites it; yours is saved as a conflict copy.
   A note you deleted offline that was changed elsewhere in the meantime is **not
   deleted**: it stays, and an unresolved conflict offers *delete anyway* or
-  *keep* (again, the dialog is #155). A rename or move whose target now exists,
+  *keep* (see below). A rename or move whose target now exists,
   or whose source is gone, is shown as failed and needs attention. Once
   everything is sent, the tree is refreshed from the server.
+- **Sync status, pending changes and conflicts (#155).** A sync indicator
+  sits in the top bar next to the connectivity dot. It shows just the
+  ⟳ icon when everything is synced, and otherwise one of: **N pending**
+  (also offline), **Syncing…**, **N failed**, **N conflicts**, **Sign in to
+  sync** (with a **Sign in** button next to it), **Other account** (unsynced
+  changes of another account are stored here and are not sent), **Sync
+  paused**, or **Offline**. Failures outrank conflicts, which outrank
+  pending. Its tooltip and accessible name spell the state out, and changes
+  are announced politely to screen readers (counts and states only, never note
+  names or text). Click it to open **Pending changes**:
+  - Each queued change shows its type (*Edit*, *New note*, *Rename*, *Move*,
+    *Delete*, and the folder forms), the note, its age, its state and, when
+    it needs attention, why. **Retry** sends it again now; **Discard** asks
+    first and, for an edit or a new note, has **Keep my text as a new note**
+    ticked by default (saved as `<name> (conflict YYYY-MM-DD).md`; if that
+    cannot be saved nothing is discarded). Discarding an edit also drops the
+    note's other queued edits and its local copy. A change being sent right
+    now cannot be discarded. **Sync now** replays at once. While the account
+    is not confirmed the text is not offered for keeping, and in *Other
+    account* that account's changes and conflicts are not listed.
+  - Each unresolved conflict has **Review**, which opens a dialog with the
+    server's version and your local version side by side (stacked on a phone),
+    read-only. Actions: **Keep both** (the default: nothing changes, both
+    versions stay), **Use local** (your text replaces the server note; asks
+    first), **Use remote** (asks first, with an option to keep your text as a
+    new note instead of the trash), **Dismiss** (clears the entry), and
+    **Close**. For a note you deleted that changed on the server, only the
+    server side is shown, with **Keep note** and **Delete anyway** (asks
+    first; the note goes to the trash). If the server note changed again in
+    the meantime the action is refused and the dialog reopens with the newest
+    text.
+  - Escape or the backdrop closes the list; Tab stays inside it, and focus
+    returns to the indicator.
 - Unlike that badge, which only appears once you're offline, a small
   **connectivity dot** just left of the *noteroot* title in the top bar is
   always visible: green while online, red once the browser/service worker
@@ -928,9 +963,8 @@ those changes are queued the same way and sent in order.
   - Nothing is offered when the app already runs standalone, minimal-ui or
     fullscreen. Offline, an installed app opened on a route the cache lacks
     shows the cached shell.
-- **Planned, not yet available**: sending queued edits when the connection
-  returns, conflict handling, offline create, rename, move and delete
-  ([ADR 0009](adr/0009-offline-editing-and-sync.md), epic #148).
+- Offline editing, replay, conflicts and their resolution are described
+  above ([ADR 0009](adr/0009-offline-editing-and-sync.md), epic #148).
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),

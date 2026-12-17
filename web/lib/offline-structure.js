@@ -42,7 +42,7 @@
 
 import { OfflineError } from './offline.js';
 import {
-  prepareQueue, trackDirty, newId, localStore, writesLog, isConfigured, configGeneration,
+  prepareQueue, trackDirty, notifyOutboxChanged, OUTBOX_CHANGED_EVENT, newId, localStore, writesLog, isConfigured, configGeneration,
 } from './offline-writes.js';
 import { baseName, parentDir, isWithin } from './tree.js';
 
@@ -86,6 +86,9 @@ export class StructureBlockedError extends StructureError {
 const queued = new Set();
 let seen = -1;
 
+// An edit queued by offline-writes also has something to show (its unsynced mark).
+globalThis.addEventListener?.(OUTBOX_CHANGED_EVENT, (e) => { if (e.detail?.slug) queued.add(e.detail.slug); });
+
 /** Whether `overlayTree` may have something to apply for `slug` (cheap, synchronous). */
 export function mayHaveQueuedChanges(slug) {
   return isConfigured() && (seen !== configGeneration() || queued.has(slug));
@@ -122,6 +125,7 @@ async function apply(store, changes) {
   const res = await store.commit(changes);
   if (!res) throw new StructureBusyError();
   queued.add(changes.slug);
+  notifyOutboxChanged();
   return res;
 }
 
@@ -138,6 +142,7 @@ export async function queueCreateNote(slug, path, content) {
     { note: { path, fields: { content, dirty: true, tempId } } },
   );
   queued.add(slug);
+  notifyOutboxChanged();
   trackDirty(slug, path, true);
   writesLog().debug('create queued', { opId });
   return { queued: true, path, sha: null, tempId };
@@ -150,6 +155,7 @@ export async function queueCreateFolder(slug, path) {
   const tempId = newId();
   const { opId } = await store.enqueue({ type: 'create', slug, path, tempId, folder: true });
   queued.add(slug);
+  notifyOutboxChanged();
   writesLog().debug('folder create queued', { opId });
   return { queued: true, path, tempId };
 }

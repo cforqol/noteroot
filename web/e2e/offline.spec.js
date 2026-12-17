@@ -566,3 +566,48 @@ test('the toolbar Paste converts rich text to Markdown (#286)', async ({ page, c
   await expect(page.locator('#editbody')).toHaveValue(/\*\*bold\*\* words/);
   await expect(page.locator('#editbody')).not.toHaveValue(/<h2>/);
 });
+
+test('the sync indicator counts an offline edit, the list fits a phone without sideways scrolling, and it returns to idle after the replay (#155)', async ({ page, context }) => {
+  await put('offline-ui.md', '---\nid: 01ABCDEFGHJKMNPQRSTVWXYZ02\ntitle: Offline ui\ncreated: 2026-01-01T00:00\nupdated: 2026-01-01T00:00\n---\n\n# Offline ui\n\nServer text.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="offline-ui.md"]').click();
+  await expect(page.locator('#note')).toContainText('Server text.');
+  await page.waitForTimeout(500);
+  await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'idle');
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.click('#editbtn');
+  await page.fill('#editbody', '# Offline ui\n\nWritten offline.\n');
+  await page.click('#savebtn');
+  await expect(page.locator('#savestate')).toContainText('Saved on this device');
+  await page.click('#closebtn');
+
+  await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'pending');
+  await expect(page.locator('#sync-status-label')).toHaveText('1 pending');
+  await expect(page.locator('#netstatus')).toHaveText('Offline: changes will sync');
+  await expect(page.locator('#sync-live')).toContainText('1 change will sync');
+
+  // The edited note's row carries the unsynced mark, with text for screen readers (QA-1.2).
+  await expect(page.locator('#tree [data-path="offline-ui.md"].unsynced')).toHaveCount(1);
+  await expect(page.locator('#tree [data-path="offline-ui.md"] .sr-only')).toHaveText('(not synced yet)');
+
+  await page.setViewportSize({ width: 375, height: 700 });
+  // The topbar with the indicator and the offline notice fits a phone.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.click('#sync-status');
+  await expect(page.locator('.sync-panel .sync-item')).toHaveCount(1);
+  await expect(page.locator('.sync-panel .sync-item')).toContainText('offline-ui.md');
+  const fits = await page.evaluate(() => {
+    const body = document.querySelector('.sync-panel-body');
+    return body.scrollWidth <= body.clientWidth && document.documentElement.scrollWidth <= window.innerWidth;
+  });
+  expect(fits).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sync-panel')).toHaveCount(0);
+
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'idle', { timeout: 15000 });
+  await expect(page.locator('#tree .node.unsynced')).toHaveCount(0);
+});

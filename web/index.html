@@ -19,6 +19,9 @@
 <header class="topbar">
   <button id="treebtn" class="btn icon-btn ghost" aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded="true">☰</button>
   <span id="online-dot" class="online-dot" role="status" aria-label="Online"></span>
+  <button id="sync-status" type="button" class="sync-status" data-kind="idle" aria-haspopup="dialog" aria-label="Sync status: All changes synced. Open the list of changes." title="All changes synced."><span class="sync-icon" aria-hidden="true">⟳</span><span id="sync-status-label" class="sync-label" hidden></span></button>
+  <button id="sync-signin" type="button" class="btn small primary sync-signin" hidden>Sign in</button>
+  <span id="sync-live" class="sr-only" role="status" aria-live="polite"></span>
   <span id="brand" class="brand">noteroot<small id="app-version" class="brand-version" hidden></small></span>
   <select id="notebooks" aria-label="Notebook"></select>
   <button id="notebook-lock-btn" class="btn icon-btn ghost" aria-label="Notebook lock" title="Lock this notebook…" hidden>🔓</button>

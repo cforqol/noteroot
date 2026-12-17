@@ -10,6 +10,7 @@ import {
   BACKOFF_BASE_MS, BACKOFF_CAP_MS, RETRY_AFTER_MAX_MS, REPLAY_FINISHED_EVENT,
 } from '../../lib/sync-engine.js';
 import { LOCK_NAME } from '../../lib/sync-lock.js';
+import { OUTBOX_CHANGED_EVENT } from '../../lib/offline-writes.js';
 import {
   createClock, createFakeLocks, createFakeBus, createMemStore, flush,
 } from '../mocks/fake-tabs.js';
@@ -1847,5 +1848,316 @@ describe('structure operations (#152)', () => {
     await engine.start();
     expect(store.copies.get('nb/a.md').dirty).toBeUndefined();
     expect(events[0].outcome).toBe('cleared');
+  });
+});
+
+describe('retry and discard by the user (#155)', () => {
+  const failed = (path, extra = {}) => op(path, { state: 'failed', attempts: 3, nextAttemptAt: 99, lastError: { kind: 'http', status: 400 }, ...extra });
+
+  test('listOps gives the queue in order; with no store it is empty', async () => {
+    const a = setup({ ops: [op('a.md'), op('b.md')] });
+    expect((await a.engine.listOps()).map((o) => o.path)).toEqual(['a.md', 'b.md']);
+    const b = setup({ getStore: async () => null });
+    expect(await b.engine.listOps()).toEqual([]);
+  });
+
+  test('retryOp puts a failed operation back, clears its error and attempts, and sends it at once', async () => {
+    const { engine, store, sends, log: lg } = setup({ ops: [failed('a.md')], online: true });
+    const seen = [];
+    engine.subscribe((s) => seen.push(s.counts.failed));
+    expect(await engine.retryOp(store.outbox[0].seq)).toBe(true);
+    await flush();
+    expect(sends.map((s) => s.path)).toEqual(['a.md']);
+    expect(store.outbox).toEqual([]);
+    expect(seen[0]).toBe(0);
+    expect(engine.getState().counts.total).toBe(0);
+    expect(JSON.stringify(lg.info.mock.calls)).not.toContain('a.md');
+  });
+
+  test('retryOp ignores an operation in flight or gone, and no store', async () => {
+    const { engine, store } = setup({ ops: [op('a.md', { state: 'inflight' })] });
+    expect(await engine.retryOp(store.outbox[0].seq)).toBe(false);
+    expect(await engine.retryOp(999)).toBe(false);
+    expect(await setup({ getStore: async () => null }).engine.retryOp(1)).toBe(false);
+  });
+
+  test('retryOp is false when the operation vanished between the read and the change', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')] });
+    store.updateOp = async () => null;
+    expect(await engine.retryOp(store.outbox[0].seq)).toBe(false);
+  });
+
+  test('retryOp offline keeps it queued as pending, for when the connection returns', async () => {
+    const { engine, store, sends } = setup({ ops: [failed('a.md')], online: false });
+    expect(await engine.retryOp(store.outbox[0].seq)).toBe(true);
+    expect(sends).toEqual([]);
+    expect(store.outbox[0]).toMatchObject({ state: 'pending', attempts: 0, nextAttemptAt: 0 });
+    expect(store.outbox[0].lastError).toBeUndefined();
+    expect(engine.getState()).toMatchObject({ state: 'offline', counts: { pending: 1, failed: 0 } });
+  });
+
+  test('discardOp removes the operation and its local copy, and notes held back behind it go on', async () => {
+    const { engine, store, sends } = setup({ ops: [failed('a.md'), op('b.md')], notes: Object.fromEntries([note('a.md'), note('b.md')]) });
+    expect(await engine.discardOp(store.outbox[0].seq)).toBe(true);
+    await flush();
+    expect(store.copies.has('nb/a.md')).toBe(false);
+    expect(store.outbox).toEqual([]);
+    expect(sends.map((s) => s.path)).toEqual(['b.md']);
+  });
+
+  test('discardOp hands the local text to keep() first, and removes nothing when keep fails', async () => {
+    const { engine, store, log: lg } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'my words' } } });
+    const seq = store.outbox[0].seq;
+    const keep = jest.fn(async () => { throw new Error('no space'); });
+    await expect(engine.discardOp(seq, { keep })).rejects.toThrow('no space');
+    expect(keep).toHaveBeenCalledWith({ slug: 'nb', path: 'a.md', type: 'update', text: 'my words' });
+    expect(store.outbox).toHaveLength(1);
+    const ok = jest.fn(async () => {});
+    expect(await engine.discardOp(seq, { keep: ok })).toBe(true);
+    expect(store.outbox).toEqual([]);
+    expect(JSON.stringify(lg.info.mock.calls)).not.toContain('my words');
+  });
+
+  test('keep() gets no text for a structure change, a folder, or a copy that is gone', async () => {
+    const { engine, store } = setup({
+      ops: [failed('a.md', { type: 'delete' }), failed('f', { type: 'create', folder: true }), failed('c.md')],
+      notes: {},
+    });
+    const keep = jest.fn(async () => {});
+    for (const o of [...store.outbox]) await engine.discardOp(o.seq, { keep });
+    expect(keep.mock.calls.map(([x]) => [x.type, x.text])).toEqual([['delete', null], ['create', null], ['update', null]]);
+  });
+
+  test('discardOp refuses an operation in flight, one that is gone, a busy answer, and no store', async () => {
+    const { engine, store } = setup({ ops: [op('a.md', { state: 'inflight' }), failed('b.md')] });
+    expect(await engine.discardOp(store.outbox[0].seq)).toBe(false);
+    expect(await engine.discardOp(999)).toBe(false);
+    store.discardOutcome = 'busy';
+    expect(await engine.discardOp(store.outbox[1].seq)).toBe(false);
+    store.discardOutcome = null;
+    const gone = store.outbox[1].seq;
+    const real = store.discardOp;
+    store.discardOp = async () => null;
+    expect(await engine.discardOp(gone)).toBe(false);
+    store.discardOp = real;
+    expect(await setup({ getStore: async () => null }).engine.discardOp(1)).toBe(false);
+  });
+
+  test('after destroy the counts are not touched', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')] });
+    engine.destroy();
+    expect(await engine.discardOp(store.outbox[0].seq)).toBe(true);
+  });
+});
+
+describe('operations queued outside a run (#155)', () => {
+  test('the counts follow the queue when an edit is queued offline, and other tabs are told', async () => {
+    const hub = createFakeBus();
+    const a = setup({ online: false, hub });
+    const b = setup({ online: false, hub, store: a.store });
+    const seen = [];
+    a.engine.subscribe((s) => seen.push(s.counts.pending));
+    a.store.outbox.push({ seq: 1, opId: 'x', type: 'update', slug: 'nb', path: 'a.md', state: 'pending', attempts: 0, nextAttemptAt: 0 });
+    a.store.outbox.push({ seq: 2, opId: 'y', type: 'update', slug: 'nb', path: 'b.md', state: 'pending', attempts: 0, nextAttemptAt: 0 });
+    a.target.dispatchEvent(new CustomEvent(OUTBOX_CHANGED_EVENT));
+    await flush();
+    expect(a.engine.getState()).toMatchObject({ state: 'offline', counts: { pending: 2, total: 2 } });
+    expect(seen).toContain(2);
+    expect(b.engine.getState().counts.pending).toBe(2);
+  });
+
+  test('no store, a failing store and a destroyed engine are quiet', async () => {
+    const none = setup({ getStore: async () => null });
+    none.target.dispatchEvent(new CustomEvent(OUTBOX_CHANGED_EVENT));
+    await flush();
+    expect(none.engine.getState().counts.total).toBe(0);
+    const bad = setup({ ops: [op('a.md')] });
+    bad.store.failNext = 'listOutbox';
+    bad.target.dispatchEvent(new CustomEvent(OUTBOX_CHANGED_EVENT));
+    await flush();
+    expect(bad.log.warn).toHaveBeenCalledWith('could not count operations', { error: 'Error' });
+    const gone = setup({ ops: [op('a.md')] });
+    gone.engine.destroy();
+    gone.target.dispatchEvent(new CustomEvent(OUTBOX_CHANGED_EVENT));
+    await flush();
+    expect(gone.engine.getState().counts.total).toBe(0);
+  });
+});
+
+describe('discard ordering and the account guard (#155 QA)', () => {
+  const failed = (path, extra = {}) => op(path, { state: 'failed', lastError: { kind: 'http', status: 400 }, ...extra });
+  const mismatch = async () => {
+    const s = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'alice words' } }, getIdentity: async () => 'bob' });
+    s.store.owner = 'alice';
+    await s.engine.start();
+    expect(s.engine.getState().state).toBe('account-mismatch');
+    return s;
+  };
+
+  test('in account-mismatch the other account\'s operations are not listed, retried or discarded, and no text is kept', async () => {
+    const { engine, store } = await mismatch();
+    const keep = jest.fn(async () => {});
+    expect(await engine.listOps()).toEqual([]);
+    expect(await engine.retryOp(store.outbox[0].seq)).toBe(false);
+    expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
+    expect(await engine.discardOp(store.outbox[0].seq)).toBe(false);
+    expect(keep).not.toHaveBeenCalled();
+    expect(store.outbox).toHaveLength(1);
+    expect(engine.canKeepText()).toBe(false);
+  });
+
+  test('while the session cannot be read, text is not kept (a plain discard still works)', async () => {
+    const s = setup({ ops: [failed('a.md'), failed('b.md')], getIdentity: async () => { throw new Error('offline'); } });
+    await s.engine.start();
+    expect(s.engine.canKeepText()).toBe(false);
+    const keep = jest.fn(async () => {});
+    await expect(s.engine.discardOp(s.store.outbox[0].seq, { keep })).rejects.toThrow(/cannot be kept/);
+    expect(keep).not.toHaveBeenCalled();
+    expect(s.store.outbox).toHaveLength(2);
+    expect(await s.engine.discardOp(s.store.outbox[0].seq)).toBe(true);
+  });
+
+  test('keep runs while the operation is held back, and the operation is removed after it', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'my words' } } });
+    const seq = store.outbox[0].seq;
+    let during;
+    const keep = async () => { during = store.outbox[0].state; };
+    expect(await engine.discardOp(seq, { keep })).toBe(true);
+    expect(during).toBe('paused');
+    expect(store.calls.indexOf('holdOp')).toBeLessThan(store.calls.indexOf('discardOp'));
+  });
+
+  test('an operation that went in flight is refused before anything is kept', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'x' } } });
+    store.holdOutcome = 'busy';
+    const keep = jest.fn(async () => {});
+    expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
+    expect(keep).not.toHaveBeenCalled();
+    store.holdOutcome = null;
+    const real = store.holdOp;
+    store.holdOp = async () => null;
+    expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
+    store.holdOp = real;
+  });
+
+  test('a failing keep puts the operation back as it was', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'x' } } });
+    await expect(engine.discardOp(store.outbox[0].seq, { keep: async () => { throw new Error('full'); } })).rejects.toThrow('full');
+    expect(store.outbox[0].state).toBe('failed');
+  });
+
+  test('text typed while it was being kept is not thrown away: the operation stays', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'first' } } });
+    const keep = async () => { store.copies.set('nb/a.md', { content: 'typed meanwhile' }); };
+    await expect(engine.discardOp(store.outbox[0].seq, { keep })).rejects.toThrow(/changed while/);
+    expect(store.outbox).toHaveLength(1);
+    expect(store.outbox[0].state).toBe('failed');
+    expect(store.copies.get('nb/a.md').content).toBe('typed meanwhile');
+  });
+
+  test('keep for a change without text (a delete) needs no text check; a vanished operation answers false', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md', { type: 'delete' })] });
+    const seq = store.outbox[0].seq;
+    const keep = jest.fn(async () => {});
+    expect(await engine.discardOp(seq, { keep })).toBe(true);
+    expect(keep).toHaveBeenCalledWith(expect.objectContaining({ text: null }));
+    const t = setup({ ops: [failed('b.md')], notes: { 'nb/b.md': { content: 'x' } } });
+    t.store.discardOp = async () => null;
+    expect(await t.engine.discardOp(t.store.outbox[0].seq, { keep: async () => {} })).toBe(false);
+  });
+});
+
+describe('discard ordering and accounts (#155 QA)', () => {
+  const failed = (path, extra = {}) => op(path, { state: 'failed', lastError: { kind: 'http', status: 400 }, ...extra });
+
+  async function mismatch() {
+    const s = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'alice text' } }, getIdentity: async () => 'bob' });
+    s.store.owner = 'alice';
+    await s.engine.start();
+    expect(s.engine.getState().state).toBe('account-mismatch');
+    return s;
+  }
+
+  test('in account-mismatch nothing is listed, retried, discarded or kept; createNote-style keep is never called', async () => {
+    const s = await mismatch();
+    const seq = s.store.outbox[0].seq;
+    const keep = jest.fn(async () => {});
+    expect(await s.engine.listOps()).toEqual([]);
+    expect(s.engine.canKeepText()).toBe(false);
+    expect(await s.engine.retryOp(seq)).toBe(false);
+    expect(await s.engine.discardOp(seq, { keep })).toBe(false);
+    expect(await s.engine.discardOp(seq)).toBe(false);
+    expect(keep).not.toHaveBeenCalled();
+    expect(s.store.outbox).toHaveLength(1);
+    expect(s.store.outbox[0].state).toBe('failed');
+  });
+
+  test('while the session cannot be read, keeping the text is refused but discarding without it works', async () => {
+    const s = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 't' } }, getIdentity: async () => { throw new Error('offline'); } });
+    await s.engine.start();
+    expect(s.engine.canKeepText()).toBe(false);
+    const keep = jest.fn(async () => {});
+    await expect(s.engine.discardOp(s.store.outbox[0].seq, { keep })).rejects.toThrow(/cannot be kept/);
+    expect(keep).not.toHaveBeenCalled();
+    expect(s.store.outbox).toHaveLength(1);
+    expect(await s.engine.discardOp(s.store.outbox[0].seq)).toBe(true);
+    expect(s.engine.canKeepText()).toBe(false);
+  });
+
+  test('keep is allowed in the normal state', async () => {
+    const { engine } = setup();
+    expect(engine.canKeepText()).toBe(true);
+  });
+
+  test('the operation is held back while its text is kept, and removed only after', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'mine' } } });
+    const seq = store.outbox[0].seq;
+    let stateDuringKeep;
+    const keep = async () => { stateDuringKeep = store.outbox[0].state; };
+    expect(await engine.discardOp(seq, { keep })).toBe(true);
+    expect(stateDuringKeep).toBe('paused');
+    expect(store.outbox).toEqual([]);
+    expect(store.calls.indexOf('holdOp')).toBeLessThan(store.calls.indexOf('discardOp'));
+  });
+
+  test('when keeping fails the operation goes back to the state it had', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'mine' } } });
+    await expect(engine.discardOp(store.outbox[0].seq, { keep: async () => { throw new Error('full'); } })).rejects.toThrow('full');
+    expect(store.outbox[0].state).toBe('failed');
+  });
+
+  test('when the note was edited while its text was kept, nothing is removed and the user is told', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'mine' } } });
+    const keep = async () => { store.copies.set('nb/a.md', { content: 'typed meanwhile' }); };
+    await expect(engine.discardOp(store.outbox[0].seq, { keep })).rejects.toThrow(/changed while/);
+    expect(store.outbox).toHaveLength(1);
+    expect(store.outbox[0].state).toBe('failed');
+    expect(store.copies.get('nb/a.md').content).toBe('typed meanwhile');
+  });
+
+  test('an operation that started sending (or is gone) before it could be held is left alone, nothing is kept', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'mine' } } });
+    const keep = jest.fn(async () => {});
+    store.holdOutcome = 'busy';
+    expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
+    store.holdOutcome = null;
+    const real = store.holdOp;
+    store.holdOp = async () => null;
+    expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
+    store.holdOp = real;
+    expect(keep).not.toHaveBeenCalled();
+  });
+
+  test('keeping a change without text (a delete) holds and removes it, with no expected text', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md', { type: 'delete' })] });
+    const keep = jest.fn(async () => {});
+    expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(true);
+    expect(keep).toHaveBeenCalledWith(expect.objectContaining({ text: null }));
+  });
+
+  test('the operation vanished while kept: false', async () => {
+    const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'mine' } } });
+    const keep = async () => { store.clearAll(); };
+    expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
   });
 });

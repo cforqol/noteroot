@@ -159,6 +159,31 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
       calls.push('completeUpdate');
       return { requeued: false };
     },
+    discardOutcome: null, // 'busy' | null to force what discardOp answers
+    holdOutcome: null, // 'busy' to force what holdOp answers
+    async holdOp(s) {
+      const o = outbox.find((x) => x.seq === s);
+      if (!o) return null;
+      if (store.holdOutcome === 'busy') return 'busy';
+      const previous = o.state;
+      o.state = 'paused';
+      calls.push('holdOp');
+      return { previous };
+    },
+    async discardOp(s, { expectText } = {}) {
+      const o = outbox.find((x) => x.seq === s);
+      if (!o) return null;
+      if (store.discardOutcome === 'busy') return 'busy';
+      if (expectText !== undefined && copies.get(`${o.slug}/${o.path}`)?.content !== expectText) return 'changed';
+      const text = !o.folder && (o.type === 'update' || o.type === 'create');
+      const before = outbox.length;
+      for (let i = outbox.length - 1; i >= 0; i--) {
+        if (outbox[i].seq === s || (text && outbox[i].type === 'update' && outbox[i].slug === o.slug && outbox[i].path === o.path)) outbox.splice(i, 1);
+      }
+      if (text) copies.delete(`${o.slug}/${o.path}`);
+      calls.push('discardOp');
+      return { removed: before - outbox.length };
+    },
     async completeOp(s) {
       const i = outbox.findIndex((x) => x.seq === s);
       if (i >= 0) outbox.splice(i, 1);

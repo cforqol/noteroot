@@ -72,6 +72,7 @@
 import { isOnline as defaultIsOnline, whenOnline as defaultWhenOnline, onOfflineChange as defaultOnOfflineChange } from './offline.js';
 import { replayUpdate, replayCreate, replayStructure, getSource } from './notes-api.js';
 import { saveConflictCopy, conflictDate, CONFLICTS_CHANGED_EVENT } from './conflicts.js';
+import { OUTBOX_CHANGED_EVENT } from './offline-writes.js';
 import { createRunLock } from './sync-lock.js';
 import { isValidId, readFrontmatter, normalizeNote } from './frontmatter.js';
 import { isWithin } from './tree.js';
@@ -735,6 +736,109 @@ export function createSyncEngine({
     return active;
   }
 
+  // --- the user's say over single operations (#155) ---
+
+  /** The queued operations in order, for the pending-changes list (they carry paths: UI only, never logs). */
+  async function listOps() {
+    // Another account's queued changes are neither shown nor acted on (#155, ADR 0009 "Accounts").
+    if (halt === 'account-mismatch') return [];
+    const store = await getStore();
+    return store ? store.listOutbox() : [];
+  }
+
+  /**
+   * Whether the text of a discarded change may be saved as a new note: that
+   * writes to the signed-in account, so only when the changes are known to be
+   * its own (not in another account's state, not while the session is unread).
+   */
+  function canKeepText() {
+    return halt !== 'account-mismatch' && !identityPending;
+  }
+
+  /** Re-count after the queue changed outside a run (queued, retried, discarded). */
+  async function recount(store) {
+    if (destroyed) return;
+    const ops = await store.listOutbox();
+    conflictCount = await store.countConflicts();
+    setCounts(ops);
+    if (!localRunning) scheduleRetry(ops);
+  }
+
+  async function countNow() {
+    const store = await getStore();
+    if (store) await recount(store);
+  }
+
+  /**
+   * Put an operation that needs attention (failed, a retry waiting out its
+   * backoff) back in the queue and send it now. Not one being sent.
+   * Resolves to true when it was queued again, false when it is gone or in flight.
+   */
+  async function retryOp(seq) {
+    if (halt === 'account-mismatch') return false;
+    const store = await getStore();
+    if (!store) return false;
+    const op = (await store.listOutbox()).find((o) => o.seq === seq);
+    if (!op || op.state === 'inflight') return false;
+    const next = await store.updateOp(seq, { state: 'pending', attempts: 0, nextAttemptAt: 0, lastError: undefined });
+    if (!next) return false;
+    log.info('operation queued again by the user', { opId: op.opId, type: op.type });
+    await recount(store);
+    requestRun('retry-op', { force: true });
+    return true;
+  }
+
+  /**
+   * Remove an operation the user gave up on. `keep({slug, path, type, text})`
+   * runs first (`text` is the local text of an edit or new note, else null) so
+   * the caller can save it as a new note. Order: the operation is held back
+   * (`paused`, so no replay sends it meanwhile), then kept, then removed only if
+   * the note still holds the text that was kept. When keeping fails, or the note
+   * changed meanwhile, the operation goes back to its state and nothing is
+   * removed. Resolves to true when removed, false when it is gone or in flight;
+   * it throws when asked to keep text while that is not allowed (`canKeepText`).
+   */
+  async function discardOp(seq, { keep } = {}) {
+    if (halt === 'account-mismatch') return false;
+    const store = await getStore();
+    if (!store) return false;
+    const op = (await store.listOutbox()).find((o) => o.seq === seq);
+    if (!op || op.state === 'inflight') return false;
+    let res;
+    if (keep) {
+      if (!canKeepText()) throw new Error('The text cannot be kept as a new note until the account is confirmed. Discard without keeping it, or try again when you are online.');
+      const hasText = !op.folder && (op.type === 'update' || op.type === 'create');
+      const copy = hasText ? await store.getNote(op.slug, op.path) : null;
+      const text = typeof copy?.content === 'string' ? copy.content : null;
+      const held = await store.holdOp(seq);
+      if (!held || held === 'busy') return false;
+      const restore = async () => {
+        await store.updateOp(seq, { state: held.previous });
+        await recount(store);
+        requestRun('discard-op');
+      };
+      try {
+        await keep({ slug: op.slug, path: op.path, type: op.type, text });
+        res = await store.discardOp(seq, text === null ? {} : { expectText: text });
+      } catch (e) {
+        await restore();
+        throw e;
+      }
+      if (res === 'changed') {
+        await restore();
+        throw new Error('The note changed while its text was being kept. Look at it again before discarding.');
+      }
+    } else {
+      res = await store.discardOp(seq);
+    }
+    if (!res || res === 'busy') return false;
+    log.info('operation discarded by the user', { opId: op.opId, type: op.type, removed: res.removed });
+    await recount(store);
+    // Notes held back behind the discarded one can go on now.
+    requestRun('discard-op');
+    return true;
+  }
+
   // --- control ---
 
   function applyPause() {
@@ -813,6 +917,9 @@ export function createSyncEngine({
   bus?.subscribe(onMessage);
   const onConflictsChanged = () => refreshConflicts().catch((e) => log.warn('could not count conflicts', { error: e?.name }));
   target.addEventListener(CONFLICTS_CHANGED_EVENT, onConflictsChanged);
+  // Operations queued while no run is going (offline edits) change the counts the status shows (#155).
+  const onOutboxChanged = () => countNow().catch((e) => log.warn('could not count operations', { error: e?.name }));
+  target.addEventListener(OUTBOX_CHANGED_EVENT, onOutboxChanged);
   const offConnectivity = onOfflineChange((online) => {
     if (!online) parkUntilOnline();
     else if (identityPending) {
@@ -834,6 +941,10 @@ export function createSyncEngine({
     /** App start: replay what an earlier session left queued. */
     start: () => requestRun('start'),
     replayNow,
+    listOps,
+    canKeepText,
+    retryOp,
+    discardOp,
     pause,
     resume,
     stop,
@@ -851,6 +962,7 @@ export function createSyncEngine({
       cancelIdentityRetry?.();
       offConnectivity();
       target.removeEventListener(CONFLICTS_CHANGED_EVENT, onConflictsChanged);
+      target.removeEventListener(OUTBOX_CHANGED_EVENT, onOutboxChanged);
       lock.destroy();
       if (channel) {
         channel.onmessage = null;

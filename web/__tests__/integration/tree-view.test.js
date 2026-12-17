@@ -216,6 +216,9 @@ test('items that exist only on this device are marked unsynced (#152)', () => {
   expect(el.querySelector('[data-path="new/n.md"]').title).toMatch(/Not synced yet/);
   expect(el.querySelector('[data-path="old.md"]').classList.contains('unsynced')).toBe(false);
   expect(el.querySelector('[data-path="old.md"]').title).toBe('');
+  // Screen readers get the same fact as the dot gives sighted users.
+  expect(el.querySelector('[data-path="new/n.md"] .sr-only').textContent).toBe(' (not synced yet)');
+  expect(el.querySelector('[data-path="old.md"] .sr-only')).toBeNull();
 });
 
 test('marks the split pane note and multi-selected notes', () => {

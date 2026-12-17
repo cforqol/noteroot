@@ -515,6 +515,14 @@ describe('the local tree', () => {
     expect(mayHaveQueuedChanges('work')).toBe(false);
   });
 
+  test('an edit queued by queueUpdate marks its notebook as having changes to overlay (the unsynced mark, #155)', async () => {
+    await overlayTree('work', tree());
+    expect(mayHaveQueuedChanges('work')).toBe(false);
+    await queueUpdate('work', 'a.md', 'edited', 's');
+    expect(mayHaveQueuedChanges('work')).toBe(true);
+    expect(mayHaveQueuedChanges('other')).toBe(false);
+  });
+
   test('queued folder changes make a notebook worth asking about too', async () => {
     await overlayTree('work', tree());
     await queueCreateFolder('work', 'f');

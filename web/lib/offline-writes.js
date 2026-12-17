@@ -34,6 +34,10 @@ export const PLAIN_MARKER_KEY = 'nr.offline.plain';
 /** Shown where an offline edit is refused because the notebook was never checked. */
 export const UNKNOWN_PROTECTION_MESSAGE = 'This notebook has not been checked for a lock or encryption on this device yet, so changes cannot be kept offline. Open it again when you are back online.';
 
+/** Fired on window when operations were queued outside a replay: the sync status recounts (#155). */
+export const OUTBOX_CHANGED_EVENT = 'nr:outbox-changed';
+export const notifyOutboxChanged = (slug) => globalThis.dispatchEvent(new CustomEvent(OUTBOX_CHANGED_EVENT, { detail: { slug } }));
+
 /** Result of a save that was kept on this device instead of being sent. */
 export const queuedResult = (path) => ({ queued: true, path, sha: null });
 
@@ -309,6 +313,7 @@ export async function queueUpdate(slug, path, content, baseSha) {
       { note: { path, fields: { content, dirty: true, ...sha } } },
     );
     cfg.log.debug('update queued', { opId });
+    notifyOutboxChanged(slug);
   }
   dirty.add(keyOf(slug, path));
   return queuedResult(path);

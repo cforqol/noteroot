@@ -300,6 +300,10 @@ export function renderTree(container, root, ctx = {}, doc = document) {
     if (!node.unsynced) return;
     main.classList.add('unsynced');
     main.title = 'Not synced yet. It is saved on this device and will sync when you are back online.';
+    const sr = doc.createElement('span');
+    sr.className = 'sr-only';
+    sr.textContent = ' (not synced yet)';
+    main.append(sr);
   };
 
   const menuButton = (node) => {

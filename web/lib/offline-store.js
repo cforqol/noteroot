@@ -507,6 +507,71 @@ function makeStore({ db, codec, now, newId, log }) {
     return { added: added.map((r, i) => ({ seq: seqs[i], opId: r.opId })) };
   }
 
+  /**
+   * Take an operation out of the replay's reach before it is discarded
+   * (#155): it becomes `paused`, which the engine never sends, so keeping its
+   * text elsewhere cannot race a send. Resolves to `{previous}` (its state
+   * before), `'busy'` when it is in flight, or null when it is gone.
+   */
+  function holdOp(seq) {
+    return serial(async () => {
+      const outcome = await run(['outbox'], 'readwrite', async ({ outbox }) => {
+        const cur = await req(outbox.get(seq));
+        if (!cur) return null;
+        if (cur.state === 'inflight') return 'busy';
+        await req(outbox.put({ ...cur, state: 'paused' }));
+        return { previous: cur.state };
+      });
+      return outcome;
+    });
+  }
+
+  /**
+   * Drop a queued operation the user gave up on (#155). Not one in flight
+   * (`'busy'`: a replay is sending it). An edit or a new note takes its
+   * note's other queued edits and the local copy with it (the copy is the
+   * text they would send); a new note also takes the renames, moves and
+   * deletes queued after it (they would fail without it). Other operations
+   * only leave the queue. `expectText`: the local text the caller kept
+   * elsewhere; when the copy holds other text now nothing is removed
+   * (`'changed'`). Resolves to `{removed}` (operations dropped), `'busy'`,
+   * `'changed'`, or null when it is gone.
+   */
+  function discardOp(seq, { expectText } = {}) {
+    return serial(() => discardOpLocked(seq, { expectText }));
+  }
+
+  const DEPENDENT_TYPES = new Set(['rename', 'move', 'delete']);
+
+  async function discardOpLocked(seq, { expectText } = {}) {
+    const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
+    if (!raw) return null;
+    if (raw.state === 'inflight') return 'busy';
+    const op = await decodeOp(raw);
+    const text = !op.folder && (op.type === 'update' || op.type === 'create');
+    const related = text
+      ? (await listOutbox()).filter((o) => o.seq !== seq && o.slug === op.slug && o.path === op.path
+        && (o.type === 'update' || (op.type === 'create' && DEPENDENT_TYPES.has(o.type))))
+      : [];
+    if (related.some((o) => o.state === 'inflight')) return 'busy';
+    const gone = [op, ...related];
+    const note = text ? await findNote(op.slug, op.path) : null;
+    if (note && expectText !== undefined && note.content !== expectText) return 'changed';
+    const done = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+      // Another tab may have started sending one of them since they were read.
+      for (const o of gone) {
+        const cur = await req(outbox.get(o.seq));
+        if (cur?.state === 'inflight' || (o.seq === seq && !cur)) return false;
+      }
+      for (const o of gone) await req(outbox.delete(o.seq));
+      if (note) await req(notes.delete(note.id));
+      return true;
+    });
+    if (!done) return 'busy';
+    log.debug('operation discarded', { seq, removed: gone.length });
+    return { removed: gone.length };
+  }
+
   /** Unresolved conflicts (#154), oldest first; `slug` limits them to one notebook. */
   async function listConflicts(slug) {
     const raw = await run(['conflicts'], 'readonly', ({ conflicts }) => req(conflicts.getAll()));
@@ -737,7 +802,7 @@ function makeStore({ db, codec, now, newId, log }) {
 
   return {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
-    enqueue, listOutbox, updateOp, completeOp, completeUpdate, commit,
+    enqueue, listOutbox, updateOp, holdOp, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
     close: () => db.close(),

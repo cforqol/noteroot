@@ -84,7 +84,7 @@ import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import {
-  excludeScope, releaseScope, resetExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
+  excludeScope, releaseScope, resetExclusions, onExclusionChange, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
 } from '/lib/offline-policy.js';
 import {
@@ -92,6 +92,9 @@ import {
 } from '/lib/offline-writes.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { createSyncEngine } from '/lib/sync-engine.js';
+import { createConflictApi } from '/lib/conflicts.js';
+import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
+import { createSyncPanel } from '/lib/sync-panel.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, isIntegrationUsable, integrationHealth, logIntegrationBlocked, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
@@ -318,6 +321,35 @@ syncEngine.subscribe((state) => {
   if (mismatch) promptAboutOtherAccount();
   else if (wasAccountMismatch) accountPromptShown = false;
   wasAccountMismatch = mismatch;
+});
+
+// Conflicts (#154) and the sync indicator, the pending-changes list and the
+// conflict dialog (#155). The logic is in lib/sync-status.js and lib/sync-panel.js.
+const conflictApi = createConflictApi({ getStore: localStore });
+const syncPanel = createSyncPanel({
+  engine: syncEngine,
+  conflicts: conflictApi,
+  createNote: (s, p, text) => notesApi.createNote(s, p, text),
+  signIn: () => loginGate(),
+  toast: (msg, isError) => toast(msg, isError),
+  onChanged: () => { refreshTree().catch((e) => console.warn("[sync] could not refresh the tree", e?.name)); },
+});
+const syncIndicator = bindStatusIndicator({
+  button: $("sync-status"), label: $("sync-status-label"), live: $("sync-live"), signIn: $("sync-signin"),
+});
+const renderSyncStatus = () => syncIndicator.render(statusModel(syncEngine.getState()));
+renderSyncStatus();
+syncEngine.subscribe(renderSyncStatus);
+$("sync-status")?.addEventListener("click", () => syncPanel.open());
+$("sync-signin")?.addEventListener("click", () => loginGate());
+// A change queued offline shows its unsynced mark in the tree (#152, #155).
+const refreshTreeSoon = debounce(() => {
+  refreshTree().catch((e) => console.warn("[sync] could not refresh the tree after queueing", e?.name));
+}, 150);
+window.addEventListener("nr:outbox-changed", refreshTreeSoon);
+// A resolved conflict adds, keeps or removes a conflict copy in the tree.
+window.addEventListener("nr:conflicts-changed", () => {
+  refreshTree().catch((e) => console.warn("[sync] could not refresh the tree after a conflict", e?.name));
 });
 
 // After a sign-in (login form, or coming back to the tab after signing in
@@ -3339,6 +3371,7 @@ async function loadTree(s) {
   $("splitbtn").setAttribute("aria-pressed", "false");
   cancelCacheJob(); // a running cache-all belongs to the notebook being left
   slug = s;
+  applyOfflineUI(); // the offline notice depends on the notebook
   setLastNotebook(s); // #115: reopen this notebook on the next visit
   // Learn (and remember) that this notebook is neither locked nor encrypted,
   // so edits made later without a connection may be kept (#151). Not awaited.
@@ -9205,10 +9238,11 @@ function updateNetStatus() {
   const el = $("netstatus");
   if (!el) return;
   const online = isOnline();
+  const notice = offlineNotice({ online, excluded: !!slug && offlineEditBlock(slug) !== null });
   el.hidden = online;
-  el.dataset.state = online ? "online" : "offline";
-  el.textContent = online ? "" : "Offline — edits are saved on this device";
-  el.title = online ? "" : OFFLINE_WRITE_MESSAGE;
+  el.dataset.state = notice.state;
+  el.textContent = notice.text;
+  el.title = notice.title;
 }
 
 // Persistent green/red connectivity dot by the app title (#119),
@@ -9220,7 +9254,7 @@ function updateOnlineDot() {
   if (!el) return;
   const online = isOnline();
   el.setAttribute("aria-label", online ? "Online" : "Offline");
-  el.title = online ? "Online" : OFFLINE_WRITE_MESSAGE;
+  el.title = online ? "Online" : offlineNotice({ online, excluded: !!slug && offlineEditBlock(slug) !== null }).title;
 }
 
 function applyOfflineUI() {
@@ -9240,6 +9274,7 @@ function applyOfflineUI() {
 window.addEventListener("online", () => setOnline(true));
 window.addEventListener("offline", () => setOnline(false));
 onOfflineChange(applyOfflineUI);
+onExclusionChange(() => applyOfflineUI());
 applyOfflineUI();
 // A periodic heartbeat (#127) catches what the events above can't: the
 // network interface staying up while the server itself is unreachable.

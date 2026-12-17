@@ -1554,3 +1554,45 @@ body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !imp
 .dup-group { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.25rem; border: 1px solid var(--border, currentColor); border-radius: 4px; }
 .dup-note { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; text-align: left; }
 .dup-title { font-weight: 600; }
+
+/* Sync status, pending-changes list and conflict dialog (#155) */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.sync-status {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 2px 8px;
+  font: 600 11px/1 var(--font); border: 1px solid transparent; border-radius: 999px;
+  background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+.sync-status:hover { background: var(--hover); }
+.sync-status .sync-label { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.sync-status[data-kind="syncing"] .sync-icon { display: inline-block; animation: sync-spin 1.2s linear infinite; }
+.sync-status[data-kind="pending"], .sync-status[data-kind="paused"], .sync-status[data-kind="offline"] { color: var(--warn); background: var(--warn-bg); }
+.sync-status[data-kind="needs-sign-in"], .sync-status[data-kind="account-mismatch"], .sync-status[data-kind="conflicts"] { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
+.sync-status[data-kind="error"] { color: var(--danger); background: var(--danger-bg); border-color: var(--danger); }
+.sync-status[data-kind="idle"] .sync-icon { color: var(--ok); }
+.sync-signin[hidden] { display: none; }
+@keyframes sync-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sync-status[data-kind="syncing"] .sync-icon { animation: none; } }
+@media (max-width: 720px) { .sync-status .sync-label { max-width: 84px; } }
+
+.sync-panel .sync-panel-content { max-width: 640px; }
+.sync-panel-body { overflow-x: hidden; }
+.sync-summary { margin-top: 0; }
+.sync-banner { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.sync-banner[hidden] { display: none; }
+.sync-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sync-item { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; min-width: 0; }
+.sync-item.needs-attention { border-color: var(--warn); }
+.sync-item-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.sync-item-target { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+.sync-item-meta { margin: 2px 0 0; }
+.sync-item-error { margin: 4px 0 0; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+.sync-item-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sync-empty { padding: 8px 0; }
+.sync-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.sync-compare:has(.sync-pane:only-child) { grid-template-columns: 1fr; }
+.sync-pane { display: flex; flex-direction: column; min-width: 0; }
+.sync-pane-title { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.sync-pane-text { width: 100%; box-sizing: border-box; min-height: 160px; resize: vertical; font-family: var(--mono); font-size: 12px; }
+.dialog-buttons { flex-wrap: wrap; }
+@media (max-width: 720px) { .sync-compare { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .net-status { min-width: 0; max-width: 24vw; overflow: hidden; text-overflow: ellipsis; } }

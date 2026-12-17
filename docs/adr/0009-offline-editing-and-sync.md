@@ -677,6 +677,26 @@ the device and queued, then replayed by the engine. As built
 - Static cache is now `noteroot-static-v10-<hash>`; `offline-structure.js` is
   in `STATIC_ASSETS`. Logs carry operation ids and types, never paths or text.
 
+As built (#155): `lib/sync-status.js` turns the engine snapshot into the
+topbar indicator (idle, N pending, syncing, N failed, N conflicts, sign in to
+sync with a sign-in button, other account, paused, offline) and announces
+changes through a polite live region (counts only, no names or text).
+`lib/sync-panel.js` is the pending-changes dialog (type, note, age, last error,
+Retry, Discard) and the conflict dialog (read-only server | local panes; Keep
+both, Use local, Use remote, Delete anyway, Dismiss, the destructive ones
+confirmed through `createConflictApi`). Engine additions: `listOps()`,
+`retryOp(seq)` (back to `pending`, attempts and error cleared, sent at once)
+and `discardOp(seq, {keep})` (`keep` saves the local text as a new note under
+a conflict-copy name first; if it fails nothing is removed; an edit's discard
+also drops the note's other queued edits and its local copy; an operation in
+flight is refused). Queueing outside a run fires `nr:outbox-changed` so the
+counts follow. Offline notice: "Offline: changes will sync" for notebooks kept
+on this device, "Offline: read-only" for locked, encrypted or unchecked ones.
+The unsynced marker in the tree also carries "(not synced yet)" for screen
+readers. `engine.canKeepText()` is false in `account-mismatch` or while the
+session is unread; the panel then hides the keep option. Static cache is now
+`noteroot-static-v11-<hash>`.
+
 ## Consequences
 
 - Supersedes ADR 0001: its Status becomes "superseded by 0009". The README

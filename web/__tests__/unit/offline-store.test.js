@@ -912,3 +912,157 @@ describe('structure operations (#152)', () => {
     s.close();
   });
 });
+
+describe('discardOp (#155)', () => {
+  const update = (path, extra = {}) => ({ type: 'update', slug: 'work', path, baseSha: 's', ...extra });
+
+  test('an edit goes with the note copy and the note\'s other queued edits; other notes stay', async () => {
+    const s = await open();
+    const first = await s.enqueue(update('a.md'), { note: { content: 'one', dirty: true } });
+    await s.enqueue(update('a.md'), { note: { content: 'two', dirty: true } });
+    await s.enqueue(update('b.md'), { note: { content: 'bee', dirty: true } });
+    await s.updateOp(first.seq, { state: 'failed', lastError: { kind: 'http', status: 400 } });
+    expect(await s.discardOp(first.seq)).toEqual({ removed: 2 });
+    expect((await s.listOutbox()).map((o) => o.path)).toEqual(['b.md']);
+    expect(await s.getNote('work', 'a.md')).toBeNull();
+    expect((await s.getNote('work', 'b.md')).content).toBe('bee');
+    s.close();
+  });
+
+  test('a rename, a delete and a folder operation leave only the queue', async () => {
+    const s = await open();
+    await s.putNote('work', 'moved.md', { content: 'kept', dirty: false });
+    const mv = await s.enqueue({ type: 'rename', slug: 'work', path: 'a.md', newPath: 'moved.md' });
+    const del = await s.enqueue({ type: 'delete', slug: 'work', path: 'x.md' });
+    const dir = await s.enqueue({ type: 'create', slug: 'work', path: 'dir', folder: true });
+    expect(await s.discardOp(mv.seq)).toEqual({ removed: 1 });
+    expect(await s.discardOp(del.seq)).toEqual({ removed: 1 });
+    expect(await s.discardOp(dir.seq)).toEqual({ removed: 1 });
+    expect(await s.listOutbox()).toEqual([]);
+    expect((await s.getNote('work', 'moved.md')).content).toBe('kept');
+    s.close();
+  });
+
+  test('a queued edit without a local copy is just removed', async () => {
+    const s = await open();
+    const q = await s.enqueue(update('a.md'));
+    expect(await s.discardOp(q.seq)).toEqual({ removed: 1 });
+    s.close();
+  });
+
+  test('an operation in flight is busy, one that is gone is null', async () => {
+    const s = await open();
+    const q = await s.enqueue(update('a.md'), { note: { content: 'one', dirty: true } });
+    await s.updateOp(q.seq, { state: 'inflight' });
+    expect(await s.discardOp(q.seq)).toBe('busy');
+    expect(await s.listOutbox()).toHaveLength(1);
+    expect(await s.discardOp(999)).toBeNull();
+    s.close();
+  });
+
+  test('an operation another tab starts sending after it was read is busy, and nothing is removed', async () => {
+    let hook = null;
+    const codec = {
+      seal: async (v) => ({ box: JSON.stringify(v) }),
+      open: async (b) => { const h = hook; hook = null; if (h) await h(); return JSON.parse(b.box); },
+    };
+    const s = await open({ codec });
+    const other = await open({ codec });
+    const q = await s.enqueue(update('a.md'), { note: { content: 'one', dirty: true } });
+    hook = () => other.updateOp(q.seq, { state: 'inflight' });
+    expect(await s.discardOp(q.seq)).toBe('busy');
+    expect(await s.listOutbox()).toHaveLength(1);
+    expect((await s.getNote('work', 'a.md')).content).toBe('one');
+    other.close();
+    s.close();
+  });
+});
+
+describe('discardOp dependents and holdOp (#155 QA)', () => {
+  const update = (path, extra = {}) => ({ type: 'update', slug: 'work', path, baseSha: 's', ...extra });
+
+  test('discarding a queued new note drops its renames, moves and deletes too, and nothing of other notes', async () => {
+    const s = await open();
+    const c = await s.enqueue({ type: 'create', slug: 'work', path: 'n.md', createOnly: true }, { note: { content: 'new', dirty: true } });
+    await s.enqueue({ type: 'rename', slug: 'work', path: 'n.md', newPath: 'm.md' });
+    await s.enqueue({ type: 'move', slug: 'work', path: 'n.md', newPath: 'd/n.md' });
+    await s.enqueue({ type: 'delete', slug: 'work', path: 'n.md' });
+    await s.enqueue({ type: 'delete', slug: 'work', path: 'other.md' });
+    await s.enqueue({ type: 'delete', slug: 'play', path: 'n.md' });
+    expect(await s.discardOp(c.seq)).toEqual({ removed: 4 });
+    expect((await s.listOutbox()).map((o) => [o.slug, o.path])).toEqual([['work', 'other.md'], ['play', 'n.md']]);
+    expect(await s.getNote('work', 'n.md')).toBeNull();
+    s.close();
+  });
+
+  test('discarding an edit leaves the structure changes of that note', async () => {
+    const s = await open();
+    const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
+    await s.enqueue({ type: 'delete', slug: 'work', path: 'a.md' });
+    expect(await s.discardOp(u.seq)).toEqual({ removed: 1 });
+    expect((await s.listOutbox()).map((o) => o.type)).toEqual(['delete']);
+    s.close();
+  });
+
+  test('a dependent that is in flight makes the discard busy and removes nothing', async () => {
+    const s = await open();
+    const c = await s.enqueue({ type: 'create', slug: 'work', path: 'n.md', createOnly: true }, { note: { content: 'new', dirty: true } });
+    const d = await s.enqueue({ type: 'delete', slug: 'work', path: 'n.md' });
+    await s.updateOp(d.seq, { state: 'inflight' });
+    expect(await s.discardOp(c.seq)).toBe('busy');
+    expect(await s.listOutbox()).toHaveLength(2);
+    expect((await s.getNote('work', 'n.md')).content).toBe('new');
+    s.close();
+  });
+
+  test('a dependent another tab starts sending after it was read is busy too', async () => {
+    let hook = null;
+    const codec = {
+      seal: async (v) => ({ box: JSON.stringify(v) }),
+      open: async (b) => { const h = hook; hook = null; if (h) await h(); return JSON.parse(b.box); },
+    };
+    const s = await open({ codec });
+    const other = await open({ codec });
+    const c = await s.enqueue({ type: 'create', slug: 'work', path: 'n.md', createOnly: true }, { note: { content: 'new', dirty: true } });
+    const d = await s.enqueue({ type: 'delete', slug: 'work', path: 'n.md' });
+    hook = null;
+    // the hook fires while the dependents are decoded (after the create was read)
+    let calls = 0;
+    const open0 = codec.open;
+    codec.open = async (b) => { calls += 1; if (calls === 2) hook = () => other.updateOp(d.seq, { state: 'inflight' }); return open0(b); };
+    expect(await s.discardOp(c.seq)).toBe('busy');
+    expect(await s.listOutbox()).toHaveLength(2);
+    other.close();
+    s.close();
+  });
+
+  test('expectText: other text in the copy than the caller kept means nothing is removed', async () => {
+    const s = await open();
+    const u = await s.enqueue(update('a.md'), { note: { content: 'kept', dirty: true } });
+    await s.putNote('work', 'a.md', { content: 'typed meanwhile', dirty: true });
+    expect(await s.discardOp(u.seq, { expectText: 'kept' })).toBe('changed');
+    expect(await s.listOutbox()).toHaveLength(1);
+    expect(await s.discardOp(u.seq, { expectText: 'typed meanwhile' })).toEqual({ removed: 1 });
+    s.close();
+  });
+
+  test('holdOp pauses an operation so a replay does not send it, and says what it was', async () => {
+    const s = await open();
+    const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
+    await s.updateOp(u.seq, { state: 'failed' });
+    expect(await s.holdOp(u.seq)).toEqual({ previous: 'failed' });
+    expect((await s.listOutbox())[0]).toMatchObject({ state: 'paused', path: 'a.md', baseSha: 's' });
+    expect(await s.discardOp(u.seq)).toEqual({ removed: 1 });
+    expect(await s.holdOp(u.seq)).toBeNull();
+    s.close();
+  });
+
+  test('holdOp refuses an operation in flight', async () => {
+    const s = await open();
+    const u = await s.enqueue(update('a.md'));
+    await s.updateOp(u.seq, { state: 'inflight' });
+    expect(await s.holdOp(u.seq)).toBe('busy');
+    expect((await s.listOutbox())[0].state).toBe('inflight');
+    s.close();
+  });
+});
