@@ -107,6 +107,19 @@ const (
 	offlineCacheDeny   = "deny"
 )
 
+// denyOfflineEncrypted marks every read from an encrypted notebook as not
+// to be kept by the browser's offline cache (#324): once the notebook is
+// unlocked its plaintext would otherwise sit in Cache Storage. Notes, trees,
+// pictures and the rest of the notebook's read routes are all covered.
+func (s *Server) denyOfflineEncrypted(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if nb, ok := s.reg.Get(r.PathValue("slug")); ok && nb.Manifest.Encrypted() {
+			w.Header().Set(offlineCacheHeader, offlineCacheDeny)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // notebookLocked reports whether this request's session cannot read
 // slug's notebook root — the same check every note read already makes
 // (lockGuard/allows), reused here so the notebook list can show a 🔒

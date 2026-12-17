@@ -82,7 +82,7 @@ import {
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, purgeOfflineNotebook, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import {
   excludeScope, releaseScope, resetExclusions, onExclusionChange, listExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
@@ -93,6 +93,7 @@ import {
 import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
+import { startSessionSync } from '/lib/session-sync.js';
 import { createSyncEngine } from '/lib/sync-engine.js';
 import { createConflictApi } from '/lib/conflicts.js';
 import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
@@ -439,6 +440,22 @@ async function dropLocalCopies(scopeSlug, path = "") {
   if (scopeSlug !== null) syncEngine.restart();
 }
 
+// Another tab signed out (#324): this tab drops what the server has again and
+// asks for a sign-in. Unsynced work stays, held for the next sign-in of the
+// same account; a session that merely expires never clears anything (ADR 0009).
+const sessionSync = startSessionSync(async () => {
+  console.info("[auth] signed out in another tab");
+  forgetPlain(null);
+  await deleteOfflineCache();
+  try {
+    await (await localStore())?.clearClean();
+  } catch (e) {
+    console.warn("[offline] could not clear clean copies after a sign-out elsewhere", e);
+  }
+  noteCacheTimestamps = new Map();
+  if (authWatch) loginGate();
+});
+
 $("signout")?.addEventListener("click", async () => {
   const btn = $("signout");
   if (!(await confirmLocalDiscard(null, "", "Signing out clears this browser's offline copies."))) return;
@@ -451,6 +468,7 @@ $("signout")?.addEventListener("click", async () => {
   await dropLocalCopies(null);
   resetExclusions();
   await deleteOfflineCache();
+  sessionSync.announceSignOut();
   console.info("[auth] signed out");
   window.location.reload();
 });
@@ -4242,6 +4260,7 @@ async function actionDeleteNotebook() {
     if (!(await flushSplitOrWarn())) return;
     await notesApi.deleteNotebook(target);
     await dropLocalCopies(target);
+    await purgeOfflineNotebook(target); // the read cache of the service worker (#324)
     toast(`Archived notebook “${target}”.`);
     await refreshNotebookList(null);
   });

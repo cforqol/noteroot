@@ -143,8 +143,9 @@ Rules:
 - **Quota and unavailability.** A write to the stores is one IndexedDB
   transaction, so a `QuotaExceededError` leaves nothing partial; it surfaces
   as a typed error and the editor keeps the text in memory. Dirty copies and
-  outbox records are never evicted automatically. Clean cached copies may be
-  evicted (least recently used) and are covered by Settings → Offline →
+  outbox records are never evicted automatically. Clean cached copies are not evicted
+  automatically either (no LRU, #324); they stay until sign-out, a lock,
+  encryption, a notebook delete or Settings → Offline →
   Clear cache (the button is from #118, the size readout from #126). Today it
   only deletes the Cache Storage copy; extending it to the local store is new
   design here: it keeps unsynced changes unless the user confirms.
@@ -350,8 +351,12 @@ decision**.
   editing reads the sealed local store, not Cache Storage. Notes opened online
   sit unsealed in the read cache, but explicit sign-out already deletes that
   cache (`caches.delete` of `noteroot-offline-v1`, `web/app.js`; the Settings
-  text says so). What is not covered: a plain-notebook delete, a session that
-  expires without a sign-out, and a user who never signs out (open question 4).
+  text says so). A plain-notebook delete purges that notebook's entries (#324), and the
+  server sends the deny header for every read from an encrypted notebook.
+  A session that expires keeps all local data (unsynced edits replay after
+  the next sign-in); another tab's explicit sign-out makes this tab drop its
+  clean copies and the read cache, keeping unsynced work. Not covered: a
+  user who never signs out (open question 4).
 
 ### Exclusions (v1)
 

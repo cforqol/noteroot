@@ -202,7 +202,7 @@ consequences for design decisions elsewhere.
   clearing removes them. Content behind a content lock is the exception: the
   server marks every response it serves from behind an opened lock
   (`X-Noteroot-Offline-Cache: deny`, also on a tree that lists an opened
-  folder's contents) and the worker never keeps those, a `423` evicts what
+  folder's contents, and on every read from a notebook with encryption at rest, #324) and the worker never keeps those, a `423` evicts what
   that request cached earlier, and engaging or re-engaging a lock purges the
   whole notebook's copies — so locked content is not readable offline at
   all. Otherwise the posture is that of
@@ -264,7 +264,7 @@ policy code is `web/lib/offline-policy.js`.
 | Where | What | How long | Cleared by |
 |---|---|---|---|
 | Cache Storage `noteroot-offline-v1` (service worker, #118) | notes, tree, tags, folder prefs and resized images as served, in plaintext | until cleared; no expiry | Settings → Offline → *Clear cache*, sign-out, a lock engaged on the notebook (that notebook's entries), the browser's site-data clearing |
-| IndexedDB `noteroot-offline` (#150): `notes`, `tree`, `outbox`, `conflicts` | the local copy of notes the browser has seen, edits waiting to sync, unresolved conflicts | a clean copy until it is evicted or cleared; a dirty copy and an outbox entry until they sync or the user discards them | sign-out (everything), notebook delete, enabling or locking encryption (that notebook's records), a content lock or re-lock (the locked folder's, note's or notebook's records), the browser's site-data clearing |
+| IndexedDB `noteroot-offline` (#150): `notes`, `tree`, `outbox`, `conflicts` | the local copy of notes the browser has seen, edits waiting to sync, unresolved conflicts | a clean copy until sign-out, Settings → Offline → Clear cache, a notebook lock or encryption, or exclusion (nothing evicts clean copies on its own); a dirty copy and an outbox entry until they sync or the user discards them | sign-out (everything; another tab drops its clean copies when it hears of it, and keeps unsynced work), notebook delete (also its Cache Storage entries), enabling or locking encryption (that notebook's records), a content lock or re-lock (the locked folder's, note's or notebook's records), the browser's site-data clearing |
 | localStorage `nr.pad.*` crash pad | unsaved editor text | until saved, discarded or imported into the store | the editor, `clearDrafts` |
 | localStorage `nr.*` preferences | UI settings, templates, last-opened note per notebook | until cleared | the browser's site-data clearing |
 
@@ -278,7 +278,7 @@ Accepted, see ADR 0009 (Exclusions). A crash pad of a tab that is still typing
 - **Never stored.** A response with `X-Noteroot-Offline-Cache: deny` or a
   `423` is not written to Cache Storage (the service worker) nor to the local
   note store (`storeFetchedNote`), and an earlier clean copy of that note is
-  evicted. A notebook, folder or note that is locked, or a notebook with
+  removed. A notebook, folder or note that is locked, or a notebook with
   encryption at rest enabled, is *excluded*: an offline edit of it is refused
   with an explanation and nothing is queued (`isOfflineEligible`,
   `assertOfflineEligible`). Ciphertext and locked plaintext never enter the

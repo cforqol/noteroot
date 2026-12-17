@@ -442,6 +442,11 @@ is never a service credential. Every route above answers `423 Locked`
 the response. `internal/httpapi/api_lock_audit_test.go` asserts this for
 every route in the table with a token holding every scope.
 
+Offline cache header: a response carrying content from behind an opened
+content lock, or any `GET /n/{slug}/...` read from a notebook with encryption
+at rest enabled (unlocked or not, #324), has `X-Noteroot-Offline-Cache: deny`.
+The browser's service worker and local store never keep such a response.
+
 ## Encrypted notebooks
 
 A notebook can be encrypted at rest (#93, [ADR 0004](adr/0004-encryption-at-rest.md)).

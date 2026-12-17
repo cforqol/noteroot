@@ -199,7 +199,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// rename, delete — stays on plain auth/mutating below, so a broken
 	// notebook whose breaker has tripped can still be fixed or removed.
 	nbAuth := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, authMW, NotebookBreaker(s.breakers))
+		return Chain(h, authMW, NotebookBreaker(s.breakers), s.denyOfflineEncrypted)
 	}
 	nbMutating := func(h http.HandlerFunc) http.Handler {
 		return Chain(h, authMW, CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
