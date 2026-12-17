@@ -1453,3 +1453,200 @@ describe('replaying structure changes (#152)', () => {
     expect(call(f, 0).init.headers['If-Match']).toBe('"s"');
   });
 });
+
+describe('reads from the local store without the server (#156)', () => {
+  let store;
+  const netError = () => ({ throwError: new TypeError('Failed to fetch') });
+  const treeOf = (...names) => ({ name: '', path: '', isDir: true, children: names.map((n) => ({ name: n, path: n, isDir: false })) });
+  // The keep runs in the background: positive checks poll for it, and a check that
+  // nothing was kept waits long enough for any write to have been made.
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+  const eventually = async (check) => {
+    let last;
+    for (let i = 0; i < 300; i += 1) {
+      try {
+        return await check();
+      } catch (e) {
+        last = e;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+    throw last;
+  };
+  const rawFetch = (text, sha = 's1') => jest.fn(async () => ({
+    ok: true, status: 200, headers: { get: (k) => ({ ETag: `"${sha}"`, 'Last-Modified': '' }[k] || '') }, text: async () => text,
+  }));
+
+  beforeEach(async () => {
+    resetExclusions();
+    const m = new Map([[PLAIN_MARKER_KEY, JSON.stringify(['nb'])]]);
+    const storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) };
+    store = await openOfflineStore({ indexedDB: new IDBFactory(), storage: null, log: { debug() {}, warn() {} } });
+    configureOfflineWrites({
+      getStore: async () => store, storage, fetchEncryptionStatus: async () => ({ enabled: false }),
+      log: { debug() {}, warn() {} },
+    });
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    configureOfflineWrites(null);
+    store.close();
+  });
+
+  test('getSource offline opens the kept copy at the sha it was fetched at, without a request', async () => {
+    await store.putNote('nb', 'a.md', { content: 'kept text', baseSha: 'sha-kept' });
+    setOnline(false);
+    const f = rawFetch('server');
+    expect(await getSource('nb', 'a.md', f)).toMatchObject({ text: 'kept text', sha: 'sha-kept', cached: true, local: false });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  test('getSource offline without a kept copy falls back to the request (the service worker cache)', async () => {
+    setOnline(false);
+    const f = rawFetch('from cache');
+    expect(await getSource('nb', 'none.md', f)).toMatchObject({ text: 'from cache', sha: 's1' });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  test('getSource that fails like the network does uses the kept copy; other failures propagate', async () => {
+    await store.putNote('nb', 'a.md', { content: 'kept', baseSha: 'k1' });
+    const down = jest.fn(async () => { throw new TypeError('Failed to fetch'); });
+    expect(await getSource('nb', 'a.md', down, { preferLocal: false })).toMatchObject({ text: 'kept', sha: 'k1' });
+    await expect(getSource('nb', 'none.md', down)).rejects.toBeInstanceOf(TypeError);
+    const broken = jest.fn(async () => { throw new RangeError('x'); });
+    await expect(getSource('nb', 'a.md', broken)).rejects.toBeInstanceOf(RangeError);
+  });
+
+  test('getTree online keeps the server tree; offline it is drawn from the store with the queued changes', async () => {
+    const tree = treeOf('a.md');
+    expect(await getTree('nb', mockFetch([{ status: 200, body: tree }]))).toEqual(tree);
+    await eventually(async () => expect((await store.getTreeData('nb')).tree).toEqual(tree));
+    setOnline(false);
+    await createNote('nb', 'new.md', 'x');
+    const f = mockFetch([]);
+    const shown = await getTree('nb', f);
+    expect(f).not.toHaveBeenCalled();
+    expect(shown.children.map((c) => [c.name, !!c.unsynced])).toEqual([['a.md', false], ['new.md', true]]);
+  });
+
+  test('getTree offline without a kept tree asks the request (the service worker cache)', async () => {
+    setOnline(false);
+    const tree = treeOf('c.md');
+    expect(await getTree('nb', mockFetch([{ status: 200, body: tree }]))).toEqual(tree);
+  });
+
+  test('getTree that fails like the network does uses the kept tree; other failures propagate', async () => {
+    await store.putTreeData('nb', { tree: treeOf('k.md') });
+    expect((await getTree('nb', mockFetch([netError()]))).children[0].name).toBe('k.md');
+    await expect(getTree('other', mockFetch([netError()]))).rejects.toBeInstanceOf(TypeError);
+    await expect(getTree('nb', mockFetch([{ status: 500, body: { error: 'x' } }]))).rejects.toMatchObject({ status: 500 });
+  });
+
+  test('a tree that cannot be kept or read never fails the read', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(store, 'putTreeData').mockRejectedValue(Object.assign(new Error('q'), { name: 'QuotaError' }));
+    expect(await getTree('nb', mockFetch([{ status: 200, body: treeOf() }]))).toEqual(treeOf());
+    await eventually(async () => expect(warn).toHaveBeenCalledTimes(1));
+    jest.spyOn(store, 'getTreeData').mockRejectedValue(new Error('read'));
+    setOnline(false);
+    const tree = treeOf('s.md');
+    expect(await getTree('nb', mockFetch([{ status: 200, body: tree }]))).toEqual(tree);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  test('listTags online keeps the tags; offline they come from the store', async () => {
+    expect(await listTags('nb', mockFetch([{ status: 200, body: { tags: { t: ['a.md'] } } }]))).toEqual({ tags: { t: ['a.md'] } });
+    await eventually(async () => expect((await store.getTreeData('nb')).tags).toEqual({ t: ['a.md'] }));
+    setOnline(false);
+    const f = mockFetch([]);
+    expect(await listTags('nb', f)).toEqual({ tags: { t: ['a.md'] } });
+    expect(f).not.toHaveBeenCalled();
+    expect(await listTags('other', mockFetch([{ status: 200, body: { tags: {} } }]))).toEqual({ tags: {} });
+  });
+
+  // A fetch whose answers are released by hand, to finish requests out of order.
+  const gated = () => {
+    const gates = [];
+    const f = jest.fn((url) => new Promise((resolve) => {
+      gates.push((body) => resolve({
+        ok: true, status: 200, headers: { get: () => '' }, json: async () => body, clone() { return this; },
+      }));
+    }));
+    return { f, release: (i, body) => gates[i](body) };
+  };
+
+  test('an older tree answer that arrives late never replaces a newer kept tree', async () => {
+    const { f, release } = gated();
+    const older = getTree('nb', f);
+    const newer = getTree('nb', f);
+    release(1, treeOf('new.md'));
+    await newer;
+    await eventually(async () => expect((await store.getTreeData('nb')).tree.children[0].name).toBe('new.md'));
+    release(0, treeOf('old.md'));
+    await older;
+    await settle();
+    expect((await store.getTreeData('nb')).tree.children[0].name).toBe('new.md');
+  });
+
+  test('the same holds for tags, and a later request is kept again', async () => {
+    const { f, release } = gated();
+    const older = listTags('nb', f);
+    const newer = listTags('nb', f);
+    release(1, { tags: { n: ['a.md'] } });
+    await newer;
+    await eventually(async () => expect((await store.getTreeData('nb')).tags).toEqual({ n: ['a.md'] }));
+    release(0, { tags: { o: ['a.md'] } });
+    await older;
+    await settle();
+    expect((await store.getTreeData('nb')).tags).toEqual({ n: ['a.md'] });
+    const last = gated();
+    const p = listTags('nb', last.f);
+    last.release(0, { tags: { z: ['a.md'] } });
+    await p;
+    await eventually(async () => expect((await store.getTreeData('nb')).tags).toEqual({ z: ['a.md'] }));
+  });
+
+  test('a tags answer still being built is not kept and does not make an older complete answer stale', async () => {
+    const { f, release } = gated();
+    const older = listTags('nb', f);
+    const newer = listTags('nb', f, { cancelled: () => true });
+    release(1, { building: true, indexed: 1, total: 9 });
+    await newer;
+    release(0, { tags: { o: ['a.md'] } });
+    await older;
+    await eventually(async () => expect((await store.getTreeData('nb')).tags).toEqual({ o: ['a.md'] }));
+  });
+
+  test('excluded folders and notes are not kept in the tree or tags, and not shown when kept earlier', async () => {
+    excludeScope('nb', 'priv');
+    const tree = { name: '', path: '', isDir: true, children: [{ name: 'a.md', path: 'a.md', isDir: false }, { name: 'priv', path: 'priv', isDir: true, children: [] }] };
+    await getTree('nb', mockFetch([{ status: 200, body: tree }]));
+    await listTags('nb', mockFetch([{ status: 200, body: { tags: { t: ['priv/x.md'], u: ['a.md'] } } }]));
+    const kept = await eventually(async () => {
+      const k = await store.getTreeData('nb');
+      expect(k.tags).toBeDefined();
+      return k;
+    });
+    expect(kept.tree.children.map((c) => c.path)).toEqual(['a.md']);
+    expect(kept.tags).toEqual({ u: ['a.md'] });
+    setOnline(false);
+    excludeScope('nb', 'a.md');
+    expect((await getTree('nb')).children).toEqual([]);
+    expect(await listTags('nb')).toEqual({ tags: {} });
+  });
+
+  test('listTags does not keep a progress answer or an answer without tags', async () => {
+    setOnline(true);
+    const sleep = async () => {};
+    await listTags('nb', mockFetch([{ status: 202, body: { building: true, indexed: 1, total: 2 } }, { status: 200, body: {} }]), { sleep });
+    await settle();
+    expect(await store.getTreeData('nb')).toBeNull();
+  });
+
+  test('listTags that fails like the network does uses the kept tags; other failures propagate', async () => {
+    await store.putTreeData('nb', { tags: { k: ['a.md'] } });
+    expect(await listTags('nb', mockFetch([netError()]))).toEqual({ tags: { k: ['a.md'] } });
+    await expect(listTags('other', mockFetch([netError()]))).rejects.toBeInstanceOf(TypeError);
+    await expect(listTags('nb', mockFetch([{ status: 500, body: { error: 'x' } }]))).rejects.toMatchObject({ status: 500 });
+  });
+});

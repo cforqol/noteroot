@@ -837,7 +837,19 @@ those changes are queued the same way and sent in order.
   Reopening the note offline shows your unsynced text, not the older cached
   copy. There is no markdown renderer in the browser, so it appears as source
   text under the banner **Showing your unsynced edit**; the formatted view is
-  back once the edit has synced. Everything else that writes — restore,
+  back once the edit has synced. A note you only read before (or cached with
+  **Cache all notes for offline**) also opens offline from the copy kept on
+  this device, as source under **Showing the copy of this note kept on this
+  device**, and Edit starts from it. The sidebar's folders, notes and tags are
+  drawn from what was last seen online, with your queued changes on top, and
+  the search box looks through the kept notes only, saying **offline: cached
+  notes only** above the results (title and text match, no ranking). Settings →
+  Offline counts these copies in **Cached size**; **Clear cache** removes the
+  clean ones, and asks before it removes changes that have not synced (Cancel
+  keeps them). Locked and encrypted notebooks keep nothing, and
+  neither do locked or excluded folders and notes: they are not listed in the
+  offline sidebar and not found by the offline search. Copies kept by another
+  account on this browser are not read. Everything else that writes — restore,
   locking and unlocking, import, settings, tokens, plugins, notebook
   create/rename/delete — is refused with *"You're offline —
   notebooks are read-only until you're back online."* A locked or encrypted

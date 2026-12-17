@@ -88,8 +88,10 @@ import {
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
 } from '/lib/offline-policy.js';
 import {
-  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain,
+  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError,
 } from '/lib/offline-writes.js';
+import { searchLocal, renderLocalResults } from '/lib/local-search.js';
+import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { createSyncEngine } from '/lib/sync-engine.js';
 import { createConflictApi } from '/lib/conflicts.js';
@@ -184,11 +186,14 @@ globalThis.fetch = createAuthFetch(globalThis.fetch.bind(globalThis), loginGate,
 // Offline edits are bound to it (#153); it is only replaced by a session read
 // that succeeded, so going offline keeps the account that was working.
 let sessionUser = null;
+let identityReads = 0;
 async function readIdentity() {
+  const mine = ++identityReads;
   const session = await fetchSession();
   if (session.mode === "unknown") throw new Error("session unknown");
-  sessionUser = session.user ?? null;
-  return sessionUser;
+  // A read that finishes after a newer one started must not put its older answer back.
+  if (mine === identityReads) sessionUser = session.user ?? null;
+  return session.user ?? null;
 }
 
 async function refreshAccount() {
@@ -1304,7 +1309,10 @@ async function cacheAllNotes() {
   toast(`Caching ${paths.length} note${paths.length === 1 ? "" : "s"} for offline…`);
   const res = await precacheNotes(paths, async (p) => {
     if (slug !== mySlug) { ctl.abort(); return; }
-    await Promise.all([notesApi.getNote(mySlug, p), notesApi.getSource(mySlug, p)]);
+    const [, src] = await Promise.all([notesApi.getNote(mySlug, p), notesApi.getSource(mySlug, p, undefined, { preferLocal: false })]);
+    // Also keep it as an editable local copy with the sha it was read at (#156);
+    // a notebook that is excluded or not known to be plain keeps nothing.
+    await rememberFetched(mySlug, p, src.text, src.sha).catch((e) => console.warn("[offline] could not keep a local copy", e?.name));
   }, {
     signal: ctl.signal,
     onProgress: ({ done, total }) => {
@@ -2184,6 +2192,16 @@ async function openNote(path, btn) {
       showLockedState(path);
       return;
     }
+    // No server and no cached page, but a copy kept on this device (#156): read it,
+    // and the editor starts from it.
+    if (!isOnline() || isNetworkError(e)) {
+      const copy = await getLocalCopy(slug, path).catch(() => null);
+      if (seq !== openSeq) return;
+      if (copy) {
+        showLocalDraft(path, copy);
+        return;
+      }
+    }
     $("note").replaceChildren(offlineAware(path) || emptyState({
       icon: "⚠️",
       title: "Could not open this note",
@@ -2206,7 +2224,8 @@ function showLocalDraft(path, draft) {
     id: fm.id || "",
     title: fm.title || baseName(path),
     html: `<pre class="local-source">${esc(draft.content)}</pre>`,
-    unsynced: true,
+    unsynced: draft.dirty !== false,
+    offlineCopy: draft.dirty === false,
   };
   lastNote = { path, sha: draft.baseSha, id: n.id, title: n.title, ready: Promise.resolve() };
   document.title = n.title + " — noteroot";
@@ -2305,6 +2324,7 @@ function tagChips(tags) {
 function renderRead(n) {
   const parts = [];
   if (n.unsynced) parts.push(`<div class="warn" id="unsynced-banner" role="status">Showing your unsynced edit. It is saved on this device and will sync when you are back online; the formatted view returns after that.</div>`);
+  if (n.offlineCopy) parts.push(`<div class="warn" id="offline-copy-banner" role="status">Showing the copy of this note kept on this device, as source. The formatted view returns when you are back online.</div>`);
   if (n.frontmatterError) parts.push(`<div class="warn">frontmatter: ${esc(n.frontmatterError)}</div>`);
   if (n.renderError) parts.push(`<div class="warn">render: ${esc(n.renderError)}</div>`);
   parts.push(rewriteImageThumbs(n.html || "", slug, { maxWidth: 800, maxHeight: 600 }));
@@ -3463,6 +3483,16 @@ async function search(query) {
   document.querySelectorAll(".node.active").forEach((n) => n.classList.remove("active"));
   setStatus("Read", { text: null });
   setView("results");
+  // No server: look through the notes kept on this device instead (#156).
+  const local = async () => {
+    const hits = await searchLocal(slug, text);
+    renderLocalResults($("note"), hits, text, (p) => openNote(p, null));
+    $("note").scrollTop = 0;
+  };
+  if (!isOnline()) {
+    await local();
+    return;
+  }
   try {
     const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=50`);
     if (!r.hits.length) {
@@ -3482,6 +3512,10 @@ async function search(query) {
     $("note").replaceChildren(frag);
     $("note").scrollTop = 0;
   } catch (e) {
+    if (isNetworkError(e)) {
+      await local();
+      return;
+    }
     $("note").replaceChildren(emptyState({ icon: "⚠️", title: "Search failed", body: e.message }));
   }
 }
@@ -3528,12 +3562,25 @@ function makeLiveSearch(boxId, onPick) {
     const text = query.trim();
     const mine = ++seq;
     if (!slug || !text) { renderSearchResults(box, null, "", () => {}); return; }
+    // No server: the notes kept on this device are searched instead (#156).
+    const local = async () => {
+      const hits = await searchLocal(slug, text);
+      if (mine === seq) renderLocalResults(box, hits, text, onPick);
+    };
+    if (!isOnline()) {
+      await local();
+      return;
+    }
     try {
       const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=20`);
       if (mine !== seq) return;
       renderSearchResults(box, r.hits, text, onPick);
     } catch (e) {
       if (mine !== seq) return;
+      if (isNetworkError(e)) {
+        await local();
+        return;
+      }
       console.warn("[search] live search failed", e);
       const p = document.createElement("p");
       p.className = "muted";
@@ -7785,7 +7832,7 @@ async function updateOfflineCacheSize() {
   const el = $("offline-cache-size");
   if (!el) return;
   el.textContent = "Calculating…";
-  const size = await offlineCacheSize();
+  const size = await offlineCacheSize() + await localCacheSize(await localStore().catch(() => null));
   if ($("offline-cache-size") !== el) return; // settings DOM was replaced meanwhile
   el.textContent = humanBytes(size);
 }
@@ -9320,12 +9367,33 @@ $("notereloadbtn")?.addEventListener("click", async () => {
 }
 
 $("clear-offline-cache")?.addEventListener("click", async () => {
-  if (!("caches" in window)) {
+  let store = null;
+  try {
+    store = await localStore();
+  } catch { /* no local store: only the read cache is cleared */ }
+  if (!("caches" in window) && !store) {
     toast("This browser has no offline cache to clear.", true);
     return;
   }
-  const had = await caches.delete(OFFLINE_CACHE_NAME);
-  toast(had ? "Offline cache cleared." : "Offline cache was already empty.");
+  const had = "caches" in window ? await caches.delete(OFFLINE_CACHE_NAME) : false;
+  // The local note store (#156): clean copies go; unsynced changes only after a
+  // confirmation, and they stay when it is declined.
+  let outcome = { removed: 0, kept: 0, discarded: false };
+  try {
+    outcome = await clearLocalCache(store, {
+      ask: (message) => confirmDialog({ title: "Unsynced offline changes", message, okLabel: "Discard them", danger: true }),
+      discardAll: async () => {
+        await dropLocalCopies(null);
+        syncEngine.restart();
+        if (slug) verifyNotebook(slug).catch(() => {});
+      },
+    });
+  } catch (e) {
+    console.warn("[offline] could not clear the local copies", e);
+    toast("Could not clear the offline copies kept on this device.", true);
+    return;
+  }
+  toast(describeClearOutcome(outcome, had));
   noteCacheTimestamps = new Map();
   drawTree();
   updateOfflineCacheSize();

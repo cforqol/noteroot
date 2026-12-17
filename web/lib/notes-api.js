@@ -10,7 +10,9 @@
 
 import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
 import { observeResponse } from './offline-policy.js';
-import { queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft } from './offline-writes.js';
+import {
+  queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft, getLocalCopy, rememberTree, readLocalTree,
+} from './offline-writes.js';
 import {
   queueCreateNote, queueCreateFolder, queueMoveNote, queueMoveFolder, queueDeleteNote, queueDeleteFolder, overlayTree, mayHaveQueuedChanges,
 } from './offline-structure.js';
@@ -94,7 +96,7 @@ async function request(method, url, {
   } catch (e) {
     // `onNetworkError` keeps the change for later instead (#152); a plain
     // `await` here costs the online path no extra turn of the event loop.
-    if (onNetworkError && isNetworkError(e)) return onNetworkError();
+    if (onNetworkError && isNetworkError(e)) return onNetworkError(e);
     throw e;
   }
   syncOnlineFromResponse(r);
@@ -131,12 +133,71 @@ const MARKDOWN_TYPE = { 'Content-Type': 'text/markdown; charset=utf-8' };
  * actually filed about) is what matters most to get right here.
  */
 export function getTree(slug, f) {
+  // Online, the answer is kept for the next time there is no server (#156);
+  // offline (or when the request fails like the network does) the kept one is
+  // drawn, and the service worker's cached answer is only the last resort.
+  const live = () => request('GET', `/n/${enc(slug)}/tree`, { onNetworkError: (e) => keptOr(slug, 'tree', e) }, f);
+  const tree = isOnline() ? keeping(live(), `${slug}\ntree`, (t) => keepTree(slug, { tree: t })) : keptTree(slug, 'tree').then((t) => t || live());
   // Structure changes still queued on this device are part of what the user sees (#152).
-  const tree = request('GET', `/n/${enc(slug)}/tree`, {}, f);
   return mayHaveQueuedChanges(slug) ? tree.then((t) => overlayTree(slug, t)) : tree;
 }
 
+// Requests of one kind (a notebook's tree or tags) are numbered when they start;
+// an answer is kept only when no later request has been kept already, so an old
+// answer that arrives late never replaces a newer snapshot (#156).
+const started = new Map();
+const kept = new Map();
+
+/**
+ * Run `keep` on what `answer` resolves to, without making the caller wait a
+ * turn longer for it. An answer `usable` rejects (a tags answer still being
+ * built) is not kept and does not make older complete answers stale.
+ */
+function keeping(answer, key, keep, usable = () => true) {
+  const n = (started.get(key) || 0) + 1;
+  started.set(key, n);
+  answer.then((data) => {
+    if (n < (kept.get(key) || 0) || !usable(data)) return;
+    kept.set(key, n);
+    keep(data);
+  }, () => {});
+  return answer;
+}
+
+/** The kept `field` for a failed network request, or the failure itself when nothing is kept. */
+async function keptOr(slug, field, error) {
+  return (await keptTree(slug, field)) || Promise.reject(error);
+}
+
+/** Keep what the server sent for the offline sidebar; failing to do so never fails the read. */
+function keepTree(slug, fields) {
+  rememberTree(slug, fields).catch((e) => console.warn('[notes-api] the tree could not be kept locally', e?.name));
+}
+
+/** The kept `tree` or `tags` of a notebook, or null (also when the store cannot be read). */
+async function keptTree(slug, field) {
+  try {
+    return (await readLocalTree(slug))?.[field] ?? null;
+  } catch (e) {
+    console.warn('[notes-api] the kept tree could not be read', e?.name);
+    return null;
+  }
+}
+
 const TAGS_POLL_MS = 1000;
+
+// One read of the tag map; kept and served locally like the tree (#156).
+function tagsOnce(slug, f) {
+  const kept = async () => {
+    const tags = await keptTree(slug, 'tags');
+    return tags && { tags };
+  };
+  const live = () => request('GET', `/n/${enc(slug)}/tags`, {
+    offlineCache: true, onNetworkError: async (e) => (await kept()) || Promise.reject(e),
+  }, f);
+  if (!isOnline()) return kept().then((local) => local || live());
+  return keeping(live(), `${slug}\ntags`, (data) => keepTree(slug, { tags: data.tags }), (data) => !data?.building && !!data?.tags);
+}
 
 /**
  * Frontmatter tags: {tags: {tag: [note paths]}}.
@@ -149,7 +210,7 @@ const TAGS_POLL_MS = 1000;
  */
 export async function listTags(slug, f, { onProgress, cancelled, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   for (;;) {
-    const data = await request('GET', `/n/${enc(slug)}/tags`, { offlineCache: true }, f);
+    const data = await tagsOnce(slug, f);
     if (!data?.building) return data;
     onProgress?.(data);
     if (cancelled?.()) return { tags: {} };
@@ -246,8 +307,25 @@ export async function getSource(slug, path, f = globalThis.fetch, { preferLocal 
   // version it started from, so writes derived from it stay guarded.
   const local = preferLocal && mayHaveLocalDraft(slug, path) ? await getLocalDraft(slug, path) : null;
   if (local) return { text: local.content, sha: local.baseSha, modified: local.updatedAt, local: true };
+  // Without the server, the local copy (kept when the note was opened or
+  // cached online, #156) is what the editor starts from, at the sha it was fetched at.
+  const kept = async () => {
+    const copy = await getLocalCopy(slug, path);
+    return copy && { text: copy.content, sha: copy.baseSha, modified: copy.updatedAt, local: copy.dirty, cached: true };
+  };
+  if (!isOnline()) {
+    const copy = await kept();
+    if (copy) return copy;
+  }
   const url = `/n/${enc(slug)}/raw?path=${enc(path)}`;
-  const r = await f(url);
+  let r;
+  try {
+    r = await f(url);
+  } catch (e) {
+    const copy = isNetworkError(e) ? await kept() : null;
+    if (copy) return copy;
+    throw e;
+  }
   syncOnlineFromResponse(r);
   observeResponse(url, r);
   if (!r.ok) throw await failure(r);

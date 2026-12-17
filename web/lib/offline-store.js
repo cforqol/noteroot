@@ -96,6 +96,21 @@ function randomId() {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Bytes a sealed payload takes: text as UTF-8, buffers by their length, objects
+ * and arrays as the sum of their parts (keys included), a number as 8 and a
+ * boolean as 1. A real codec's output (a buffer, possibly nested) counts right.
+ */
+function sizeOf(value) {
+  if (typeof value === 'string') return new TextEncoder().encode(value).length;
+  if (typeof value === 'number') return 8;
+  if (typeof value === 'boolean') return 1;
+  if (value === null || value === undefined) return 0;
+  if (value.byteLength !== undefined) return value.byteLength;
+  const entries = Array.isArray(value) ? value.map((v) => ['', v]) : Object.entries(value);
+  return entries.reduce((sum, [k, v]) => sum + sizeOf(k) + sizeOf(v), 0);
+}
+
 function isQuota(e) {
   return e?.name === 'QuotaExceededError' || e?.code === 22;
 }
@@ -241,6 +256,7 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   const NOTE_PAYLOAD = ['path', 'content', 'baseSha', 'tempId', 'serverId'];
+  const TREE_PAYLOAD = ['tree', 'tags'];
   const CONFLICT_PAYLOAD = ['path', 'copyPath', 'kind', 'remoteSha', 'localText', 'remoteText'];
   // `currentSha`: the server's sha a 412 reported (operations parked before #154).
   // `folder`: the operation is on a folder; `serverId`: the ULID that replaced `tempId` (#152).
@@ -795,6 +811,52 @@ function makeStore({ db, codec, now, newId, log }) {
     }));
   }
 
+  /**
+   * The last tree and tags of a notebook as the server sent them (#156),
+   * `{tree, tags, updatedAt}` (either may be missing), or null. Queued
+   * structure changes are not in it: they are applied when it is shown.
+   */
+  async function getTreeData(slug) {
+    const rec = await run(['tree'], 'readonly', ({ tree }) => req(tree.get(slug)));
+    if (!rec?.sealed) return null;
+    return { updatedAt: rec.updatedAt, ...(await codec.open(rec.sealed)) };
+  }
+
+  /** Keep `fields` (`tree` and/or `tags`) of a notebook; what is not given stays. */
+  function putTreeData(slug, fields) {
+    return serial(() => putTreeDataLocked(slug, fields));
+  }
+
+  async function putTreeDataLocked(slug, fields) {
+    const prev = await getTreeData(slug);
+    const sealed = await codec.seal(pick({ ...(prev || {}), ...fields }, TREE_PAYLOAD));
+    await run(['tree'], 'readwrite', ({ tree }) => req(tree.put({ slug, updatedAt: now(), sealed })));
+  }
+
+  /**
+   * How much the local note and tree records take, in bytes (an estimate:
+   * the size of what is stored, #156). Nothing is decoded.
+   */
+  async function usage() {
+    const [notes, trees] = await run(['notes', 'tree'], 'readonly', (st) => Promise.all([req(st.notes.getAll()), req(st.tree.getAll())]));
+    return [...notes, ...trees].reduce((sum, r) => sum + sizeOf(r.sealed), 0);
+  }
+
+  /**
+   * Remove what the server has again: clean note copies and the tree
+   * snapshots (#156). Dirty copies, the outbox and conflicts stay. Resolves
+   * to the number of note copies removed.
+   */
+  function clearClean() {
+    return serial(() => run(['notes', 'tree'], 'readwrite', async ({ notes, tree }) => {
+      const all = await req(notes.getAll());
+      const clean = all.filter((r) => !r.dirty);
+      await Promise.all(clean.map((r) => req(notes.delete(r.id))));
+      await req(tree.clear());
+      return clean.length;
+    }));
+  }
+
   async function schemaVersion() {
     const rec = await run(['meta'], 'readonly', ({ meta }) => req(meta.get('schemaVersion')));
     return rec?.value;
@@ -804,6 +866,7 @@ function makeStore({ db, codec, now, newId, log }) {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
     enqueue, listOutbox, updateOp, holdOp, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
+    getTreeData, putTreeData, usage, clearClean,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
     close: () => db.close(),
   };

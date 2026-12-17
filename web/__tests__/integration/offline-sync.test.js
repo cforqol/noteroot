@@ -36,7 +36,10 @@ const respond = (status, body, headers = {}) => ({
 
 async function fakeFetch(url, init = {}) {
   const method = (init.method || 'GET').toUpperCase();
-  if (down && method !== 'GET') throw new TypeError('Failed to fetch');
+  // A dead connection fails reads too. A read still in flight that is answered while
+  // the test is "offline" would make the app declare itself online again (every
+  // answer without the offline-cache tag does), under the test's feet.
+  if (down) throw new TypeError('Failed to fetch');
   const u = new URL(url, 'http://x');
   const route = `${method} ${u.pathname}`;
   switch (route) {
@@ -103,7 +106,9 @@ beforeAll(async () => {
   globalThis.fetch = fakeFetch;
   window.fetch = fakeFetch;
   window.caches = { delete: jest.fn(async () => true) };
-  jest.spyOn(console, 'info').mockImplementation((msg) => { syncLog.push(String(msg)); });
+  // The engine logs console.info('[sync]', 'replay started', {...}): the event name is the
+  // second argument, so the whole line is kept for runsOpen() to match.
+  jest.spyOn(console, 'info').mockImplementation((...a) => { syncLog.push(a.map(String).join(' ')); });
   global.__warns = [];
   jest.spyOn(console, 'warn').mockImplementation((...a) => { global.__warns.push(a.map(String).join(' ')); });
   localStorage.setItem('nr.editorPref', 'textarea');
@@ -284,10 +289,14 @@ describe('another account (#153)', () => {
   const signInAs = async (user) => {
     sessionUser = user;
     down = false;
+    // The run the reconnect starts reads the session and claims the data; it is over
+    // when it announces it. Going on earlier queues the next edit, and changes the
+    // session, under a run that is still reading the account and the outbox.
+    const finished = new Promise((resolve) => window.addEventListener('nr:replay-finished', resolve, { once: true }));
     setOnline(false);
-    setOnline(true); // a run reads the session and makes the user the owner of the data
+    setOnline(true);
+    await finished;
     await until(async () => (await withStore((st) => st.getOwner())) === user, `owner ${user}`);
-    await until(() => (localStorage.getItem('nr.offline.plain') || '').includes('nb'), 'notebook checked again');
   };
   const editOffline = async (path = 'b.md') => {
     await goOffline();

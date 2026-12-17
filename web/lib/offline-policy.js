@@ -146,13 +146,21 @@ export function observeResponse(url, r) {
  * flow warns before clearing). Resolves to whether a copy was stored.
  */
 export async function storeFetchedNote(store, slug, path, response, fields) {
-  if (isDeniedResponse(response)) {
-    excludeScope(slug, path);
+  const evictClean = async () => {
     const prev = await store.getNote(slug, path);
     if (prev && !prev.dirty) await store.removeNote(slug, path);
+  };
+  if (isDeniedResponse(response)) {
+    excludeScope(slug, path);
+    await evictClean();
     return false;
   }
-  if (!response.ok || !isOfflineEligible(slug, path)) return false;
+  if (!response.ok) return false;
+  // A scope excluded since the copy was kept (#156): the server's answer for it is not kept either.
+  if (!isOfflineEligible(slug, path)) {
+    await evictClean();
+    return false;
+  }
   // Unsynced work is never overwritten by a fetched server copy (#151).
   if ((await store.getNote(slug, path))?.dirty) return false;
   await store.putNote(slug, path, { ...fields, dirty: false });

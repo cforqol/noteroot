@@ -83,6 +83,7 @@ export const RETRY_AFTER_MAX_MS = 60 * 60 * 1000;
 export const CHANNEL_NAME = 'noteroot-sync';
 export const REPLAY_FINISHED_EVENT = 'nr:replay-finished';
 export const STATES = ['idle', 'running', 'paused', 'needs-sign-in', 'account-mismatch', 'offline'];
+const IDENTITY_CHECKS = 3; // claims of the account while the session user keeps changing
 const SUPPORTED_TYPES = new Set(['create', 'update', 'rename', 'move', 'delete']);
 const COUNT_KEYS = ['total', 'pending', 'inflight', 'conflict', 'failed', 'paused'];
 
@@ -549,12 +550,22 @@ export function createSyncEngine({
    * signed out) means no check ('skipped'). `getIdentity` failing throws.
    */
   async function claimAccount(store) {
-    const user = await getIdentity();
-    if (!user) return 'skipped';
-    const result = await store.claimAccount(user);
-    // Another account took over an empty store: what the previous one left
-    // elsewhere on the device (the offline read cache) goes too.
-    if (result === 'replaced') await onAccountReplaced();
+    // The session can change while this runs (a sign-in, another read of it
+    // finishing late), so a verdict other than 'same' is only final when the
+    // session still names the user it was reached for: a stale one would halt
+    // the engine for an account that is not the signed-in one, or hand the
+    // data to it. A session that keeps changing is not followed forever.
+    let result = 'skipped';
+    for (let attempt = 0; attempt < IDENTITY_CHECKS; attempt += 1) {
+      const user = await getIdentity();
+      if (!user) return 'skipped';
+      result = await store.claimAccount(user);
+      if (result === 'same') break;
+      // Another account took over an empty store: what the previous one left
+      // elsewhere on the device (the offline read cache) goes too.
+      if (result === 'replaced') await onAccountReplaced();
+      if ((await getIdentity()) === user) break;
+    }
     return result;
   }
 

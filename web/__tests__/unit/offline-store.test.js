@@ -1066,3 +1066,63 @@ describe('discardOp dependents and holdOp (#155 QA)', () => {
     s.close();
   });
 });
+
+describe('tree data, usage and clearClean (#156)', () => {
+  test('tree and tags are kept per notebook and merged field by field', async () => {
+    const s = await open();
+    expect(await s.getTreeData('work')).toBeNull();
+    await s.putTreeData('work', { tree: { name: '', children: [] } });
+    await s.putTreeData('work', { tags: { a: ['x.md'] } });
+    const got = await s.getTreeData('work');
+    expect(got.tree).toEqual({ name: '', children: [] });
+    expect(got.tags).toEqual({ a: ['x.md'] });
+    expect(typeof got.updatedAt).toBe('number');
+    expect(await s.getTreeData('home')).toBeNull();
+    s.close();
+  });
+
+  test('a record without a sealed payload reads as no data', async () => {
+    const s = await open();
+    await rawPut('tree', { slug: 'work', snapshot: {} });
+    expect(await s.getTreeData('work')).toBeNull();
+    s.close();
+  });
+
+  test('usage sums the stored size of strings, buffers and objects', async () => {
+    const codec = { seal: async (v) => v.content, open: async (v) => v };
+    const s = await open({ codec });
+    expect(await s.usage()).toBe(0);
+    await s.putNote('work', 'a.md', { content: 'abc' });
+    await rawPut('notes', { id: 'b', slug: 'work', sealed: new Uint8Array(5) });
+    await rawPut('tree', { slug: 'work' });
+    expect(await s.usage()).toBe(3 + 5);
+    s.close();
+    const t = await open({ codec: identityCodec });
+    await t.putNote('home', 'x.md', { content: 'hello' });
+    expect(await t.usage()).toBeGreaterThan('hello'.length);
+    t.close();
+  });
+
+  test('usage counts bytes: multi-byte text, buffers nested in a sealed object, numbers and booleans', async () => {
+    const sealed = { text: 'é€', buf: new ArrayBuffer(7), list: [true, 1, null] };
+    const codec = { seal: async () => sealed, open: async (v) => v };
+    const s = await open({ codec });
+    await s.putNote('work', 'a.md', { content: 'x' });
+    const keys = ['text', 'buf', 'list'].join('').length;
+    expect(await s.usage()).toBe(keys + (2 + 3) + 7 + (1 + 8 + 0));
+    s.close();
+  });
+
+  test('clearClean removes clean copies and tree data, and keeps unsynced work', async () => {
+    const s = await open();
+    await seed(s);
+    await s.putTreeData('work', { tree: {} });
+    expect(await s.clearClean()).toBe(2);
+    expect(await s.listNotes('work')).toHaveLength(1);
+    expect((await s.listNotes('work'))[0].dirty).toBe(true);
+    expect(await s.getTreeData('work')).toBeNull();
+    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 2 });
+    expect(await s.clearClean()).toBe(0);
+    s.close();
+  });
+});

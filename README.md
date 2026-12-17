@@ -572,7 +572,7 @@ Architecture decisions live in `docs/adr/`:
 - `0006` — opaque names, sizes and metadata for encrypted notebooks (#192)
 - `0007` — S3 as the durable store, local disk as a disposable cache (#225; implementation #226-#233)
 - `0008` — grounded AI assistant as an out-of-process sidecar (#237; implementation #238-#244, proposed)
-- `0009` — offline editing with an IndexedDB store and outbox, superseding 0001 (#149; implementation #150-#162; conflict handling and at-rest mechanism proposed)
+- `0009` — offline editing with an IndexedDB store and outbox, superseding 0001 (#149; implementation #150-#162; offline reads, tree and search #156; conflict handling and at-rest mechanism proposed)
 - `0010` — plugins vs integrations and the front-end plugin model (#178; implementation #179-#183; guide: [writing-a-plugin](docs/writing-a-plugin.md))
 - `0011` — phone sheets show one view at a time, switched from a bottom dock (sidebar: Notes, Daily, Tags, Collections, Trash; note panel: Contents, Links, Tags, Info)
 

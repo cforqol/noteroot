@@ -77,7 +77,11 @@ export function configureOfflineWrites(config) {
   readySettled = false;
   cfg = config ? { log: defaultLog(), ...config } : null;
   unsubscribe = cfg
-    ? onExclusionChange((c) => { if (c.type === 'exclude' && c.path === '') unmarkPlain(c.slug); })
+    ? onExclusionChange((c) => {
+      if (c.type !== 'exclude') return;
+      if (c.path === '') unmarkPlain(c.slug);
+      else trimTree(c.slug);
+    })
     : null;
 }
 
@@ -198,6 +202,22 @@ function ready() {
 export function mayHaveLocalDraft(slug, path) {
   if (!cfg) return false;
   return !readySettled || dirty.has(keyOf(slug, path));
+}
+
+/**
+ * Whether the local data may be read and written for the account working
+ * here (#156): an owner other than the session user (unsynced work of
+ * another account, kept on this device) is never shown and never changed.
+ * No recorded owner (no accounts, or not claimed yet) is no restriction, and
+ * neither is an unknown session user (a cold start offline, before any
+ * session read succeeded): it is never taken for a different account. Once
+ * the session names another user the data is blocked again, and the write
+ * guard (guardAccount) decides what happens to it.
+ */
+async function ownedByCurrent(store) {
+  const owner = await store.getOwner();
+  const user = cfg.currentUser?.();
+  return !owner || !user || user === owner;
 }
 
 /** A save that failed because the network did (not because the server said no). */
@@ -326,7 +346,7 @@ export async function queueUpdate(slug, path, content, baseSha) {
 export async function getLocalDraft(slug, path) {
   if (!cfg) return null;
   const store = await ready();
-  if (!store || !dirty.has(keyOf(slug, path))) return null;
+  if (!store || !dirty.has(keyOf(slug, path)) || !(await ownedByCurrent(store))) return null;
   const n = await store.getNote(slug, path);
   if (!n?.dirty) {
     dirty.delete(keyOf(slug, path));
@@ -344,7 +364,7 @@ export async function getLocalDraft(slug, path) {
 export async function rememberFetched(slug, path, text, sha) {
   if (!cfg) return false;
   const store = await ready();
-  if (!store || !(await protectionKnown(slug))) return false;
+  if (!store || !(await ownedByCurrent(store)) || !(await protectionKnown(slug))) return false;
   const fields = { content: text };
   if (sha) fields.baseSha = sha;
   return storeFetchedNote(store, slug, path, { ok: true, status: 200 }, fields);
@@ -383,4 +403,94 @@ export async function discardLocalDraft(slug, path) {
   }
   await store.removeNote(slug, path);
   dirty.delete(keyOf(slug, path));
+}
+
+// --- reads from the local store (#156) ---
+
+/**
+ * The local copy of a note, clean or not, for reading it without the
+ * server: `{content, baseSha, updatedAt, dirty}` or null (no copy, no store,
+ * an excluded scope, data of another account). `baseSha` is the sha the copy
+ * was fetched or last synced at, the guard of a later write.
+ */
+export async function getLocalCopy(slug, path) {
+  if (!cfg || !isOfflineEligible(slug, path)) return null;
+  const store = await ready();
+  const n = store && (await ownedByCurrent(store)) ? await store.getNote(slug, path) : null;
+  if (!n) return null;
+  return { content: n.content, baseSha: n.baseSha ?? null, updatedAt: n.updatedAt, dirty: n.dirty };
+}
+
+/** Every local copy of a notebook that may be read: `[{path, content, dirty}]` (for the offline search). */
+export async function listLocalNotes(slug) {
+  if (!cfg || !isOfflineEligible(slug, '')) return [];
+  const store = await ready();
+  if (!store || !(await ownedByCurrent(store))) return [];
+  return (await store.listNotes(slug))
+    .filter((n) => isOfflineEligible(slug, n.path))
+    .map((n) => ({ path: n.path, content: n.content, dirty: n.dirty }));
+}
+
+/** The tree without the notes and folders (and what is below them) that are excluded. */
+function visibleTree(slug, node) {
+  if (!node.children) return node;
+  const children = node.children.filter((c) => isOfflineEligible(slug, c.path)).map((c) => visibleTree(slug, c));
+  return { ...node, children };
+}
+
+/** The tag map without excluded notes; a tag left with no note goes. */
+function visibleTags(slug, tags) {
+  const out = {};
+  for (const [tag, paths] of Object.entries(tags)) {
+    const shown = paths.filter((p) => isOfflineEligible(slug, p));
+    if (shown.length) out[tag] = shown;
+  }
+  return out;
+}
+
+/** `{tree?, tags?}` of `data` with the excluded entries left out. */
+function visibleData(slug, data) {
+  const out = {};
+  if (data.tree) out.tree = visibleTree(slug, data.tree);
+  if (data.tags) out.tags = visibleTags(slug, data.tags);
+  return out;
+}
+
+/**
+ * Keep the server's tree and/or tags of a notebook (`fields`: `{tree}`,
+ * `{tags}`) so the sidebar can be drawn offline. Only for a notebook known
+ * to be plain and not excluded, like a note copy, and without entries inside
+ * excluded folders or notes. Resolves to whether it was kept.
+ */
+export async function rememberTree(slug, fields) {
+  if (!cfg || !isOfflineEligible(slug, '')) return false;
+  const store = await ready();
+  if (!store || !(await ownedByCurrent(store)) || !(await protectionKnown(slug))) return false;
+  await store.putTreeData(slug, visibleData(slug, fields));
+  return true;
+}
+
+/**
+ * The kept tree and tags of a notebook, `{tree?, tags?}`, or null (nothing
+ * kept, excluded, no store, data of another account). Entries excluded since
+ * they were kept are left out.
+ */
+export async function readLocalTree(slug) {
+  if (!cfg || !isOfflineEligible(slug, '')) return null;
+  const store = await ready();
+  if (!store || !(await ownedByCurrent(store))) return null;
+  const kept = await store.getTreeData(slug);
+  return kept && { ...kept, ...visibleData(slug, kept) };
+}
+
+/** A folder or note was excluded: what is kept of the notebook's tree loses it too (best effort). */
+async function trimTree(slug) {
+  const mine = generation;
+  try {
+    const store = await ready();
+    const kept = store ? await store.getTreeData(slug) : null;
+    if (kept && mine === generation) await store.putTreeData(slug, visibleData(slug, kept));
+  } catch (e) {
+    cfg?.log.warn('the kept tree could not be trimmed', { error: e?.name });
+  }
 }

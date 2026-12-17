@@ -697,6 +697,61 @@ readers. `engine.canKeepText()` is false in `account-mismatch` or while the
 session is unread; the panel then hides the keep option. Static cache is now
 `noteroot-static-v11-<hash>`.
 
+### Offline reads: local copies, tree, search, cache size (#156) — implemented
+
+What #151/#152 already kept (a clean copy of every opened note through
+`rememberFetched`, dirty copies, the outbox) is now also *read*:
+
+- **Note copies.** `getSource` offline (or after a network error) returns the
+  local copy, clean or dirty, with `sha` = the copy's `baseSha`, so the editor
+  starts from it and a save is guarded by the sha it was fetched at. When the
+  rendered view is not in the service worker cache either, `openNote` shows the
+  copy as source with an "offline copy" banner (no client-side renderer
+  exists). "Cache all notes for offline" also stores each note (source plus
+  sha) through `rememberFetched`, so every cached note is editable offline.
+- **Tree and tags.** The `tree` store (record `slug`, sealed `{tree, tags}`)
+  keeps the server's last tree and tag map (`putTreeData`/`getTreeData`), written
+  after every successful online read for a notebook known plain. Offline (or on a
+  network error) `getTree` and `listTags` answer from it, and the queued
+  structure operations of #152 are applied on top (`overlayTree`); the service
+  worker's cached answer is only the fallback when nothing is kept. The
+  snapshot is the server's, never the overlaid tree.
+- **Search.** `lib/local-search.js`: case-insensitive, every query word must
+  occur in title, path or text; title matches first, then by path; results are
+  rendered with `textContent` under the label "offline: cached notes only". Used
+  by the search box and the live search while offline or after a network error.
+- **Settings > Offline.** The cached size adds `store.usage()` (size of the
+  sealed note and tree records). "Clear cache" calls `store.clearClean()` (clean
+  copies and tree snapshots); unsynced work (dirty copies, queued operations,
+  conflicts) stays unless the user confirms the dialog that lists it (default:
+  keep), in which case everything is cleared through the sign-out path
+  (`lib/offline-cache.js`).
+- **Exclusions.** All of it goes through the existing eligibility and "known
+  plain" checks; `storeFetchedNote` now also drops a clean copy of a scope that
+  became excluded. Excluded notebooks store and show nothing.
+- **Owner.** Offline reads are blocked only when the session names a
+  **different known** account than the store's owner (`meta`): then nothing is
+  read (the network answer or error stands) and nothing is overwritten. When
+  the session user is unknown (offline cold start, session unreadable, or a
+  login-mode session that reports no user because the server is unreachable)
+  the stored owner's data is readable: cached notes, tree, search and the
+  unsynced draft. Writes are not newly enabled by this (the account guard of
+  #153 returns early for an unknown user and still decides when the store
+  changes hands). On a shared browser, signing out is the control: it clears
+  the local data (#158). Without it, the browser storage (IndexedDB and the
+  `noteroot-offline-v1` service worker cache) is readable by any local user
+  anyway, so this rule adds no exposure beyond that model.
+- **Exclusion filtering.** Tree and tag snapshots are filtered by folder and
+  note level exclusions both when stored and when read, and trimmed when an
+  exclusion is added. Excluded or locked notes are therefore not listed in the
+  offline tree (nor found by offline search).
+- **Ordering.** An older tree or tag response never overwrites a newer
+  snapshot (a slow response that returns late is dropped).
+- **Size.** The cached size counts UTF-8 bytes of the sealed records, not
+  string length.
+- **Precache.** `lib/local-search.js` and `lib/offline-cache.js` are on the
+  static precache; the static cache is now `noteroot-static-v12-<hash>`.
+
 ## Consequences
 
 - Supersedes ADR 0001: its Status becomes "superseded by 0009". The README

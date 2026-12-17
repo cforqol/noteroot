@@ -242,8 +242,8 @@ test('a note behind a content lock is never kept for offline reading', async ({ 
   await context.setOffline(true);
   await page.reload();
   await selectNotebookAndWaitForTree(page);
-  await openSecret();
-  await expect(page.locator('#note')).toContainText("You're offline");
+  // Not kept, so it is not listed in the offline tree either (#156).
+  await expect(page.locator('#tree [data-path="secret.md"]')).toHaveCount(0);
   await expect(page.locator('#note')).not.toContainText('for my eyes only');
   await context.setOffline(false);
 });
@@ -610,4 +610,21 @@ test('the sync indicator counts an offline edit, the list fits a phone without s
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'idle', { timeout: 15000 });
   await expect(page.locator('#tree .node.unsynced')).toHaveCount(0);
+});
+
+test('offline, search looks through the notes kept on this device and says so (#156)', async ({ page, context }) => {
+  await put('zebra.md', '# Zebra notes\n\nA unique zebra paragraph about stripes.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="zebra.md"]').click();
+  await expect(page.locator('#note')).toContainText('unique zebra');
+  await page.waitForTimeout(500); // the local copy is written in the background
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.fill('#q', 'stripes');
+  await page.press('#q', 'Enter');
+  await expect(page.locator('#note .local-search-label')).toHaveText('offline: cached notes only');
+  await expect(page.locator('#note .hit')).toHaveCount(1);
+  await expect(page.locator('#note .hit .hit-title')).toHaveText('Zebra notes');
+  await context.setOffline(false);
 });

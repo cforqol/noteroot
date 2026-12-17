@@ -1538,6 +1538,41 @@ describe('an unreadable session parks the run (#153 QA-2.2)', () => {
   });
 });
 
+describe('a session that changes while the account is claimed', () => {
+  const sequence = (...users) => {
+    const asked = [];
+    return { asked, getIdentity: async () => { asked.push(1); return users[Math.min(asked.length, users.length) - 1]; } };
+  };
+
+  test('a verdict reached for a user who is no longer the session user is not final: the claim is made again', async () => {
+    const seq = sequence('bob', 'alice', 'alice');
+    const { engine, store, sends } = setup({ ops: [op('a.md')], getIdentity: seq.getIdentity });
+    store.owner = 'alice'; // the queued edit is alice's; the first read was stale
+    await engine.start();
+    expect(engine.getState().state).not.toBe('account-mismatch');
+    expect(store.owner).toBe('alice');
+    expect(sends).toHaveLength(1);
+  });
+
+  test('a user who stays the same is judged once more and then the verdict stands', async () => {
+    const seq = sequence('bob');
+    const { engine, store, sends } = setup({ ops: [op('a.md')], getIdentity: seq.getIdentity });
+    store.owner = 'alice';
+    await engine.start();
+    expect(engine.getState().state).toBe('account-mismatch');
+    expect(sends).toHaveLength(0);
+    expect(seq.asked).toHaveLength(2);
+  });
+
+  test('a session that keeps changing is not followed forever', async () => {
+    let n = 0;
+    const { engine, store } = setup({ ops: [op('a.md')], getIdentity: async () => `user${n++}` });
+    store.owner = 'alice';
+    await engine.start();
+    expect(n).toBeLessThanOrEqual(6);
+  });
+});
+
 describe('the previous account\'s other local data (#153 QA-3.1)', () => {
   test('a replaced store tells the app once, per run and at store open; same, claimed and foreign do not', async () => {
     const replaced = jest.fn(async () => {});

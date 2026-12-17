@@ -121,6 +121,15 @@ describe('storing fetched notes', () => {
     expect(await storeFetchedNote(store, 'work', 'a.md', res(200), { content: 'x' })).toBe(false);
     expect(await store.listNotes('work')).toEqual([]);
   });
+
+  test('an excluded scope also drops a clean copy kept before it was excluded, never an unsynced one (#156)', async () => {
+    await store.putNote('work', 'a.md', { content: 'old' });
+    await store.putNote('work', 'b.md', { content: 'mine', dirty: true });
+    excludeScope('work', '', 'encryption');
+    expect(await storeFetchedNote(store, 'work', 'a.md', res(200), { content: 'x' })).toBe(false);
+    expect(await storeFetchedNote(store, 'work', 'b.md', res(200), { content: 'x' })).toBe(false);
+    expect((await store.listNotes('work')).map((n) => n.path)).toEqual(['b.md']);
+  });
 });
 
 describe('unsynced work', () => {

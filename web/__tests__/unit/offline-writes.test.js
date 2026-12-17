@@ -6,9 +6,10 @@ import { jest } from '@jest/globals';
 import { IDBFactory } from 'fake-indexeddb';
 import { openOfflineStore } from '../../lib/offline-store.js';
 import { setOnline, OfflineError } from '../../lib/offline.js';
-import { resetExclusions, excludeScope, OfflineExcludedError } from '../../lib/offline-policy.js';
+import { resetExclusions, excludeScope, releaseScope, OfflineExcludedError } from '../../lib/offline-policy.js';
 import {
   configureOfflineWrites, queueUpdate, getLocalDraft, rememberFetched, settleOnlineSave, discardLocalDraft,
+  getLocalCopy, listLocalNotes, rememberTree, readLocalTree,
   verifyNotebook, isVerifiedPlain, offlineEditBlock, isNetworkError, queuedResult,
   PLAIN_MARKER_KEY, UNKNOWN_PROTECTION_MESSAGE, forgetPlain, AccountMismatchError, ACCOUNT_MISMATCH_MESSAGE,
 } from '../../lib/offline-writes.js';
@@ -489,5 +490,195 @@ describe('an operation that finished while a coalescing save was in progress (#1
     expect(ops[1]).toMatchObject({ path: 'a.md', baseSha: 'sha1', state: 'pending' });
     expect(ops[1].opId).not.toBe(first.opId);
     expect(await store.getNote('work', 'a.md')).toMatchObject({ content: 'v2', dirty: true });
+  });
+});
+
+describe('reads from the local store (#156)', () => {
+  test('getLocalCopy gives a clean or dirty copy with the sha it was fetched at', async () => {
+    await rememberFetched('work', 'a.md', 'text', 'sha1');
+    expect(await getLocalCopy('work', 'a.md')).toMatchObject({ content: 'text', baseSha: 'sha1', dirty: false });
+    await queueUpdate('work', 'a.md', 'edited', 'sha1');
+    expect(await getLocalCopy('work', 'a.md')).toMatchObject({ content: 'edited', baseSha: 'sha1', dirty: true });
+  });
+
+  test('getLocalCopy has a null sha for a copy without one, and null for no copy', async () => {
+    await rememberFetched('work', 'b.md', 'no sha', null);
+    expect((await getLocalCopy('work', 'b.md')).baseSha).toBeNull();
+    expect(await getLocalCopy('work', 'missing.md')).toBeNull();
+  });
+
+  test('nothing is read for an excluded scope, an unwired module or a missing store', async () => {
+    await store.putNote('work', 'a.md', { content: 'x' });
+    excludeScope('work', 'a.md');
+    expect(await getLocalCopy('work', 'a.md')).toBeNull();
+    resetExclusions();
+    await setup({ getStore: async () => null });
+    expect(await getLocalCopy('work', 'a.md')).toBeNull();
+    expect(await listLocalNotes('work')).toEqual([]);
+    expect(await readLocalTree('work')).toBeNull();
+    expect(await rememberTree('work', { tree: {} })).toBe(false);
+    configureOfflineWrites(null);
+    expect(await getLocalCopy('work', 'a.md')).toBeNull();
+    expect(await listLocalNotes('work')).toEqual([]);
+    expect(await readLocalTree('work')).toBeNull();
+    expect(await rememberTree('work', { tree: {} })).toBe(false);
+  });
+
+  test('listLocalNotes lists the readable copies of a notebook', async () => {
+    await store.putNote('work', 'a.md', { content: 'A', dirty: true });
+    await store.putNote('work', 'private/b.md', { content: 'B' });
+    await store.putNote('home', 'c.md', { content: 'C' });
+    excludeScope('work', 'private');
+    expect(await listLocalNotes('work')).toEqual([{ path: 'a.md', content: 'A', dirty: true }]);
+    excludeScope('work', '');
+    expect(await listLocalNotes('work')).toEqual([]);
+  });
+
+  test('the tree and tags are kept for a plain notebook and read back', async () => {
+    expect(await readLocalTree('work')).toBeNull();
+    expect(await rememberTree('work', { tree: { name: 't' } })).toBe(true);
+    expect(await rememberTree('work', { tags: { x: ['a.md'] } })).toBe(true);
+    expect(await readLocalTree('work')).toMatchObject({ tree: { name: 't' }, tags: { x: ['a.md'] } });
+  });
+
+  test('the tree of an excluded or unchecked notebook is neither kept nor read', async () => {
+    expect(await rememberTree('other', { tree: {} })).toBe(false); // never checked, offline
+    await store.putTreeData('work', { tree: {} });
+    excludeScope('work', '');
+    expect(await rememberTree('work', { tree: {} })).toBe(false);
+    expect(await readLocalTree('work')).toBeNull();
+  });
+});
+
+const TREE = {
+  name: '', path: '', isDir: true,
+  children: [
+    { name: 'a.md', path: 'a.md', isDir: false },
+    { name: 'priv', path: 'priv', isDir: true, children: [{ name: 'x.md', path: 'priv/x.md', isDir: false }] },
+    { name: 'locked.md', path: 'locked.md', isDir: false },
+  ],
+};
+const TAGS = { open: ['a.md'], mixed: ['a.md', 'priv/x.md'], hidden: ['priv/x.md', 'locked.md'] };
+const names = (t) => t.children.map((c) => c.path);
+// A trim runs in the background after an exclusion: poll for its effect.
+async function eventually(check) {
+  let last;
+  for (let i = 0; i < 300; i += 1) {
+    try {
+      return await check();
+    } catch (e) {
+      last = e;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  throw last;
+}
+const quietPeriod = () => new Promise((r) => setTimeout(r, 150));
+
+describe('account owner of the local data (#156)', () => {
+  const asUser = async (user, owner) => {
+    await setup({ extra: { currentUser: () => user } });
+    if (owner) await store.claimAccount(owner);
+  };
+
+  test('data of another account is neither read nor overwritten', async () => {
+    await asUser('b', 'a');
+    await store.putNote('work', 'a.md', { content: 'A secret', baseSha: 's1', dirty: true });
+    await store.putTreeData('work', { tree: TREE, tags: TAGS });
+    expect(await getLocalCopy('work', 'a.md')).toBeNull();
+    expect(await getLocalDraft('work', 'a.md')).toBeNull();
+    expect(await listLocalNotes('work')).toEqual([]);
+    expect(await readLocalTree('work')).toBeNull();
+    expect(await rememberTree('work', { tree: { name: 'b tree' } })).toBe(false);
+    expect(await rememberFetched('work', 'a.md', 'B text', 's2')).toBe(false);
+    expect((await store.getTreeData('work')).tree).toEqual(TREE);
+    expect((await store.getNote('work', 'a.md')).content).toBe('A secret');
+  });
+
+  test('an unknown session user (cold start offline) still reads the data of the stored owner', async () => {
+    await asUser(null, 'a');
+    await store.putNote('work', 'a.md', { content: 'mine', baseSha: 's1', dirty: true });
+    await store.putTreeData('work', { tree: TREE, tags: TAGS });
+    expect((await getLocalCopy('work', 'a.md')).content).toBe('mine');
+    expect(await listLocalNotes('work')).toHaveLength(1);
+    expect(await readLocalTree('work')).not.toBeNull();
+    expect(await getLocalDraft('work', 'a.md')).not.toBeNull();
+    expect(await rememberTree('work', { tree: TREE })).toBe(true);
+  });
+
+  test('once the session names another user the data is blocked again', async () => {
+    let user = null;
+    await setup({ extra: { currentUser: () => user } });
+    await store.claimAccount('a');
+    await store.putNote('work', 'a.md', { content: 'A secret' });
+    expect(await getLocalCopy('work', 'a.md')).not.toBeNull();
+    user = 'b';
+    expect(await getLocalCopy('work', 'a.md')).toBeNull();
+    expect(await listLocalNotes('work')).toEqual([]);
+  });
+
+  test('the owner itself, an unowned store and a setup without accounts read as before', async () => {
+    await asUser('a', 'a');
+    await store.putNote('work', 'a.md', { content: 'mine' });
+    expect((await getLocalCopy('work', 'a.md')).content).toBe('mine');
+    expect(await listLocalNotes('work')).toHaveLength(1);
+    await asUser('b', null);
+    await store.putNote('work', 'a.md', { content: 'unowned' });
+    expect((await getLocalCopy('work', 'a.md')).content).toBe('unowned');
+    await asUser(null, null);
+    await store.putNote('work', 'a.md', { content: 'unowned' });
+    expect((await getLocalCopy('work', 'a.md')).content).toBe('unowned');
+  });
+});
+
+describe('folder and note exclusions in the kept tree and tags (#156)', () => {
+  test('excluded entries are not stored', async () => {
+    excludeScope('work', 'priv');
+    excludeScope('work', 'locked.md');
+    await rememberTree('work', { tree: TREE, tags: TAGS });
+    const kept = await store.getTreeData('work');
+    expect(names(kept.tree)).toEqual(['a.md']);
+    expect(kept.tags).toEqual({ open: ['a.md'], mixed: ['a.md'] });
+  });
+
+  test('an exclusion that arrives later hides what is already stored, and trims it', async () => {
+    await rememberTree('work', { tree: TREE, tags: TAGS });
+    expect(names((await readLocalTree('work')).tree)).toHaveLength(3);
+    excludeScope('work', 'priv');
+    expect(names((await readLocalTree('work')).tree)).toEqual(['a.md', 'locked.md']);
+    expect((await readLocalTree('work')).tags).toEqual({ open: ['a.md'], mixed: ['a.md'], hidden: ['locked.md'] });
+    const stored = await eventually(async () => {
+      const k = await store.getTreeData('work');
+      expect(k.tags.mixed).toEqual(['a.md']);
+      return k;
+    });
+    expect(names(stored.tree)).toEqual(['a.md', 'locked.md']);
+  });
+
+  test('a snapshot with only a tree or only tags, and a trim with nothing stored, work', async () => {
+    await rememberTree('work', { tags: TAGS });
+    excludeScope('work', 'priv');
+    await eventually(async () => expect((await store.getTreeData('work')).tags.mixed).toEqual(['a.md']));
+    expect((await store.getTreeData('work')).tree).toBeUndefined();
+    await store.clear('work');
+    excludeScope('work', 'locked.md'); // nothing stored: nothing to trim
+    await quietPeriod();
+    expect(await store.getTreeData('work')).toBeNull();
+  });
+
+  test('a failing trim and a release or a whole-notebook exclusion are harmless', async () => {
+    await rememberTree('work', { tree: TREE });
+    store.getTreeData = async () => { throw new Error('closed'); };
+    excludeScope('work', 'priv');
+    await eventually(async () => expect(quiet.warn).toHaveBeenCalledWith('the kept tree could not be trimmed', { error: 'Error' }));
+    excludeScope('other', '');
+    releaseScope('work', 'priv');
+  });
+
+  test('search copies under an excluded folder are not listed, locked notes too', async () => {
+    await store.putNote('work', 'a.md', { content: 'A' });
+    await store.putNote('work', 'priv/x.md', { content: 'X' });
+    excludeScope('work', 'priv');
+    expect((await listLocalNotes('work')).map((n) => n.path)).toEqual(['a.md']);
   });
 });
