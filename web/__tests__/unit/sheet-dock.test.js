@@ -50,6 +50,19 @@ test('the bar is an accessible tablist with one selected tab', () => {
   expect(tab(root, 'notes').textContent).toBe('NNotes');
 });
 
+test('each view element is a tabpanel labelled by its tab, and destroy undoes it', () => {
+  const { root, dock, el } = setup();
+  for (const id of ['tree', 'tags', 'trash']) {
+    const view = id === 'tree' ? 'notes' : id;
+    expect(el(id).getAttribute('role')).toBe('tabpanel');
+    expect(el(id).getAttribute('aria-labelledby')).toBe(tab(root, view).id);
+    expect(tab(root, view).getAttribute('aria-controls')).toBe(id);
+  }
+  dock.destroy();
+  expect(el('tree').hasAttribute('role')).toBe(false);
+  expect(el('tree').hasAttribute('aria-labelledby')).toBe(false);
+});
+
 test('tapping a tab shows that view and tells the caller once', () => {
   const { root, dock, onSelect, el } = setup();
   tab(root, 'trash').click();
