@@ -45,7 +45,9 @@ func TestWebhook_timestampedDeliveryAcceptedOnceThenRefusedAsReplay(t *testing.T
 		t.Errorf("replay = %d, want 401", rec.Code)
 	}
 	// A fresh timestamp over the same body is a new delivery.
-	h3 := tsHeaders("topsecret", strconv.FormatInt(time.Now().Unix()-1, 10), body)
+	// Offsets far apart: a clock tick between requests can never make
+	// two of them share a timestamp and signature.
+	h3 := tsHeaders("topsecret", nowTS(-2*time.Minute), body)
 	if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, h3); rec.Code != http.StatusOK {
 		t.Errorf("fresh timestamp = %d, body=%s", rec.Code, rec.Body)
 	}
@@ -85,7 +87,7 @@ func TestWebhook_timestampBindsSignature(t *testing.T) {
 	}
 	// Timestamp swapped after signing.
 	sw := tsHeaders("topsecret", nowTS(0), body)
-	sw["X-Noteroot-Timestamp"] = nowTS(-time.Second)
+	sw["X-Noteroot-Timestamp"] = nowTS(-time.Minute)
 	if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, sw); rec.Code != http.StatusUnauthorized {
 		t.Errorf("swapped timestamp = %d, want 401", rec.Code)
 	}
@@ -138,6 +140,43 @@ func TestWebhook_failedSignatureThrottle(t *testing.T) {
 	srv.http.Handler.ServeHTTP(other, req)
 	if other.Code != http.StatusOK {
 		t.Errorf("other client = %d, body=%s", other.Code, other.Body)
+	}
+}
+
+func TestWebhook_replaysAndStaleTimestampsDoNotFeedTheThrottle(t *testing.T) {
+	srv := hookServer(t)
+	body := "tick\n"
+	h := tsHeaders("topsecret", nowTS(0), body)
+	if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, h); rec.Code != http.StatusOK {
+		t.Fatalf("first = %d, body=%s", rec.Code, rec.Body)
+	}
+	stale := tsHeaders("topsecret", nowTS(-10*time.Minute), body)
+	for i := 0; i < integrations.HookFailuresPerMinute*2; i++ {
+		if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, h); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("replay %d = %d, want 401", i, rec.Code)
+		}
+		if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, stale); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("stale %d = %d, want 401", i, rec.Code)
+		}
+	}
+	// The same client can still deliver afterwards.
+	fresh := tsHeaders("topsecret", nowTS(-2*time.Minute), body)
+	if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, fresh); rec.Code != http.StatusOK {
+		t.Errorf("fresh after replays = %d, body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestWebhook_unparseableTimestampsCountTowardThrottle(t *testing.T) {
+	srv := hookServer(t)
+	body := "x\n"
+	bad := tsHeaders("topsecret", "not-a-number", body)
+	for i := 0; i < integrations.HookFailuresPerMinute; i++ {
+		if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, bad); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("bad %d = %d, want 401", i, rec.Code)
+		}
+	}
+	if rec := doReq(t, srv, http.MethodPost, "/hooks/work/inbox", body, bad); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("over limit = %d, want 429", rec.Code)
 	}
 }
 

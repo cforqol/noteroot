@@ -88,8 +88,8 @@ func (h *Hook) HandleTimestamped(ctx context.Context, body []byte, sig, timestam
 		if !VerifyTimestamped(secret, timestamp, body, sig) {
 			return "", ErrBadSignature
 		}
-		if !h.admitTimestamped(timestamp, sig) {
-			return "", ErrBadSignature
+		if err := h.admitTimestamped(timestamp, sig); err != nil {
+			return "", err
 		}
 	}
 	if depth >= platform.DefaultMaxDepth {
@@ -139,16 +139,18 @@ func (h *Hook) HandleTimestamped(ctx context.Context, body []byte, sig, timestam
 }
 
 // admitTimestamped applies the clock window and the replay set to a
-// delivery whose signature already verified.
-func (h *Hook) admitTimestamped(timestamp, sig string) bool {
+// delivery whose signature already verified. An unparseable timestamp
+// is ErrBadSignature (it counts toward the throttle); an out-of-window
+// one is ErrStaleTimestamp; a repeat or a full set is ErrReplay.
+func (h *Hook) admitTimestamped(timestamp, sig string) error {
 	secs, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
-		return false
+		return ErrBadSignature
 	}
 	now := h.now()
 	ts := time.Unix(secs, 0)
 	if d := now.Sub(ts); d > TimestampWindow || d < -TimestampWindow {
-		return false
+		return ErrStaleTimestamp
 	}
 	h.replayM.Lock()
 	defer h.replayM.Unlock()
@@ -158,13 +160,13 @@ func (h *Hook) admitTimestamped(timestamp, sig string) bool {
 		}
 	}
 	if _, dup := h.seen[sig]; dup {
-		return false
+		return ErrReplay
 	}
 	if len(h.seen) >= maxSeenSignatures {
-		return false
+		return ErrReplay
 	}
 	h.seen[sig] = ts.Add(TimestampWindow + time.Second)
-	return true
+	return nil
 }
 
 func isNotFound(err error) bool {

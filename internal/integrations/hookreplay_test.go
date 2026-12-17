@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -12,17 +13,20 @@ func TestHook_replaySetExpiresAndIsBounded(t *testing.T) {
 	h.now = func() time.Time { return base }
 	ts := strconv.FormatInt(base.Unix(), 10)
 
-	if !h.admitTimestamped(ts, "sig-a") {
-		t.Fatal("first admit refused")
+	if err := h.admitTimestamped(ts, "sig-a"); err != nil {
+		t.Fatalf("first admit refused: %v", err)
 	}
-	if h.admitTimestamped(ts, "sig-a") {
-		t.Error("replay admitted")
+	if err := h.admitTimestamped(ts, "sig-a"); !errors.Is(err, ErrReplay) {
+		t.Errorf("replay = %v, want ErrReplay", err)
 	}
 	// Once the window has passed, the timestamp itself is stale, and
 	// the entry is pruned.
 	h.now = func() time.Time { return base.Add(TimestampWindow + 2*time.Second) }
-	if h.admitTimestamped(ts, "sig-a") {
-		t.Error("stale timestamp admitted")
+	if err := h.admitTimestamped(ts, "sig-a"); !errors.Is(err, ErrStaleTimestamp) {
+		t.Errorf("stale = %v, want ErrStaleTimestamp", err)
+	}
+	if err := h.admitTimestamped("nope", "sig-a"); !errors.Is(err, ErrBadSignature) {
+		t.Errorf("unparseable = %v, want ErrBadSignature", err)
 	}
 	h.admitTimestamped(strconv.FormatInt(base.Add(TimestampWindow).Unix(), 10), "sig-b")
 	h.replayM.Lock()
@@ -36,12 +40,12 @@ func TestHook_replaySetExpiresAndIsBounded(t *testing.T) {
 	h.now = func() time.Time { return base }
 	h.seen = map[string]time.Time{}
 	for i := 0; i < maxSeenSignatures; i++ {
-		if !h.admitTimestamped(ts, "s"+strconv.Itoa(i)) {
-			t.Fatalf("admit %d refused", i)
+		if err := h.admitTimestamped(ts, "s"+strconv.Itoa(i)); err != nil {
+			t.Fatalf("admit %d refused: %v", i, err)
 		}
 	}
-	if h.admitTimestamped(ts, "overflow") {
-		t.Error("set grew past its bound")
+	if err := h.admitTimestamped(ts, "overflow"); !errors.Is(err, ErrReplay) {
+		t.Errorf("full set = %v, want ErrReplay", err)
 	}
 }
 

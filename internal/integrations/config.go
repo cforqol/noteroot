@@ -186,6 +186,13 @@ var (
 	ErrHookNotFound        = errors.New("hook not found")
 	// ErrBadSignature: HMAC over the body did not match the secret.
 	ErrBadSignature = errors.New("bad signature")
+	// ErrReplay and ErrStaleTimestamp: a correctly signed timestamped
+	// delivery that was refused (already seen, replay set full, or the
+	// timestamp outside the window). The HTTP answer is the same 401 as
+	// ErrBadSignature, but a legitimate sender retrying is not an
+	// attacker, so neither counts toward the failed-signature throttle.
+	ErrReplay         = errors.New("replayed delivery")
+	ErrStaleTimestamp = errors.New("timestamp outside window")
 	// ErrDepthExceeded: the delivery's chain depth is already at the
 	// bus limit — accepting the write would create content the event
 	// bus is about to drop, the classic echo-loop failure mode.

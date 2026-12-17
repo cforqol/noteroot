@@ -810,7 +810,14 @@ no secret yet (indistinguishable); `409` event chain depth exceeded; `413` body
 over 1 MiB; `429` with `Retry-After` after 10 bad-signature answers within a
 minute from the same client address on the same hook. The `429` check runs
 before the signature is verified, so a throttled client is refused even with a
-correct signature; successful deliveries do not count.
+correct signature; successful deliveries do not count. Replays and
+out-of-window timestamps answer `401` too but do not count toward the
+throttle; only signature mismatches and unparseable timestamps do. The budget
+is shared by all clients behind one address (NAT, a proxy not configured as
+trusted, an IPv6 /64) and resets after a minute. The replay set is capped at
+4096 entries per hook: when it is full of live entries, timestamped deliveries
+get `401` until old ones expire (5 minutes). That cap is unreachable below
+about 13 deliveries per second sustained.
 
 ## Credentials at rest
 

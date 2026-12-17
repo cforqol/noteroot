@@ -182,6 +182,9 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, integrations.ErrBadSignature):
 		s.integ.HookFail(throttle)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "bad signature"})
+	case errors.Is(err, integrations.ErrReplay), errors.Is(err, integrations.ErrStaleTimestamp):
+		// Same answer, but a retrying sender does not feed the throttle.
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "bad signature"})
 	case errors.Is(err, integrations.ErrDepthExceeded):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "event chain depth exceeded"})
 	case err != nil:

@@ -1,7 +1,7 @@
 #!/bin/bash
 # install_go.sh
 
-VERSION=1.27.2
+VERSION=1.27.5
 case "$(uname -m)" in
   x86_64)  ARCH=linux-amd64 ;;
   aarch64) ARCH=linux-arm64 ;;
@@ -18,4 +18,4 @@ export PATH=$PATH:/usr/local/go/bin:$HOME/go/bin
 EOF
 source ~/.profile
 
-go version    # expect: go version go1.27.2 linux/amd64
+go version    # expect: go version go1.27.5 linux/amd64

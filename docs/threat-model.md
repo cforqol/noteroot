@@ -401,7 +401,16 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
   throttled per client address (same peer/trusted-proxy keying as the login
   throttle, IPv6 by /64) and per hook: 10 per minute, then `429` with
   `Retry-After`, checked before any signature work; successful deliveries do
-  not count and the table is bounded. An unknown notebook, an unknown hook and
+  not count and the table is bounded. Only real signature mismatches and
+  unparseable timestamps count: a replay or an out-of-window timestamp still
+  answers `401` but does not feed the throttle, since a legitimate sender
+  retrying is not an attacker. The budget is shared by every client that
+  arrives from one address (NAT, a reverse proxy that is not configured as
+  trusted, an IPv6 /64) for the 1-minute window, so one noisy or hostile
+  neighbour can lock the others out of that hook for up to a minute. The replay
+  set holds at most 4096 entries per hook; when it is full of live entries a
+  timestamped delivery is refused with `401` until entries age out (5 minutes).
+  That needs about 13 signed deliveries per second sustained to reach. An unknown notebook, an unknown hook and
   a hook with no secret answer the same `404`, so only a hook that exists and
   has a secret can be told apart (`401`/`429`), by someone who holds no
   secret and gets ten guesses a minute.
