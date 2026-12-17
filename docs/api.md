@@ -182,7 +182,8 @@ bypasses them.
   rename or move, and delete. No server change was needed: a `412` on a
   create-only write or a guarded delete is what the client settles as a
   conflict, and a `404` on a delete or a `409` on a folder create as already
-  done.
+  done. A folder create that meets a file of that name answers `409` with
+  `code: "exists_as_file"` (#334); the client keeps that operation as failed.
 - Replay semantics in short: the key identifies one logical operation, so a
   retry after a lost answer returns the first result (`Idempotent-Replayed:
   true`); a changed request under the same key is `422` (the client then

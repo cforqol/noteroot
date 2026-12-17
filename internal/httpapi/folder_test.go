@@ -61,6 +61,9 @@ func TestCreateFolder(t *testing.T) {
 	if rec := folderReq(t, srv, http.MethodPost, "work", "", `{"path":"projects/2026"}`); rec.Code != http.StatusConflict {
 		t.Errorf("duplicate = %d, want 409", rec.Code)
 	}
+	if rec := folderReq(t, srv, http.MethodPost, "work", "", `{"path":"projects/2026"}`); !strings.Contains(rec.Body.String(), "already exists") || strings.Contains(rec.Body.String(), "exists_as_file") {
+		t.Errorf("duplicate folder body = %s, want a plain exists answer", rec.Body.String())
+	}
 	if rec := folderReq(t, srv, http.MethodPost, "work", "", `{"path":"a.md"}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("note-like name = %d, want 400", rec.Code)
 	}
@@ -78,6 +81,16 @@ func TestCreateFolder(t *testing.T) {
 	}
 	if rec := folderReq(t, srv, http.MethodPost, "nope", "", `{"path":"x"}`); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown notebook = %d, want 404", rec.Code)
+	}
+}
+
+// #334: a file with the folder's name is a clash the client must not take for
+// "the folder exists already".
+func TestCreateFolder_fileOfThatNameSaysSo(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, notesFixture(t, map[string]string{"plain": "not a note"}))
+	rec := folderReq(t, srv, http.MethodPost, "work", "", `{"path":"plain"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"exists_as_file"`) {
+		t.Fatalf("status = %d, body = %s, want 409 exists_as_file", rec.Code, rec.Body.String())
 	}
 }
 

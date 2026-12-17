@@ -47,6 +47,12 @@ func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) {
 	if err := v.Mkdir(req.Path); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrConflict):
+			// A folder that exists already is what a replayed create expects;
+			// a file of that name is a real clash and says so (#334).
+			if isDir, derr := v.IsDir(req.Path); derr == nil && !isDir {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "a file has that name", "code": "exists_as_file"})
+				return
+			}
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "path already exists"})
 		default:
 			s.vaultError(w, r, err)

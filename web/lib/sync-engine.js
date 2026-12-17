@@ -368,7 +368,10 @@ export function createSyncEngine({
     try {
       copy = await saveConflictCopy({
         path: op.path,
-        date: conflictDate(new Date(now())),
+        // The day the edit was queued, not today: a replay after a crash (or on
+        // another day) asks for the same name and key, so the server hands back
+        // the copy it made before instead of a second one (#328).
+        date: conflictDate(new Date(op.createdAt ?? now())),
         create: (copyPath, n) => createCopy(op.slug, copyPath, content, `${op.opId}:copy:${n}`),
       });
     } catch (err) {
@@ -431,7 +434,7 @@ export function createSyncEngine({
    * What an answer means for this kind of operation, when it is not the usual
    * (null: nothing special). Update: 412 edit-edit, 404 edit-delete. New note:
    * 412 create-create. Delete: 412 delete-edit, 404 done. Folder create: 409
-   * (exists) is done; folder delete: 404 is done. Anything else of a rename,
+   * (exists, unless a file has that name) is done; folder delete: 404 is done. Anything else of a rename,
    * move or folder change that is refused is a plain `failed` operation (the
    * target exists, the source is gone).
    */
@@ -442,7 +445,8 @@ export function createSyncEngine({
     if (op.type === 'create' && !folder && kind === 'conflict') return keepAsCopy(store, op, e, run, content, 'create-create');
     if (op.type === 'delete' && !folder && kind === 'conflict') return keepAfterDeleteConflict(store, op, e, run);
     if (op.type === 'delete' && kind === 'missing') return alreadyDone(store, op, run, 'gone');
-    if (op.type === 'create' && folder && e?.status === 409) return alreadyDone(store, op, run, 'exists');
+    // A file of that name is a clash, not the folder (#334): it stays a failed operation.
+    if (op.type === 'create' && folder && e?.status === 409 && e.code !== 'exists_as_file') return alreadyDone(store, op, run, 'exists');
     return null;
   }
 

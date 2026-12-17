@@ -587,6 +587,30 @@ describe('412 conflicts and other refusals', () => {
     expect(store.conflicts[0].copyPath).toBe(copies[2].path);
   });
 
+  test('the copy is named after the day the edit was queued, so a replay on another day asks for the same name and key (#328)', async () => {
+    const queued = new Date(2026, 2, 1, 23, 59).getTime();
+    const { engine, copies, clock } = setup({
+      ops: [op('a.md', { createdAt: queued })],
+      send: async () => { throw httpError(412); },
+      createCopy: async () => { clock.advance(2 * 86_400_000); return { sha: 'c' }; },
+    });
+    await engine.start();
+    expect(copies[0].path).toBe('a (conflict 2026-03-01).md');
+    expect(copies[0].key).toMatch(/:copy:1$/);
+  });
+
+  test('a copy made before the entry was settled is asked for again under the same path and key, even a day later (#328)', async () => {
+    const { engine, store, copies, clock } = setup({
+      ops: [op('a.md', { createdAt: new Date(2026, 2, 1, 23, 59).getTime() })],
+      send: async () => { throw httpError(412); },
+      createCopy: async () => { if (copies.length === 1) { store.settleOutcome = 'stale'; clock.advance(2 * 86_400_000); } return { sha: 'c' }; },
+    });
+    await engine.start();
+    expect(copies.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(copies.map((c) => c.path))).toEqual(new Set(['a (conflict 2026-03-01).md']));
+    expect(new Set(copies.map((c) => c.key)).size).toBe(1);
+  });
+
   test('text typed while the conflict was being kept is never dropped: the operation goes again', async () => {
     const { engine, store, copies } = setup({
       ops: [op('a.md')],
@@ -1686,6 +1710,15 @@ describe('structure operations (#152)', () => {
     await engine.start();
     expect(store.outbox).toEqual([]);
     expect(lg.info).toHaveBeenCalledWith('operation found its result in place', expect.objectContaining({ why: 'exists' }));
+  });
+
+  test('a file with the folder name is a failed operation, not a folder that exists already; the children wait (#334)', async () => {
+    const { engine, store } = setup({
+      ops: [folder('create', 'dir'), op('dir/a.md', { type: 'create' })],
+      sendStructure: async () => { throw httpError(409, { code: 'exists_as_file' }); },
+    });
+    await engine.start();
+    expect(store.outbox.map((o) => [o.path, o.state])).toEqual([['dir', 'failed'], ['dir/a.md', 'pending']]);
   });
 
   test('a note that exists on the server at replay time is a create-create conflict: the remote stays, the new note gets a conflict name', async () => {
