@@ -207,8 +207,9 @@ consequences for design decisions elsewhere.
   whole notebook's copies — so locked content is not readable offline at
   all. Otherwise the posture is that of
   adversary 3: whoever holds the device's browser profile holds what was
-  read on it. Originals, exports and backups are never cached, and offline
-  is read-only — nothing is written or queued locally.
+  read on it. Originals, exports and backups are never cached. Offline
+  editing (#148) also keeps plaintext note copies and queued edits in
+  IndexedDB; see "Browser data at rest" below.
 - Error bodies and log lines are treated as a disclosure channel (#132). A
   server-side failure answers with a fixed message (`store failed`,
   `backup failed`, …, plus `no space left on device` or `timed out` when that

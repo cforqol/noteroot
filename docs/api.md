@@ -138,6 +138,19 @@ plugins, which run in the browser and have no API, and server-side (Lua)
 plugins, under `/n/{slug}/plugins`) are a separate thing; see
 [ADR 0010](adr/0010-plugins-vs-integrations.md).
 
+### Conditional writes (`If-Match`, `If-None-Match`)
+
+Note `PUT` takes `If-Match: "<sha>"` (the sha of the version the client read) or
+`If-None-Match: *` (create only). A mismatch answers `412` with
+`{"error": "precondition failed", "currentSha": "<sha>"}` (`"already exists"`
+for a create-only write onto an existing path; `currentSha` is the version the
+server holds now) and writes nothing. `If-Match: *` requires the note to exist.
+`?force=1` on a `PUT` overwrites after a mismatch (the response then carries
+`externalChange: true`). Delete to trash requires `If-Match` (`428` without it)
+and answers `412` with `currentSha` when the note changed. The offline client
+relies on exactly these answers: a `412` is settled as a conflict, never
+retried blindly.
+
 ### Idempotent writes (`Idempotency-Key`, #159)
 
 Note `PUT`, `PATCH`, `DELETE` and folder `POST`, `PATCH`, `DELETE` accept an
@@ -170,6 +183,12 @@ bypasses them.
   create-only write or a guarded delete is what the client settles as a
   conflict, and a `404` on a delete or a `409` on a folder create as already
   done.
+- Replay semantics in short: the key identifies one logical operation, so a
+  retry after a lost answer returns the first result (`Idempotent-Replayed:
+  true`); a changed request under the same key is `422` (the client then
+  rotates the key once); a different key for work that already happened is
+  settled by the `If-Match` / `If-None-Match` guards above (`412`), never by a
+  duplicate write.
 
 ## Archive import (browser API)
 

@@ -992,7 +992,12 @@ those changes are queued the same way and sent in order.
   missing size information is sized by reading its body, and any Cache
   Storage error reads as `0 B` rather than showing an error.
 - **Settings → *Offline* → Clear cache** deletes every saved note and image
-  copy from this browser. The app itself stays available offline.
+  copy from this browser. The app itself stays available offline. Changes
+  that have not synced yet are kept unless you confirm the dialog that lists
+  them.
+- **Not supported offline:** uploading attachments (it waits until you are
+  back online), search over notes you have not opened (offline search covers
+  the kept notes only), and anything in a locked or encrypted notebook.
 
 Connectivity is read from the browser's own online/offline signal, corrected
 both ways by reads (a note served from its saved copy switches the app to

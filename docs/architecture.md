@@ -647,8 +647,9 @@ network interface staying up while the server itself is unreachable (a
 captive portal, a dead upstream, the server down), with nothing else to
 read until the next request happens to be made.
 
-While offline, `notes-api.js` throws
-`OfflineError` for any non-GET before it reaches the network (resumable
+While offline, `notes-api.js` queues note and folder writes in the local
+store for eligible notebooks (see "Offline editing and sync" below) and throws
+`OfflineError` for every other non-GET before it reaches the network (resumable
 import chunks, which bypass `request()`, carry the same check), and
 `app.js` shows the top-bar offline notice (`offlineNotice` in `lib/sync-status.js`, #155), disables the entry points that start a
 write (`OFFLINE_GATED_IDS`: new note, today's note, split edit; not Edit, #151) and opens the editor only for notes that may be kept offline (`offlineEditBlock`). The few
@@ -662,10 +663,24 @@ server's offset when the connection returns. Settings → Offline → *Clear
 cache* is `caches.delete('noteroot-offline-v1')` from the page — Cache
 Storage is shared with the worker, so no message round-trip is needed.
 Cross-origin requests (the CDN-loaded highlight.js and Mermaid) are not
-handled by the worker at all. This is a read cache, not a replica.
-[ADR 0009](adr/0009-offline-editing-and-sync.md) supersedes ADR 0001 and
-designs offline editing (#149; implementation #150-#162). Landed so far: the
-local store (`lib/offline-store.js`, #150), the retention policy
+handled by the worker at all. The service worker cache is a read cache, not a replica.
+
+**Offline editing and sync** — [ADR 0009](adr/0009-offline-editing-and-sync.md)
+(epic #148; a ticket text that says "ADR 0005" means this record: 0005 is the
+login auth mode) supersedes ADR 0001. Three layers: the **store**
+(`lib/offline-store.js`, IndexedDB `noteroot-offline`: `notes`, `tree`,
+`outbox`, `conflicts`, `meta`; sealing codec still the identity pending #158),
+the **outbox** (ordered, coalesced and folded operations: update, create,
+rename, move, delete; written by `lib/offline-writes.js` and
+`lib/offline-structure.js` through the `notes-api.js` chokepoint) and the
+**sync engine** (`lib/sync-engine.js`: one replaying tab via a Web Lock,
+`Idempotency-Key` = operation id, `If-Match` / `If-None-Match` guards, a `412`
+becomes a conflict copy and a `conflicts` entry, see `lib/conflicts.js`).
+Server side, only the optional `Idempotency-Key` handling was added
+([api.md](api.md#idempotent-writes-idempotency-key-159)). Excluded: locked and
+encrypted notebooks, attachment upload (#157, deferred). Browser data at rest
+and clearing: [threat model](threat-model.md#browser-data-at-rest-158).
+Implementation status: the local store (`lib/offline-store.js`, #150), the retention policy
 (`lib/offline-policy.js`, #158) and offline note updates (#151,
 `lib/offline-writes.js`, see the module table); replay (#153, `lib/sync-engine.js`), offline
 structure changes (#152, `lib/offline-structure.js`: create, rename, move and

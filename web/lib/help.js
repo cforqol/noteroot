@@ -47,6 +47,7 @@ export const HELP_SECTIONS = [
     items: [
       'Edits save automatically (set the delay in **Settings → Editor**) and whenever you switch notes or press **Done**.',
       'If a save fails, for example offline, your text is kept in this browser and offered back the next time you open the note.',
+      'Offline, notes and folders you have opened can still be edited, created, renamed, moved and deleted: the changes wait on this device and sync when you are back online. The top-bar sync indicator lists them. Locked and encrypted notebooks are not kept offline, offline search covers only the notes kept here, and attachments cannot be uploaded offline.',
       'If the note changed elsewhere, you choose: reload theirs or keep yours.',
     ],
   },
