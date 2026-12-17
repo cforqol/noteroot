@@ -724,7 +724,8 @@ export function createSyncEngine({
     if (!isOnline()) {
       parkUntilOnline();
       refresh();
-      return Promise.resolve();
+      // A page loaded offline has not counted its queue yet: the indicator says how many wait.
+      return countNow().catch((e) => log.warn('could not count the queued changes', { error: e?.name }));
     }
     if (active) {
       rerun = { trigger, force: force || !!rerun?.force };

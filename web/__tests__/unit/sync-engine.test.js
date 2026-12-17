@@ -334,6 +334,13 @@ describe('offline and connectivity triggers', () => {
     expect(engine.getState().state).toBe('idle');
   });
 
+  test('offline at start still counts the queue, so a reload offline keeps showing what waits (found by #161)', async () => {
+    const { engine, sends } = setup({ ops: [op('a.md'), op('b.md')], online: false });
+    await engine.start();
+    expect(engine.getState()).toMatchObject({ state: 'offline', counts: { pending: 2, total: 2 } });
+    expect(sends).toHaveLength(0);
+  });
+
   test('going offline while idle shows offline; back online replays what was queued meanwhile', async () => {
     const { engine, store, net, sends } = setup();
     const seen = [];

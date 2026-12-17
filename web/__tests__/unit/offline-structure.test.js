@@ -437,6 +437,13 @@ describe('the local tree', () => {
     expect(out.children[1].children[0]).toMatchObject({ name: 'deep', unsynced: true });
   });
 
+  test('a note created in an empty notebook, whose root has no children list, appears (found by #161)', () => {
+    const empty = { name: '', path: '', isDir: true }; // what the server sends for an empty vault
+    const out = applyOpsToTree(empty, [op({ type: 'create', path: 'first.md' })]);
+    expect(out.children.map((c) => c.path)).toEqual(['first.md']);
+    expect(out.children[0]).toMatchObject({ unsynced: true });
+  });
+
   test('a created folder appears; one that exists already is left as it is', () => {
     const out = applyOpsToTree(tree(), [op({ type: 'create', folder: true, path: 'docs' }), op({ type: 'create', folder: true, path: 'a/b' })]);
     expect(names(out)).toBe('a/[a/b/[]],docs/[docs/a.md,docs/sub/[docs/sub/deep.md]],b.md');

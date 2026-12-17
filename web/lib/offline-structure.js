@@ -324,10 +324,12 @@ function dirAt(root, dir) {
 
 function place(root, node) {
   const parent = dirAt(root, parentDir(node.path));
-  const same = parent.children.findIndex((c) => c.name === node.name);
-  if (same >= 0) parent.children.splice(same, 1);
-  parent.children.push(node);
-  parent.children.sort(order);
+  // An empty notebook's root (and an empty folder) comes without a list.
+  const siblings = (parent.children ||= []);
+  const same = siblings.findIndex((c) => c.name === node.name);
+  if (same >= 0) siblings.splice(same, 1);
+  siblings.push(node);
+  siblings.sort(order);
 }
 
 function retarget(node, path) {
