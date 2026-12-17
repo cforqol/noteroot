@@ -553,11 +553,28 @@ function makeStore({ db, codec, now, newId, log }) {
         const cur = await req(outbox.get(seq));
         if (!cur) return null;
         if (cur.state === 'inflight' || cur.held) return 'busy';
-        await req(outbox.put({ ...cur, state: 'paused', held: cur.state, heldAt: now() }));
-        return { previous: cur.state };
+        const heldAt = now();
+        await req(outbox.put({ ...cur, state: 'paused', held: cur.state, heldAt }));
+        return { previous: cur.state, heldAt };
       });
       return outcome;
     });
+  }
+
+  /**
+   * Give an operation back to the state a hold replaced, but only while the
+   * hold is still the one set at `heldAt`: a hold that was undone meanwhile
+   * (a stale one, #336) and taken again, or an operation sent since, is left
+   * alone. Resolves to whether it was restored.
+   */
+  function releaseHold(seq, heldAt) {
+    return serial(() => run(['outbox'], 'readwrite', async ({ outbox }) => {
+      const cur = await req(outbox.get(seq));
+      if (!cur?.held || cur.heldAt !== heldAt) return false;
+      const { held, heldAt: _at, ...rest } = cur;
+      await req(outbox.put({ ...rest, state: held }));
+      return true;
+    }));
   }
 
   /**
@@ -915,7 +932,7 @@ function makeStore({ db, codec, now, newId, log }) {
 
   return {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
-    enqueue, listOutbox, updateOp, holdOp, releaseStaleHolds, discardOp, completeOp, completeUpdate, commit,
+    enqueue, listOutbox, updateOp, holdOp, releaseHold, releaseStaleHolds, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     getTreeData, putTreeData, updateTreeData, usage, clearClean,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,

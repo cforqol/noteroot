@@ -166,9 +166,16 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
       if (!o) return null;
       if (store.holdOutcome === 'busy') return 'busy';
       const previous = o.state;
+      o.heldPrev = previous;
       o.state = 'paused';
       calls.push('holdOp');
-      return { previous };
+      return { previous, heldAt: 1 };
+    },
+    async releaseHold(s) {
+      const o = outbox.find((x) => x.seq === s);
+      if (o?.heldPrev) { o.state = o.heldPrev; delete o.heldPrev; }
+      calls.push('releaseHold');
+      return !!o;
     },
     released: 0, // what releaseStaleHolds answers
     async releaseStaleHolds() { calls.push('releaseStaleHolds'); return store.released; },

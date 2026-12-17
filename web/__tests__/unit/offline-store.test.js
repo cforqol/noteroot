@@ -1079,7 +1079,7 @@ describe('discardOp dependents and holdOp (#155 QA)', () => {
     const s = await open();
     const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
     await s.updateOp(u.seq, { state: 'failed' });
-    expect(await s.holdOp(u.seq)).toEqual({ previous: 'failed' });
+    expect(await s.holdOp(u.seq)).toEqual({ previous: 'failed', heldAt: expect.any(Number) });
     expect((await s.listOutbox())[0]).toMatchObject({ state: 'paused', path: 'a.md', baseSha: 's' });
     expect(await s.discardOp(u.seq)).toEqual({ removed: 1 });
     expect(await s.holdOp(u.seq)).toBeNull();
@@ -1089,15 +1089,33 @@ describe('discardOp dependents and holdOp (#155 QA)', () => {
   test('a second hold of the same operation is refused: two tabs keeping one text make one note (#337)', async () => {
     const s = await open();
     const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
-    expect(await s.holdOp(u.seq)).toEqual({ previous: 'pending' });
+    const hold = await s.holdOp(u.seq);
+    expect(hold).toEqual({ previous: 'pending', heldAt: expect.any(Number) });
     expect(await s.holdOp(u.seq)).toBe('busy');
     // Other changes to a held operation keep the hold.
     await s.updateOp(u.seq, { attempts: 1 });
     expect((await s.listOutbox())[0]).toMatchObject({ attempts: 1, held: 'pending' });
     // Taking it back (the keep failed) clears the hold, so it can be held again.
-    await s.updateOp(u.seq, { state: 'pending', held: undefined, heldAt: undefined });
+    expect(await s.releaseHold(u.seq, hold.heldAt)).toBe(true);
+    expect((await s.listOutbox())[0]).toMatchObject({ state: 'pending' });
     expect((await s.listOutbox())[0]).not.toHaveProperty('held');
-    expect(await s.holdOp(u.seq)).toEqual({ previous: 'pending' });
+    expect(await s.holdOp(u.seq)).toMatchObject({ previous: 'pending' });
+    s.close();
+  });
+
+  test('releaseHold gives back only its own hold: one undone as stale and taken again, or an operation gone, is left alone (#336 QA)', async () => {
+    let t = 1000;
+    const s = await open({ now: () => t });
+    const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
+    const first = await s.holdOp(u.seq);
+    t = 900_000;
+    expect(await s.releaseStaleHolds(600_000)).toBe(1); // the first tab is slow: its hold was undone
+    const second = await s.holdOp(u.seq);              // another tab holds it now
+    expect(await s.releaseHold(u.seq, first.heldAt)).toBe(false);
+    expect((await s.listOutbox())[0]).toMatchObject({ state: 'paused', held: 'pending', heldAt: second.heldAt });
+    expect(await s.releaseHold(u.seq, second.heldAt)).toBe(true);
+    expect(await s.releaseHold(u.seq, second.heldAt)).toBe(false); // not held any more
+    expect(await s.releaseHold(9999, 1)).toBe(false); // gone
     s.close();
   });
 
