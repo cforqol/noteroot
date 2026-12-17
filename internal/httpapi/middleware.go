@@ -292,10 +292,27 @@ func clientIP(r *http.Request) string {
 // trusted proxy vouches for them, so with NOTEROOT_TRUSTED_PROXIES unset
 // the key is the real peer: rotating X-Forwarded-For buys no fresh budget.
 func throttleKey(r *http.Request) string {
+	ip := peerAddr(r)
 	if t := proxyPolicy(r); t != nil && t.Restricted() && peerTrusted(r) {
-		return clientIP(r)
+		ip = clientIP(r)
 	}
-	return peerAddr(r)
+	return throttleBucket(ip)
+}
+
+// throttleBucket folds an IPv6 address to its /64: one subscriber holds
+// a whole /64 and can rotate through it freely, so keying on the full
+// address would give an attacker a fresh budget per guess. IPv4 and
+// unparsable values are returned as they are.
+func throttleBucket(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || a.Is4() || a.Is4In6() {
+		return ip
+	}
+	p, err := a.WithZone("").Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
 }
 
 // Log writes one line per request. user is the identity Auth or a

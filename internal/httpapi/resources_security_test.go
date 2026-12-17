@@ -116,3 +116,47 @@ func TestGetResource_cacheControl(t *testing.T) {
 		}
 	})
 }
+
+// Chromium's PDF viewer refuses a sandboxed document, so a PDF is served
+// without the sandbox CSP (nosniff stays).
+func TestGetResource_pdfOmitsSandboxCSP(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	sha := uploadSha(t, srv, "doc.pdf", "application/pdf", []byte("%PDF-1.4 pdf body"))
+	rec := getRes(t, srv, "/n/work/resources/"+sha)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); strings.Contains(csp, "sandbox") {
+		t.Errorf("pdf CSP = %q, must not sandbox", csp)
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("pdf lost nosniff")
+	}
+}
+
+// A download is named after the original upload, not the sha.
+func TestGetResource_downloadUsesOriginalFilename(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+	sha := uploadSha(t, srv, "my%20report%20%C3%A9.html", "text/html", []byte("<b>named</b>"))
+	cd := getRes(t, srv, "/n/work/resources/"+sha).Header().Get("Content-Disposition")
+	if !strings.HasPrefix(cd, `attachment; filename="my report _.html"`) || strings.Contains(cd, sha) {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	if !strings.Contains(cd, "filename*=UTF-8''my%20report%20%C3%A9.html") {
+		t.Errorf("no UTF-8 filename* in %q", cd)
+	}
+}
+
+func TestContentDispositionAttachment(t *testing.T) {
+	if got := contentDispositionAttachment("", "abc123"); got != `attachment; filename="abc123"` {
+		t.Errorf("sha fallback = %q", got)
+	}
+	got := contentDispositionAttachment("a\"b\\c\r\nd.bin", "x")
+	quoted := strings.SplitN(got, "; filename*", 2)[0]
+	if strings.ContainsAny(quoted, "\r\n\\") || strings.Count(quoted, `"`) != 2 {
+		t.Errorf("unsafe quoted string: %q", got)
+	}
+	if got := contentDispositionAttachment("../../etc/passwd", "x"); strings.Contains(got, "/") {
+		t.Errorf("path kept: %q", got)
+	}
+}

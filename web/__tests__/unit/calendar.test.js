@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import { readFileSync } from 'node:fs';
 import { calendarPlugin } from '../../plugins/calendar/plugin.js';
 import { createTopbarButton } from '../../lib/ui-plugins.js';
 
@@ -107,6 +108,9 @@ test('destroy removes the widget; the button belongs to the host', () => {
 });
 
 test('the plugin never creates the button itself', () => {
-  expect(calendarPlugin.init.toString()).not.toMatch(/createElement/);
+  const src = readFileSync(new URL('../../plugins/calendar/plugin.js', import.meta.url), 'utf8');
+  // The widget's own prev/next buttons are fine; the top bar toggle is the host's.
+  expect(src).not.toMatch(/id\s*=\s*["'`]cal-toggle/);
+  expect(src).not.toMatch(/#topbar|querySelector\(\s*["'`]header/);
   expect($('#topbar').children).toHaveLength(1);
 });

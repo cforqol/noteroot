@@ -29,13 +29,57 @@ func TestWarnings_forwardWithoutTrustedProxies(t *testing.T) {
 
 func TestWarnings_otherModesQuiet(t *testing.T) {
 	unsetenv(t, "NOTEROOT_TRUSTED_PROXIES")
+	unsetenv(t, "NOTEROOT_PUBLIC_ORIGIN")
 	setenv(t, "NOTEROOT_AUTH_MODE", "none")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, w := range cfg.Warnings() {
+		if strings.Contains(w, "NOTEROOT_TRUSTED_PROXIES") {
+			t.Errorf("none mode warned about proxies: %q", w)
+		}
+	}
+}
+
+func TestWarnings_hostGuardNamesTheOverrides(t *testing.T) {
+	unsetenv(t, "NOTEROOT_PUBLIC_ORIGIN")
+	setenv(t, "NOTEROOT_AUTH_MODE", "none")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := cfg.Warnings()
+	if len(w) != 1 || !strings.Contains(w[0], "421") ||
+		!strings.Contains(w[0], "NOTEROOT_ALLOWED_HOSTS") || !strings.Contains(w[0], "NOTEROOT_PUBLIC_ORIGIN") {
+		t.Fatalf("Warnings() = %q, want one host guard warning", w)
+	}
+
+	setenv(t, "NOTEROOT_PUBLIC_ORIGIN", "https://notes.example.com")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if w := cfg.Warnings(); len(w) != 0 {
-		t.Errorf("none mode warned about proxies: %q", w)
+		t.Errorf("guard off but warned: %q", w)
+	}
+}
+
+func TestWarnings_loginWithoutTrustedProxies(t *testing.T) {
+	unsetenv(t, "NOTEROOT_TRUSTED_PROXIES")
+	cfg := Config{AuthMode: AuthLogin}
+	w := cfg.Warnings()
+	if len(w) != 1 || !strings.Contains(w[0], "share one login throttle") ||
+		!strings.Contains(w[0], "NOTEROOT_TRUSTED_PROXIES") {
+		t.Fatalf("Warnings() = %q, want one login throttle warning", w)
+	}
+	tp, err := ParseProxyTrust("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TrustedProxies = tp
+	if w := cfg.Warnings(); len(w) != 0 {
+		t.Errorf("restricted proxies still warned: %q", w)
 	}
 }
 

@@ -121,6 +121,24 @@ describe('syncUiPlugins', () => {
     expect(plugin.init).toHaveBeenCalledTimes(2);
   });
 
+  test('overlapping syncs during a slow init build one button', async () => {
+    document.body.innerHTML = '<div id="topbar"></div>';
+    let release;
+    const plugin = fakePlugin('slow', {
+      contributes: { topbarItem: { elementId: 'slow-btn', label: 'Slow', icon: 'S' } },
+      init: jest.fn(() => new Promise((r) => { release = r; })),
+    });
+    setUiPluginEnabled('notes', 'slow', true);
+    const first = syncUiPlugins('notes', [plugin]);
+    const second = syncUiPlugins('notes', [plugin]);
+    await second;
+    expect(plugin.init).toHaveBeenCalledTimes(1);
+    release({});
+    await first;
+    expect(document.querySelectorAll('#slow-btn')).toHaveLength(1);
+    document.body.innerHTML = '';
+  });
+
   test('a failing init is logged and leaves the plugin inactive', async () => {
     const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const plugin = fakePlugin('bad', {

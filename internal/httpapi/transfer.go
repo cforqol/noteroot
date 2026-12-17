@@ -248,9 +248,16 @@ func (s *Server) downloadExportJob(w http.ResponseWriter, r *http.Request) {
 	}
 	// An encrypted notebook's export is plaintext on disk: it lives only
 	// until it has been delivered once in full.
+	// A short write (client gone, broken pipe) or a cancelled request
+	// keeps the archive so the download can be retried or resumed.
 	sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
 	http.ServeContent(sw, r, exportArchiveName, modTime, f)
-	if sw.code == http.StatusOK && r.Method == http.MethodGet {
+	size := int64(-1)
+	if fi, statErr := f.Stat(); statErr == nil {
+		size = fi.Size()
+	}
+	if sw.code == http.StatusOK && r.Method == http.MethodGet &&
+		sw.bytes == size && r.Context().Err() == nil {
 		_ = os.RemoveAll(dir)
 	}
 }

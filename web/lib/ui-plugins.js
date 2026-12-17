@@ -85,6 +85,7 @@ export function createTopbarButton(item) {
 }
 
 const _active = new Map(); // id → { handle, host }
+const _starting = new Set(); // ids whose init is still running
 
 /** Destroy one active plugin and remove its host-built button. */
 function teardown(id) {
@@ -108,15 +109,19 @@ export async function syncUiPlugins(slug, registry) {
   for (const plugin of registry) {
     const want = getUiPluginEnabled(slug, plugin.id);
     const running = _active.has(plugin.id);
-    if (want && !running) {
+    if (want && !running && !_starting.has(plugin.id)) {
       const item = plugin.contributes?.topbarItem;
       const host = item ? createTopbarButton(item) : null;
+      // Marked before the await: an overlapping sync must not build a second button.
+      _starting.add(plugin.id);
       try {
         const handle = await plugin.init(slug, host);
         _active.set(plugin.id, { handle: handle || {}, host });
       } catch (e) {
         host?.remove();
         console.error(`[ui-plugin] ${plugin.id} init failed`, e);
+      } finally {
+        _starting.delete(plugin.id);
       }
     } else if (!want && running) {
       teardown(plugin.id);

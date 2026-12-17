@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,5 +80,60 @@ func TestExportJob_plainExportSurvivesDownload(t *testing.T) {
 		if dl := downloadExportJobReq(t, srv, "work", id, ""); dl.Code != http.StatusOK {
 			t.Fatalf("download %d = %d", i, dl.Code)
 		}
+	}
+}
+
+// brokenWriter fails every write after limit bytes, like a client that
+// dropped the connection mid-download.
+type brokenWriter struct {
+	http.ResponseWriter
+	limit, n int
+}
+
+func (b *brokenWriter) Write(p []byte) (int, error) {
+	if b.n+len(p) > b.limit {
+		k := b.limit - b.n
+		b.n = b.limit
+		return k, errors.New("broken pipe")
+	}
+	b.n += len(p)
+	return b.ResponseWriter.Write(p)
+}
+
+// An interrupted download of an encrypted notebook's export must leave the
+// archive in place so it can be fetched again; only a full one deletes it.
+func TestExportJob_encryptedExportSurvivesInterruptedDownload(t *testing.T) {
+	srv := encServer(t, map[string]string{"a.md": "secret"})
+	enableEnc(t, srv)
+	var created map[string]any
+	decodeJSON(t, createExportJobReq(t, srv, "work"), &created)
+	id := created["id"].(string)
+	if info := waitExportJobDone(t, srv, "work", id); info.Status != "done" {
+		t.Fatalf("job = %+v", info)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/n/work/export/jobs/"+id+"/download", nil)
+	srv.http.Handler.ServeHTTP(&brokenWriter{ResponseWriter: httptest.NewRecorder(), limit: 8}, req)
+	if dl := downloadExportJobReq(t, srv, "work", id, ""); dl.Code != http.StatusOK {
+		t.Fatalf("retry after interrupted download = %d, want 200", dl.Code)
+	}
+	if dl := downloadExportJobReq(t, srv, "work", id, ""); dl.Code != http.StatusNotFound {
+		t.Errorf("after full download = %d, want 404", dl.Code)
+	}
+}
+
+// A request cancelled before the handler finishes never deletes.
+func TestExportJob_encryptedExportSurvivesCancelledRequest(t *testing.T) {
+	srv := encServer(t, map[string]string{"a.md": "secret"})
+	enableEnc(t, srv)
+	var created map[string]any
+	decodeJSON(t, createExportJobReq(t, srv, "work"), &created)
+	id := created["id"].(string)
+	waitExportJobDone(t, srv, "work", id)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/n/work/export/jobs/"+id+"/download", nil).WithContext(ctx)
+	srv.http.Handler.ServeHTTP(httptest.NewRecorder(), req)
+	if dl := downloadExportJobReq(t, srv, "work", id, ""); dl.Code != http.StatusOK {
+		t.Errorf("after cancelled request = %d, want 200", dl.Code)
 	}
 }

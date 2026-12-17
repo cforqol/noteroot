@@ -90,6 +90,7 @@ import {
 import {
   configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError, STORE_RETRY_MS,
 } from '/lib/offline-writes.js';
+import { padPolicy, retryVerify } from '/lib/pad-policy.js';
 import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
@@ -3761,12 +3762,15 @@ async function writePad() {
       clearPad(editing.path);
       return;
     }
-    // An encrypted, locked or excluded note (or one not yet proven plain) never
-    // leaves its text in localStorage, where it would outlive a sign-out.
-    if (!isOfflineEligible(slug, editing.path) || !isVerifiedPlain(slug)) {
+    // An encrypted, locked or excluded note never leaves its text in
+    // localStorage, where it would outlive a sign-out. A notebook not yet
+    // verified still gets a pad (unsaved work wins); the check is retried and
+    // the pad is cleared once a protection is learned.
+    if (padPolicy(slug, editing.path) === "skip") {
       clearPad(editing.path);
       return;
     }
+    retryVerify(slug, editing.path, verifyNotebook);
     localStorage.setItem(padKey(editing.path), JSON.stringify({
       tab: myTab(),
       baseSha: editing.baseSha,

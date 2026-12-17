@@ -423,9 +423,17 @@ func (s *Server) getResource(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", `"`+sha+`"`)
 	w.Header().Set("Cache-Control", s.resourceCacheControl(r, nb, "private, max-age=31536000, immutable"))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox")
+	// Chromium's PDF viewer refuses a sandboxed document, so a PDF is
+	// the one inline type served without the sandbox CSP (nosniff stays).
+	if served != "application/pdf" {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
 	if !inline {
-		w.Header().Set("Content-Disposition", `attachment; filename="`+sha+`"`)
+		name := ""
+		if e, err := journal.NameBySHA(sha); err == nil {
+			name = e
+		}
+		w.Header().Set("Content-Disposition", contentDispositionAttachment(name, sha))
 	}
 
 	if size >= 0 && size <= resourceMaterializeLimit && nb.Manifest.Encrypted() {
@@ -876,4 +884,31 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 		refs = []string{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"refs": refs})
+}
+
+// contentDispositionAttachment builds the download header for a stored
+// attachment: the sanitised original name as a quoted ASCII filename plus
+// an RFC 5987 filename*, or the sha when the journal has no name.
+func contentDispositionAttachment(name, sha string) string {
+	name = resources.SanitizeName(name, 0)
+	if name == "" {
+		return `attachment; filename="` + sha + `"`
+	}
+	var q, ext strings.Builder
+	for _, r := range name {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			q.WriteByte('_')
+		} else {
+			q.WriteRune(r)
+		}
+	}
+	for _, c := range []byte(name) {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte("!#$&+-.^_`|~", c) >= 0 {
+			ext.WriteByte(c)
+		} else {
+			fmt.Fprintf(&ext, "%%%02X", c)
+		}
+	}
+	return `attachment; filename="` + q.String() + `"; filename*=UTF-8''` + ext.String()
 }

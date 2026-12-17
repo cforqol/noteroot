@@ -212,6 +212,14 @@ func canonicalQualifier(p string) string {
 	return rel
 }
 
+// pathQualifiedResource reports whether a resource's qualifier is a
+// vault path (note, and the single-note archive export) rather than an
+// opaque id; those are canonicalized before grant matching. Resources
+// qualified by trash name or sha are flat ids the handlers validate.
+func pathQualifiedResource(resource string) bool {
+	return resource == "note" || resource == "export"
+}
+
 // bearer authenticates /api/v1 routes: Authorization: Bearer nrk_...
 // is looked up by secret hash in the notebook's platform.db, checked
 // against the token's grants for this resource:action[:qualifier],
@@ -279,7 +287,7 @@ func (s *Server) bearerAll(resource, action string, qf func(*http.Request) []str
 			}
 		}
 		for _, qualifier := range qualifiers {
-			if resource == "note" && qualifier != "" {
+			if pathQualifiedResource(resource) && qualifier != "" {
 				qualifier = canonicalQualifier(qualifier)
 			}
 			if !platform.GrantsAllow(grants, resource, action, qualifier) {

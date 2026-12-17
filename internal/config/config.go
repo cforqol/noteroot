@@ -465,6 +465,17 @@ func (c Config) Warnings() []string {
 			"any client that can reach this port directly can send X-Auth-User and be signed in as that user; "+
 			"set NOTEROOT_TRUSTED_PROXIES to the address(es) of your reverse proxy")
 	}
+	if c.AuthMode == AuthLogin && !c.TrustedProxies.Restricted() {
+		out = append(out, "auth mode login with NOTEROOT_TRUSTED_PROXIES unset: "+
+			"all clients behind a reverse proxy share one login throttle (it keys on the connecting peer); "+
+			"set NOTEROOT_TRUSTED_PROXIES to the address(es) of your reverse proxy")
+	}
+	if c.HostCheck {
+		out = append(out, "Host header guard is active (auth mode none without NOTEROOT_PUBLIC_ORIGIN): "+
+			"requests whose Host is not localhost, a loopback address or the listen host get 421; "+
+			"if you reach noteroot by a hostname (nas.local:8080) or a proxy forwards the Host header, "+
+			"set NOTEROOT_PUBLIC_ORIGIN or add the name to NOTEROOT_ALLOWED_HOSTS")
+	}
 	return out
 }
 

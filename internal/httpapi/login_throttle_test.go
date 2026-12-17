@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -46,6 +47,33 @@ func TestLoginThrottle_blocksAfterFiveFailuresEvenWithTheRightPassword(t *testin
 	// Someone else is not affected by this client's failures.
 	if rec := loginFrom(srv, "198.51.100.8", testLoginUser, testLoginPass); rec.Code != http.StatusNoContent {
 		t.Fatalf("other client = %d", rec.Code)
+	}
+}
+
+// A client holds a whole IPv6 prefix of 64 bits; failures from different
+// addresses in one prefix share a budget, another prefix is unaffected.
+func TestLoginThrottle_ipv6KeyedOnItsPrefix(t *testing.T) {
+	srv, _ := newLoginServer(t, nil)
+	from := func(ip string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+			strings.NewReader(loginBody(testLoginUser, "wrong wrong wrong")))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://example.com")
+		req.RemoteAddr = net.JoinHostPort(ip, "5555")
+		rec := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i := 0; i < 5; i++ {
+		if got := from(fmt.Sprintf("2001:db8:1:2::%x", i+1)); got != http.StatusUnauthorized {
+			t.Fatalf("attempt %d = %d", i, got)
+		}
+	}
+	if got := from("2001:db8:1:2:ffff::99"); got != http.StatusTooManyRequests {
+		t.Errorf("same prefix, new address = %d, want 429", got)
+	}
+	if got := from("2001:db8:1:3::1"); got != http.StatusUnauthorized {
+		t.Errorf("other prefix = %d, want 401", got)
 	}
 }
 
