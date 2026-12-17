@@ -87,8 +87,6 @@ beforeAll(async () => {
   await until(() => $('tree').querySelectorAll('.node').length > 0, 'initial tree');
 });
 
-afterAll(() => setOnline(true));
-
 beforeEach(() => localStorage.setItem('nr.editorPref', 'textarea'));
 
 test('Edit stays available offline, a save is queued and not sent, and reopening shows the local text', async () => {

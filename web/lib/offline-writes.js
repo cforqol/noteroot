@@ -488,8 +488,8 @@ async function trimTree(slug) {
   const mine = generation;
   try {
     const store = await ready();
-    const kept = store ? await store.getTreeData(slug) : null;
-    if (kept && mine === generation) await store.putTreeData(slug, visibleData(slug, kept));
+    // Read and write in one step: a tree remembered meanwhile is not overwritten (#338).
+    if (store) await store.updateTreeData(slug, (kept) => (mine === generation ? visibleData(slug, kept) : null));
   } catch (e) {
     cfg?.log.warn('the kept tree could not be trimmed', { error: e?.name });
   }

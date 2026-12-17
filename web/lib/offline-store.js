@@ -846,6 +846,20 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   /**
+   * Change what is kept of a notebook's tree and tags in one serialized step
+   * (#338): `change(kept)` gets the kept data and returns the fields to store,
+   * or null to leave it. Nothing kept: `change` is not called. A write that
+   * lands between a separate read and write cannot be overwritten with it.
+   */
+  function updateTreeData(slug, change) {
+    return serial(async () => {
+      const kept = await getTreeData(slug);
+      const fields = kept && change(kept);
+      if (fields) await putTreeDataLocked(slug, fields);
+    });
+  }
+
+  /**
    * How much the local note and tree records take, in bytes (an estimate:
    * the size of what is stored, #156). Nothing is decoded.
    */
@@ -878,7 +892,7 @@ function makeStore({ db, codec, now, newId, log }) {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
     enqueue, listOutbox, updateOp, holdOp, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
-    getTreeData, putTreeData, usage, clearClean,
+    getTreeData, putTreeData, updateTreeData, usage, clearClean,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
     close: () => db.close(),
   };

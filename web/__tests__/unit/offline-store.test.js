@@ -1097,6 +1097,24 @@ describe('discardOp dependents and holdOp (#155 QA)', () => {
 });
 
 describe('tree data, usage and clearClean (#156)', () => {
+  test('updateTreeData changes the kept data in one step: not called without data, null leaves it, a write queued behind it is never overwritten (#338)', async () => {
+    const s = await open();
+    const change = jest.fn(() => null);
+    await s.updateTreeData('work', change);
+    expect(change).not.toHaveBeenCalled();
+    await s.putTreeData('work', { tree: { name: 'old' }, tags: { a: ['x.md'] } });
+    await s.updateTreeData('work', change);
+    expect(change).toHaveBeenCalledWith(expect.objectContaining({ tree: { name: 'old' } }));
+    expect((await s.getTreeData('work')).tree).toEqual({ name: 'old' });
+
+    const trimmed = s.updateTreeData('work', (kept) => ({ tree: { name: `${kept.tree.name}-trimmed` } }));
+    const newer = s.putTreeData('work', { tree: { name: 'newer' } });
+    await Promise.all([trimmed, newer]);
+    expect((await s.getTreeData('work')).tree).toEqual({ name: 'newer' });
+    expect((await s.getTreeData('work')).tags).toEqual({ a: ['x.md'] });
+    s.close();
+  });
+
   test('tree and tags are kept per notebook and merged field by field', async () => {
     const s = await open();
     expect(await s.getTreeData('work')).toBeNull();

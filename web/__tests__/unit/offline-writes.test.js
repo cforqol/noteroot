@@ -668,7 +668,7 @@ describe('folder and note exclusions in the kept tree and tags (#156)', () => {
 
   test('a failing trim and a release or a whole-notebook exclusion are harmless', async () => {
     await rememberTree('work', { tree: TREE });
-    store.getTreeData = async () => { throw new Error('closed'); };
+    store.updateTreeData = async () => { throw new Error('closed'); };
     excludeScope('work', 'priv');
     await eventually(async () => expect(quiet.warn).toHaveBeenCalledWith('the kept tree could not be trimmed', { error: 'Error' }));
     excludeScope('other', '');
