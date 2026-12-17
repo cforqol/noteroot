@@ -170,6 +170,8 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
       calls.push('holdOp');
       return { previous };
     },
+    released: 0, // what releaseStaleHolds answers
+    async releaseStaleHolds() { calls.push('releaseStaleHolds'); return store.released; },
     async discardOp(s, { expectText } = {}) {
       const o = outbox.find((x) => x.seq === s);
       if (!o) return null;

@@ -1086,6 +1086,43 @@ describe('discardOp dependents and holdOp (#155 QA)', () => {
     s.close();
   });
 
+  test('a second hold of the same operation is refused: two tabs keeping one text make one note (#337)', async () => {
+    const s = await open();
+    const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
+    expect(await s.holdOp(u.seq)).toEqual({ previous: 'pending' });
+    expect(await s.holdOp(u.seq)).toBe('busy');
+    // Other changes to a held operation keep the hold.
+    await s.updateOp(u.seq, { attempts: 1 });
+    expect((await s.listOutbox())[0]).toMatchObject({ attempts: 1, held: 'pending' });
+    // Taking it back (the keep failed) clears the hold, so it can be held again.
+    await s.updateOp(u.seq, { state: 'pending', held: undefined, heldAt: undefined });
+    expect((await s.listOutbox())[0]).not.toHaveProperty('held');
+    expect(await s.holdOp(u.seq)).toEqual({ previous: 'pending' });
+    s.close();
+  });
+
+  test('releaseStaleHolds undoes only the holds older than the limit and gives the operation its old state back (#336)', async () => {
+    let t = 1000;
+    const s = await open({ now: () => t });
+    const old = await s.enqueue(update('a.md'), { note: { content: 'a', dirty: true } });
+    const fresh = await s.enqueue(update('b.md'), { note: { content: 'b', dirty: true } });
+    const plain = await s.enqueue(update('c.md'), { note: { content: 'c', dirty: true } });
+    await s.updateOp(old.seq, { state: 'failed' });
+    await s.holdOp(old.seq);
+    t = 100_000;
+    await s.holdOp(fresh.seq);
+    t = 150_000;
+    expect(await s.releaseStaleHolds(100_000)).toBe(1);
+    const byPath = Object.fromEntries((await s.listOutbox()).map((o) => [o.path, o]));
+    expect(byPath['a.md']).toMatchObject({ state: 'failed' });
+    expect(byPath['a.md']).not.toHaveProperty('held');
+    expect(byPath['b.md']).toMatchObject({ state: 'paused', held: 'pending' });
+    expect(byPath['c.md']).toMatchObject({ state: 'pending' });
+    expect(plain.seq).toBeDefined();
+    expect(await s.releaseStaleHolds(100_000)).toBe(0);
+    s.close();
+  });
+
   test('holdOp refuses an operation in flight', async () => {
     const s = await open();
     const u = await s.enqueue(update('a.md'));

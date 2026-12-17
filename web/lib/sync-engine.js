@@ -84,6 +84,7 @@ export const CHANNEL_NAME = 'noteroot-sync';
 export const REPLAY_FINISHED_EVENT = 'nr:replay-finished';
 export const STATES = ['idle', 'running', 'paused', 'needs-sign-in', 'account-mismatch', 'offline'];
 const IDENTITY_CHECKS = 3; // claims of the account while the session user keeps changing
+const HOLD_MAX_AGE_MS = 120_000; // a discard that keeps text takes seconds; an older hold is a crashed one (#336)
 const SUPPORTED_TYPES = new Set(['create', 'update', 'rename', 'move', 'delete']);
 const COUNT_KEYS = ['total', 'pending', 'inflight', 'conflict', 'failed', 'paused'];
 
@@ -610,6 +611,9 @@ export function createSyncEngine({
       log.debug('replay skipped, no local store', { trigger });
       return { outcome: 'no-store', sent: 0 };
     }
+    // A discard that kept text and never finished (its tab is gone) is undone (#336).
+    const released = await store.releaseStaleHolds(HOLD_MAX_AGE_MS);
+    if (released) log.info('interrupted discards were undone', { trigger, operations: released });
     let ops = await store.listOutbox();
     conflictCount = await store.countConflicts();
     if (halt) return { outcome: halt, sent: 0 };
@@ -829,7 +833,7 @@ export function createSyncEngine({
       const held = await store.holdOp(seq);
       if (!held || held === 'busy') return false;
       const restore = async () => {
-        await store.updateOp(seq, { state: held.previous });
+        await store.updateOp(seq, { state: held.previous, held: undefined, heldAt: undefined });
         await recount(store);
         requestRun('discard-op');
       };

@@ -251,7 +251,8 @@ function makeStore({ db, codec, now, newId, log }) {
     const p = await codec.open(rec.sealed);
     return {
       seq: rec.seq, opId: rec.opId, type: rec.type, slug: rec.slug, state: rec.state,
-      attempts: rec.attempts, nextAttemptAt: rec.nextAttemptAt, createdAt: rec.createdAt, ...p,
+      attempts: rec.attempts, nextAttemptAt: rec.nextAttemptAt, createdAt: rec.createdAt,
+      ...(rec.held ? { held: rec.held, heldAt: rec.heldAt } : {}), ...p,
     };
   }
 
@@ -290,6 +291,8 @@ function makeStore({ db, codec, now, newId, log }) {
       attempts: o.attempts, nextAttemptAt: o.nextAttemptAt, createdAt: o.createdAt,
       sealed: await codec.seal(pick(o, OP_PAYLOAD)),
     };
+    // A discard that holds the operation while its text is kept (#336, #337).
+    if (o.held) Object.assign(rec, { held: o.held, heldAt: o.heldAt });
     if (o.seq !== undefined) rec.seq = o.seq;
     return rec;
   }
@@ -539,19 +542,41 @@ function makeStore({ db, codec, now, newId, log }) {
    * Take an operation out of the replay's reach before it is discarded
    * (#155): it becomes `paused`, which the engine never sends, so keeping its
    * text elsewhere cannot race a send. Resolves to `{previous}` (its state
-   * before), `'busy'` when it is in flight, or null when it is gone.
+   * before), `'busy'` when it is in flight or already held by a discard (a
+   * second tab keeping the same text, #337), or null when it is gone. A hold
+   * records the state it replaced and when, so a discard that never finished
+   * (a crash, #336) can be undone by `releaseStaleHolds`.
    */
   function holdOp(seq) {
     return serial(async () => {
       const outcome = await run(['outbox'], 'readwrite', async ({ outbox }) => {
         const cur = await req(outbox.get(seq));
         if (!cur) return null;
-        if (cur.state === 'inflight') return 'busy';
-        await req(outbox.put({ ...cur, state: 'paused' }));
+        if (cur.state === 'inflight' || cur.held) return 'busy';
+        await req(outbox.put({ ...cur, state: 'paused', held: cur.state, heldAt: now() }));
         return { previous: cur.state };
       });
       return outcome;
     });
+  }
+
+  /**
+   * Undo the holds older than `maxAgeMs` (#336): the tab that set them is
+   * gone, so the operation goes back to the state it had and replays again.
+   * The text it was keeping stays in the operation. Resolves to how many.
+   */
+  function releaseStaleHolds(maxAgeMs) {
+    return serial(() => run(['outbox'], 'readwrite', async ({ outbox }) => {
+      const cutoff = now() - maxAgeMs;
+      let n = 0;
+      for (const cur of await req(outbox.getAll())) {
+        if (!cur.held || cur.heldAt > cutoff) continue;
+        const { held, heldAt: _at, ...rest } = cur;
+        await req(outbox.put({ ...rest, state: held }));
+        n += 1;
+      }
+      return n;
+    }));
   }
 
   /**
@@ -890,7 +915,7 @@ function makeStore({ db, codec, now, newId, log }) {
 
   return {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
-    enqueue, listOutbox, updateOp, holdOp, discardOp, completeOp, completeUpdate, commit,
+    enqueue, listOutbox, updateOp, holdOp, releaseStaleHolds, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     getTreeData, putTreeData, updateTreeData, usage, clearClean,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,

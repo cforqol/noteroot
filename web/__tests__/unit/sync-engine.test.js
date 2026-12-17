@@ -2112,6 +2112,14 @@ describe('discard ordering and the account guard (#155 QA)', () => {
     expect(store.calls.indexOf('holdOp')).toBeLessThan(store.calls.indexOf('discardOp'));
   });
 
+  test('a replay starts by undoing the holds of discards that never finished, and says so (#336)', async () => {
+    const { engine, store, log: lg } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'x' } } });
+    store.released = 2;
+    await engine.start();
+    expect(store.calls).toContain('releaseStaleHolds');
+    expect(lg.info).toHaveBeenCalledWith('interrupted discards were undone', expect.objectContaining({ operations: 2 }));
+  });
+
   test('an operation that went in flight is refused before anything is kept', async () => {
     const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'x' } } });
     store.holdOutcome = 'busy';
