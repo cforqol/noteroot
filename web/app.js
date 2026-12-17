@@ -3723,6 +3723,12 @@ async function writePad() {
     const content = editing.mode === "vim" && editing.editor
       ? editing.editor.content
       : $("editbody").value;
+    // Nothing unsaved (a page hide after a save): a pad would come back as an
+    // unsynced local copy on the next start (#342).
+    if (content === editing.lastSaved) {
+      clearPad(editing.path);
+      return;
+    }
     localStorage.setItem(padKey(editing.path), JSON.stringify({
       tab: myTab(),
       baseSha: editing.baseSha,
