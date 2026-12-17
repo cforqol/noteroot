@@ -374,7 +374,7 @@ export function createSyncEngine({
     } catch (err) {
       return handleFailure(store, op, err, run, content, true);
     }
-    const remoteSha = remote?.sha ?? e?.currentSha ?? null;
+    const remoteSha = remote?.sha || e?.currentSha || null;
     const entry = {
       slug: op.slug, path: op.path, copyPath: copy.copyPath, kind: reason, remoteSha, localText: content, createdAt: now(),
     };
@@ -419,7 +419,7 @@ export function createSyncEngine({
       log.debug('the remote text could not be read for a conflict entry', { run, opId: op.opId });
     }
     const entry = {
-      slug: op.slug, path: op.path, kind: 'delete-edit', remoteSha: remote?.sha ?? e?.currentSha ?? null, createdAt: now(),
+      slug: op.slug, path: op.path, kind: 'delete-edit', remoteSha: remote?.sha || e?.currentSha || null, createdAt: now(),
     };
     if (remote) entry.remoteText = remote.text;
     if ((await store.settleConflict(op.seq, { entry, remote: null })) === null) return 'cleared';

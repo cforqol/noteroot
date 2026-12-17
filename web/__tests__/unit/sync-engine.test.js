@@ -526,6 +526,16 @@ describe('412 conflicts and other refusals', () => {
     expect(store.copies.has('nb/a.md')).toBe(false);
   });
 
+  test('an empty currentSha is recorded as null, not as an empty string (#331)', async () => {
+    const { engine, store } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412, { currentSha: '' }); },
+      fetchRemote: async () => { throw httpError(500); },
+    });
+    await engine.start();
+    expect(store.conflicts[0].remoteSha).toBeNull();
+  });
+
   test('without any sha the entry records null', async () => {
     const { engine, store } = setup({
       ops: [op('a.md')],
