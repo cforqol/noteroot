@@ -83,7 +83,7 @@ function loginWall(r) {
  */
 async function request(method, url, {
   body, headers = {}, offlineCache = false, replay = false, onNetworkError,
-} = {}, fetchImpl = globalThis.fetch) {
+}, fetchImpl = globalThis.fetch) {
   if (method !== 'GET' && !isOnline()) throw new OfflineError();
   const init = { method, headers: { Accept: 'application/json', ...headers } };
   if (body !== undefined) init.body = body;
