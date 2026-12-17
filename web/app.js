@@ -84,7 +84,7 @@ import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import {
-  excludeScope, releaseScope, resetExclusions, onExclusionChange, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
+  excludeScope, releaseScope, resetExclusions, onExclusionChange, listExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
 } from '/lib/offline-policy.js';
 import {
@@ -1916,6 +1916,7 @@ function drawTree() {
     onLongPress: (path) => toggleMultiNote(path),
   });
   $("tree-status").textContent = formatTreeStatus(totals);
+  updateOfflineHint();
   updateMultiBar();
 }
 
@@ -9322,6 +9323,14 @@ function applyOfflineUI() {
   if (edit) edit.disabled = offline && (!slug || !current || offlineEditBlock(slug, current) !== null);
   updateNetStatus();
   updateOnlineDot();
+  updateOfflineHint();
+}
+
+// Offline, notes behind a lock or encryption are not in the local tree: say so
+// without naming any of them (#341).
+function updateOfflineHint() {
+  const hint = $("tree-offline-hint");
+  if (hint) hint.hidden = !(!isOnline() && slug && listExclusions().some((x) => x.slug === slug));
 }
 
 window.addEventListener("online", () => setOnline(true));

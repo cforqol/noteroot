@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { IDBFactory } from 'fake-indexeddb';
 import { openOfflineStore } from '../../lib/offline-store.js';
 import { setOnline } from '../../lib/offline.js';
+import { excludeScope, releaseScope } from '../../lib/offline-policy.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, '..', '..', 'index.html'), 'utf8');
@@ -153,4 +154,27 @@ test('going online keeps the queued update (replay is #153) and a settings write
   down = false;
   setOnline(true);
   expect((await withStore((s) => s.listOutbox())).map((o) => o.path)).toEqual(['a.md', 'b.md']);
+});
+
+test('offline, the sidebar says that locked notes are not listed, without naming them (#341)', async () => {
+  // The replay the previous test started finishes first, so it cannot log after this file is done.
+  let queued = 1;
+  for (let i = 0; i < 400 && queued; i += 1) {
+    queued = (await withStore((s) => s.listOutbox())).length;
+    if (queued) await sleep(5);
+  }
+  await sleep(50);
+  const hint = $('tree-offline-hint');
+  expect(hint.hidden).toBe(true); // online
+  setOnline(false);
+  expect(hint.hidden).toBe(true); // nothing excluded in this notebook
+  excludeScope('other', 'x.md');
+  expect(hint.hidden).toBe(true); // another notebook's
+  excludeScope('nb', 'secret/plan.md');
+  expect(hint.hidden).toBe(false);
+  expect(hint.textContent).toContain('locked and encrypted notes');
+  expect(hint.textContent).not.toContain('secret');
+  releaseScope('nb', 'secret/plan.md');
+  expect(hint.hidden).toBe(true);
+  releaseScope('other', 'x.md');
 });
