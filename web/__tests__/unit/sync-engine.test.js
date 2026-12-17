@@ -115,6 +115,8 @@ describe('pure helpers', () => {
   test('classifyFailure sorts errors into what the engine does about them', () => {
     expect(classifyFailure({ authRequired: true })).toBe('auth');
     expect(classifyFailure(httpError(401))).toBe('auth');
+    expect(classifyFailure(httpError(404))).toBe('missing');
+    expect(classifyFailure(httpError(404, { nonApi: true }))).toBe('failed');
     expect(classifyFailure({ offline: true })).toBe('offline');
     expect(classifyFailure(new TypeError('Failed to fetch'))).toBe('network');
     expect(classifyFailure(undefined)).toBe('network');
@@ -1700,6 +1702,15 @@ describe('structure operations (#152)', () => {
     expect(creates.map((c) => c.path)).toEqual(['free.md']);
     expect(structure.map((s) => `${s.type} ${s.path}`)).toEqual(['create dir']);
     expect(store.outbox.map((o) => [o.path, o.state])).toEqual([['dir', 'failed'], ['dir/a.md', 'pending'], ['x.md', 'pending']]);
+  });
+
+  test('a queued delete answered by a proxy 404 page stays queued as failed, the API 404 completes it (#327 QA)', async () => {
+    const proxy = setup({ ops: [op('a.md', { type: 'delete' })], sendStructure: async () => { throw httpError(404, { nonApi: true }); } });
+    await proxy.engine.start();
+    expect(proxy.store.outbox.map((o) => [o.path, o.state])).toEqual([['a.md', 'failed']]);
+    const api = setup({ ops: [op('a.md', { type: 'delete' })], sendStructure: async () => { throw httpError(404); } });
+    await api.engine.start();
+    expect(api.store.outbox).toEqual([]);
   });
 
   test('a folder that exists already counts as created', async () => {

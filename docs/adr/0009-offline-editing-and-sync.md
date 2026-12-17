@@ -626,10 +626,12 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   #152, see "Offline structure changes (#152)" below; an operation of a type
   this version does not know stays queued and holds back its note. **Not
   here:** status UI and the resolution dialog (#155). Conflict handling is #154, above.
-- **Low findings fixed (#327).** An HTML 400, 403, 404 or 413 from a proxy is a
+- **Low findings fixed (#327).** An HTML 400, 404 or 413 from a proxy is a
   refusal of that operation (`failed`), not a login wall: only a redirect, a
-  401 and a 2xx that is not the API's JSON pause the engine (`loginWall`,
-  `notes-api.js`). A 2xx answer without `sha` reads the note back once and takes
+  401, a 403 page that is not the API's JSON (an auth proxy) and a 2xx that is
+  not the API's JSON pause the engine (`loginWall`, `notes-api.js`). Such an
+  answer is marked `nonApi`, and a 404 so marked is a plain `failed`, never
+  "the note is gone": a proxy's 404 page must not complete a queued delete. A 2xx answer without `sha` reads the note back once and takes
   its sha only when the text is the one just sent; otherwise the base stays
   unknown, with a warning (a sha of someone else's version would hide a
   conflict). A throwing `onAccountReplaced` is logged and the claim goes on (the
@@ -672,9 +674,10 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   only if the user is unchanged; at most `IDENTITY_CHECKS` (3) rounds, so it
   always ends. Findings: (1) when all rounds saw a changing session the last,
   stale verdict was returned, which could halt the engine in `account-mismatch`
-  for a user who is not signed in or run the replace hook for them. Fixed: it
-  now throws, which the run treats as an unreadable session (nothing sent,
-  backoff retry); `claimOwner` logs it. (2) A throwing replace hook aborted the
+  for a user who is not signed in. Fixed: it now throws, which the run treats as
+  an unreadable session (nothing sent, backoff retry); `claimOwner` logs it. The
+  replace hook may still have run in an earlier round for a user who then signed
+  out: it only clears the read cache, and the next run claims again. (2) A throwing replace hook aborted the
   loop after the store had changed hands: fixed, see above. (3) `same` is
   accepted without a re-read: the window is one request, and a send always uses
   the cookie's account; the per-run limit above covers it. (4) Races between tabs

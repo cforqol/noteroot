@@ -1224,9 +1224,17 @@ describe('replayUpdate (#153)', () => {
     await expect(run(fetchOf(answer(res)))).rejects.toMatchObject({ authRequired: true, name: 'AuthRequiredError' });
   });
 
-  test.each([400, 403, 404, 413])('an HTML %i from a proxy is a refusal of that operation, not a sign-in request (#327)', async (status) => {
+  test.each([400, 404, 413])('an HTML %i from a proxy is a refusal of that operation, not a sign-in request, and is marked as not from the API (#327)', async (status) => {
     const err = await run(fetchOf(answer({ status, type: 'text/html', body: null }))).catch((e) => e);
-    expect(err).toMatchObject({ status });
+    expect(err).toMatchObject({ status, nonApi: true });
+    expect(err.authRequired).toBeUndefined();
+  });
+
+  test('an HTML 403 page (an auth proxy) is a login wall, a JSON 403 is a refusal', async () => {
+    await expect(run(fetchOf(answer({ status: 403, type: 'text/html', body: null })))).rejects.toMatchObject({ authRequired: true, reason: 'forbidden-page' });
+    const err = await run(fetchOf(answer({ status: 403, body: { error: 'csrf' } }))).catch((e) => e);
+    expect(err).toMatchObject({ status: 403 });
+    expect(err.nonApi).toBeUndefined();
     expect(err.authRequired).toBeUndefined();
   });
 

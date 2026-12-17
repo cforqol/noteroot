@@ -109,7 +109,8 @@ export function classifyFailure(e) {
   if (e?.offline) return 'offline';
   if (e?.status === undefined) return 'network';
   if (e?.status === 412) return 'conflict';
-  if (e?.status === 404) return 'missing';
+  // A 404 page of a proxy is not "the note is gone": it must never complete a delete.
+  if (e?.status === 404) return e.nonApi ? 'failed' : 'missing';
   // The server saw this Idempotency-Key with a different request (idempotency.go).
   if (e?.status === 422 && /Idempotency-Key/i.test(e.message)) return 'key-reused';
   if (e.status === 429 || e.status >= 500) return 'transient';
