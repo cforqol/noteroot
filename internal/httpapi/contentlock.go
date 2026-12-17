@@ -135,6 +135,27 @@ func (s *Server) notebookLocked(r *http.Request, slug string) bool {
 	return err == nil && !allowed
 }
 
+// resourceCacheControl returns def, or "no-store" when the bytes must not
+// outlive the session in a browser or proxy cache: an encrypted notebook,
+// or one that holds any content lock (an attachment cannot be tied to the
+// note that embeds it, so every blob in a locked notebook is treated as
+// protected). A failed lock read keeps def, like lockGuard.
+func (s *Server) resourceCacheControl(r *http.Request, nb *notebooks.Notebook, def string) string {
+	if nb.Manifest.Encrypted() {
+		return "no-store"
+	}
+	ls, ok := s.openLockState(r, nb.Manifest.Slug)
+	if !ok {
+		return def
+	}
+	defer ls.close()
+	configs, err := ls.db.LockConfigs(r.Context())
+	if err == nil && len(configs) > 0 {
+		return "no-store"
+	}
+	return def
+}
+
 // lockGuard is the one enforcement point for request handlers. It opens
 // and closes the state database itself and reports whether the request
 // may proceed; when it may not, the response has already been written

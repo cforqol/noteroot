@@ -18,6 +18,7 @@ for the full variable list.
 | --- | --- | --- |
 | `NOTEROOT_AUTH_MODE` | `forward` | `forward` — every request except `/healthz`, `/readyz`, the static shell and `GET /api/v1/notebooks` returns `401 {"error":"unauthenticated"}` unless the request carries `X-Auth-User`. `none` — the header is never read. `login` — built-in single-user sign-in; the header is ignored and a valid `nr_session` cookie is required (the open routes are then `/healthz`, `/readyz`, the static shell, `GET /api/v1/auth/session` and `POST /api/v1/auth/login`). |
 | `NOTEROOT_PUBLIC_ORIGIN` | empty | CSRF allowlist. When set, the `Origin` (or `Referer`) header must **string-equal** this value. When empty, it is compared against the request `Host` instead. |
+| `NOTEROOT_ALLOWED_HOSTS` | empty | Comma list of extra `Host` names accepted in `none` mode without `NOTEROOT_PUBLIC_ORIGIN` (DNS-rebinding guard; localhost, loopback and the listen host are always allowed). |
 
 Both are read only under the `NOTEROOT_` prefix. `AUTH_MODE=none` is silently
 ignored, and an unrecognised value for `NOTEROOT_AUTH_MODE` fails boot with

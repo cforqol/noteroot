@@ -119,7 +119,7 @@ import {
   getHomepage, setHomepage,
   getSetting, setSetting, getSettings, STATUS_FIELDS, getStatusFields, setStatusField,
   formatDateTime, formatTime,
-  isHelpSeen, markHelpSeen, resetPreferences, clearDrafts,
+  isHelpSeen, markHelpSeen, resetPreferences, clearDrafts, clearDraftsIn,
   exportPreferences, importPreferences,
   getBookmarks, toggleBookmark, removeBookmark,
   getTagsCollapsed, setTagsCollapsed, getCollectionsCollapsed, setCollectionsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
@@ -449,6 +449,7 @@ const sessionSync = startSessionSync(async () => {
   if (s.mode !== "login" || s.authenticated) return;
   console.info("[auth] signed out in another tab");
   forgetPlain(null);
+  clearDrafts();
   await deleteOfflineCache();
   try {
     await (await localStore())?.clearClean();
@@ -469,6 +470,7 @@ $("signout")?.addEventListener("click", async () => {
     return;
   }
   await dropLocalCopies(null);
+  clearDrafts(); // crash pads hold unsaved text in plaintext
   resetExclusions();
   await deleteOfflineCache();
   sessionSync.announceSignOut();
@@ -482,7 +484,7 @@ let mermaidReady = null; // Promise<mermaid module> | null
 
 async function loadMermaid() {
   if (mermaidReady) return mermaidReady;
-  mermaidReady = import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs")
+  mermaidReady = import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")
     .then((mod) => {
       const m = mod.default || mod;
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
@@ -534,7 +536,7 @@ let serverTimezone = ""; // IANA zone from /healthz, read once at boot (fetchVer
 let hljsReady = null;
 function loadHighlightJS() {
   if (hljsReady) return hljsReady;
-  hljsReady = import("https://cdn.jsdelivr.net/npm/highlight.js@11/lib/core.min.js")
+  hljsReady = import("/lib/vendor/hljs/core.min.js")
     .then((core) => {
       const hljs = core.default || core;
       // Load a curated set of common languages up front (small payload).
@@ -546,16 +548,16 @@ function loadHighlightJS() {
         "xml", "yaml",
       ];
       return Promise.all(langs.map((lang) =>
-        import(`https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/${lang}.min.js`)
+        import(`/lib/vendor/hljs/languages/${lang}.min.js`)
           .then((m) => { hljs.registerLanguage(lang, m.default || m); })
           .catch(() => {}),
       )).then(() => hljs);
     })
     .catch((e) => {
-      // CDN unreachable (offline, blocked): code blocks just render
+      // Bundled copy failed to load: code blocks just render
       // unhighlighted rather than failing the note — but silently, so
       // "highlighting stopped working" otherwise has no lead at all.
-      console.warn("[highlight] could not load highlight.js from the CDN; code blocks will render unhighlighted", e);
+      console.warn("[highlight] could not load the bundled highlight.js; code blocks will render unhighlighted", e);
       return null;
     });
   return hljsReady;
@@ -3756,6 +3758,12 @@ async function writePad() {
     // Nothing unsaved (a page hide after a save): a pad would come back as an
     // unsynced local copy on the next start (#342).
     if (content === editing.lastSaved) {
+      clearPad(editing.path);
+      return;
+    }
+    // An encrypted, locked or excluded note (or one not yet proven plain) never
+    // leaves its text in localStorage, where it would outlive a sign-out.
+    if (!isOfflineEligible(slug, editing.path) || !isVerifiedPlain(slug)) {
       clearPad(editing.path);
       return;
     }
@@ -9365,7 +9373,11 @@ function updateOfflineHint() {
 window.addEventListener("online", () => setOnline(true));
 window.addEventListener("offline", () => setOnline(false));
 onOfflineChange(applyOfflineUI);
-onExclusionChange(() => applyOfflineUI());
+onExclusionChange((c) => {
+  // A scope that turns locked, encrypted or excluded drops its crash pads.
+  if (c?.type === "exclude") clearDraftsIn(c.slug, c.path);
+  applyOfflineUI();
+});
 applyOfflineUI();
 // A periodic heartbeat (#127) catches what the events above can't: the
 // network interface staying up while the server itself is unreachable.

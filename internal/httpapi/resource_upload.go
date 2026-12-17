@@ -201,7 +201,7 @@ func (s *Server) beginUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "journal begin failed"})
 		return
 	}
-	if err := os.MkdirAll(uploadJobDir(nb, id), 0o755); err != nil {
+	if err := os.MkdirAll(uploadJobDir(nb, id), 0o700); err != nil {
 		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(id), "entry", id)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upload create failed"})
 		return
@@ -388,7 +388,7 @@ func (s *Server) appendUpload(w http.ResponseWriter, r *http.Request) {
 	// A write that fails part-way leaves a prefix of the chunk behind.
 	// That is still a correct prefix of the file, and the offset is the
 	// staged file's size, so the client's next request resyncs to it.
-	f, err := os.OpenFile(filepath.Join(u.dir, uploadDataName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join(u.dir, uploadDataName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "upload write failed"})
 		return

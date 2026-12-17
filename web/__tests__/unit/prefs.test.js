@@ -6,7 +6,7 @@ import {
   getHomepage, setHomepage,
   SETTINGS, getSetting, setSetting, getSettings,
   STATUS_FIELDS, getStatusFields, setStatusField,
-  isHelpSeen, markHelpSeen, resetPreferences, listDrafts, clearDrafts,
+  isHelpSeen, markHelpSeen, resetPreferences, listDrafts, clearDrafts, clearDraftsIn, setSidebarHidden, deleteTemplate, getTemplate, saveTemplate,
   exportPreferences, importPreferences,
   getTagsCollapsed, setTagsCollapsed, getCollectionsCollapsed, setCollectionsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
@@ -304,6 +304,19 @@ describe('drafts', () => {
     expect(listDrafts()).toHaveLength(0);
     expect(localStorage.getItem('nr.theme')).toBe('dark');
     expect(clearDrafts()).toBe(0);
+  });
+
+  test('clearDraftsIn removes the pads of one notebook, folder or note only', () => {
+    for (const k of ['nb.a.md', 'nb.dir/b.md', 'nb.dir/sub/c.md', 'nb.dirx/d.md', 'other.a.md']) {
+      localStorage.setItem(`nr.pad.${k}`, JSON.stringify({ savedAt: 1 }));
+    }
+    expect(clearDraftsIn('nb', 'dir')).toBe(2);
+    expect(listDrafts().map((d) => d.key).sort()).toEqual(['nr.pad.nb.a.md', 'nr.pad.nb.dirx/d.md', 'nr.pad.other.a.md']);
+    expect(clearDraftsIn('nb', 'a.md')).toBe(1);
+    expect(clearDraftsIn('nb')).toBe(1);
+    expect(listDrafts().map((d) => d.slug)).toEqual(['other']);
+    expect(clearDraftsIn('nope')).toBe(0);
+    expect(clearDraftsIn('x', '', broken)).toBe(0);
   });
 
   test('a throwing storage degrades safely', () => {
@@ -897,5 +910,30 @@ describe('templates storage', () => {
     saveTemplate('nb', 'daily', { content: 'x' }, s);
     expect(getTemplate('nb', 'daily', s)).toMatchObject({ content: 'x' });
     expect(getTemplate('nb', 'nope', s)).toBeNull();
+  });
+});
+
+describe('prefs defensive branches', () => {
+  test('non-array and odd inputs fall back safely', () => {
+    expect(nextTheme('bogus')).toBe('auto');
+    expect(setSidebarHidden('x')).toEqual([]);
+    expect(setSidebarSectionOrder('x')).toEqual(expect.any(Array));
+    expect(setVimrc(undefined)).toBe('');
+    expect(matchesBinding({}, { key: 'a' })).toBe(false);
+    expect(getTemplate('nb', 'none')).toBeNull();
+    expect(saveTemplate('nb', 'd')).toMatchObject({ content: '', isDefault: false });
+    expect(saveTemplate('nb', 'v', { variables: null }).variables).toEqual({});
+    expect(deleteTemplate('other', 'x')).toBe(false);
+    expect(deleteTemplate('nb', 'missing')).toBe(false);
+  });
+  test('a stored top bar layout with odd shapes is tolerated', () => {
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({ order: ['gone-a', 5, 'gone-b'], hidden: 'x' }));
+    setTopbarLayout(getTopbarLayout());
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({ order: ['zzz'], hidden: ['q'] }));
+    expect(setTopbarLayout({ order: [], hidden: [] }).order).toBeDefined();
+    localStorage.setItem('nr.topbarLayout', '7');
+    expect(setTopbarLayout({ order: [], hidden: [] })).toBeDefined();
+    localStorage.setItem('nr.topbarLayout', JSON.stringify({ order: ['bogus-1', 'bogus-2'] }));
+    expect(getTopbarLayout().order).toBeDefined();
   });
 });

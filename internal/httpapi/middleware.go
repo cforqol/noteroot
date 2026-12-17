@@ -287,6 +287,17 @@ func clientIP(r *http.Request) string {
 	return peerAddr(r)
 }
 
+// throttleKey is the address a per-client limit (the login throttle) is
+// keyed on. Forwarding headers are client-controlled unless a configured
+// trusted proxy vouches for them, so with NOTEROOT_TRUSTED_PROXIES unset
+// the key is the real peer: rotating X-Forwarded-For buys no fresh budget.
+func throttleKey(r *http.Request) string {
+	if t := proxyPolicy(r); t != nil && t.Restricted() && peerTrusted(r) {
+		return clientIP(r)
+	}
+	return peerAddr(r)
+}
+
 // Log writes one line per request. user is the identity Auth or a
 // bearer token established, never the raw X-Auth-User header: Log runs
 // on every route, including the ones nothing authenticates. ip is the

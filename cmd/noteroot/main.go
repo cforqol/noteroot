@@ -60,6 +60,9 @@ func run() error {
 	for _, p := range problems {
 		logger.Warn("notebook problem", "err", p)
 	}
+	for _, w := range cfg.Warnings() {
+		logger.Warn("insecure configuration", "detail", w)
+	}
 	logger.Info("started", "notebooks", len(reg.List()), "auth", cfg.AuthMode, "trusted_proxies", cfg.TrustedProxies.String())
 
 	srv := httpapi.New(cfg, logger, reg)

@@ -81,6 +81,18 @@ func (s *Server) secureCookie(r *http.Request) bool {
 	return peerTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
+// hsts pins browsers to HTTPS once a response is known to have been
+// served over it (same test as the Secure cookie flag). No
+// includeSubDomains: the instance does not own its parent domain.
+func (s *Server) hsts(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.secureCookie(r) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) loginEnabled(w http.ResponseWriter) bool {
 	if s.cfg.AuthMode != config.AuthLogin {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "login mode is not enabled"})
@@ -104,7 +116,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	// Throttled before anything is checked, so a blocked client cannot
 	// learn whether a guess was right, and pays no argon2 cost.
-	ip := clientIP(r)
+	ip := throttleKey(r)
 	if ok, retry := s.throttle.Allow(ip); !ok {
 		secs := int((retry + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))

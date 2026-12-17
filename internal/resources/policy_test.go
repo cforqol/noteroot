@@ -204,3 +204,49 @@ func TestPolicy_rejectsSVG(t *testing.T) {
 		t.Errorf("raster image rejected: %v", err)
 	}
 }
+
+// A parameter on the Content-Type must not slip an SVG past the guard.
+func TestPolicy_svgWithParametersRejected(t *testing.T) {
+	p := DefaultPolicy()
+	for _, m := range []string{
+		"image/svg+xml;charset=utf-8",
+		"image/svg+xml; charset=UTF-8",
+		" Image/SVG+XML ;x=y",
+		`image/svg+xml;a="b"`,
+	} {
+		if _, err := p.Validate("evil.svg", 100, m); !errors.Is(err, ErrBadMIME) {
+			t.Errorf("svg (%q) accepted, want ErrBadMIME: %v", m, err)
+		}
+	}
+	if _, err := p.Validate("a.png", 100, "image/png; foo=bar"); err != nil {
+		t.Errorf("png with parameter should pass: %v", err)
+	}
+}
+
+func TestInlineSafe(t *testing.T) {
+	cases := map[string]struct {
+		base   string
+		inline bool
+	}{
+		"image/png":                   {"image/png", true},
+		"IMAGE/JPEG; q=1":             {"image/jpeg", true},
+		"application/pdf":             {"application/pdf", true},
+		"audio/mpeg":                  {"audio/mpeg", true},
+		"video/mp4":                   {"video/mp4", true},
+		"text/plain; charset=utf-8":   {"text/plain", true},
+		"image/svg+xml":               {"application/octet-stream", false},
+		"image/svg+xml;charset=utf-8": {"application/octet-stream", false},
+		"text/html":                   {"application/octet-stream", false},
+		"application/xhtml+xml":       {"application/octet-stream", false},
+		"text/xml":                    {"application/octet-stream", false},
+		"application/javascript":      {"application/octet-stream", false},
+		"garbage;;;":                  {"application/octet-stream", false},
+		"":                            {"application/octet-stream", false},
+	}
+	for in, want := range cases {
+		base, ok := InlineSafe(in)
+		if base != want.base || ok != want.inline {
+			t.Errorf("InlineSafe(%q) = %q,%v want %q,%v", in, base, ok, want.base, want.inline)
+		}
+	}
+}

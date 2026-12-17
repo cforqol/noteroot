@@ -414,14 +414,18 @@ func (s *Server) getResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	size, _ := store.Size(sha)
-	w.Header().Set("Content-Type", mime)
+	// The MIME is client- or remote-chosen: only a short allowlist of
+	// passive types is rendered inline, anything else (svg, html, xml,
+	// script, unknown) is a download, and the sandbox CSP keeps even an
+	// inline document from running script same-origin.
+	served, inline := resources.InlineSafe(mime)
+	w.Header().Set("Content-Type", served)
 	w.Header().Set("ETag", `"`+sha+`"`)
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", s.resourceCacheControl(r, nb, "private, max-age=31536000, immutable"))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if mime == "image/svg+xml" {
-		// Legacy blobs from before SVG uploads were rejected: never
-		// render inline, or embedded script runs same-origin.
-		w.Header().Set("Content-Disposition", `attachment; filename="`+sha+`.svg"`)
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	if !inline {
+		w.Header().Set("Content-Disposition", `attachment; filename="`+sha+`"`)
 	}
 
 	if size >= 0 && size <= resourceMaterializeLimit && nb.Manifest.Encrypted() {

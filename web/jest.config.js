@@ -15,6 +15,7 @@ export default {
     '!**/node_modules/**',
     '!**/vim/**',
     '!lib/turndown*.js', // vendored third-party bundle
+    '!lib/vendor/**', // vendored third-party bundles
   ],
   coverageThreshold: {
     global: {

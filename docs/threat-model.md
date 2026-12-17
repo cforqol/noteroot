@@ -265,14 +265,16 @@ policy code is `web/lib/offline-policy.js`.
 |---|---|---|---|
 | Cache Storage `noteroot-offline-v1` (service worker, #118) | notes, tree, tags, folder prefs and resized images as served, in plaintext | until cleared; no expiry | Settings → Offline → *Clear cache*, sign-out, a lock engaged on the notebook (that notebook's entries), the browser's site-data clearing |
 | IndexedDB `noteroot-offline` (#150): `notes`, `tree`, `outbox`, `conflicts` | the local copy of notes the browser has seen, edits waiting to sync, unresolved conflicts | a clean copy until sign-out, Settings → Offline → Clear cache, a notebook lock or encryption, or exclusion (nothing evicts clean copies on its own); a dirty copy and an outbox entry until they sync or the user discards them | sign-out (everything; another tab drops its clean copies when it hears of it, and keeps unsynced work), notebook delete (also its Cache Storage entries), enabling or locking encryption (that notebook's records), a content lock or re-lock (the locked folder's, note's or notebook's records), the browser's site-data clearing |
-| localStorage `nr.pad.*` crash pad | unsaved editor text | until saved, discarded or imported into the store | the editor, `clearDrafts` |
+| localStorage `nr.pad.*` crash pad | unsaved editor text of plain notebooks only: no pad is written for an encrypted, locked or excluded note, nor before the notebook is proven plain | until saved, discarded or imported into the store; an expired session keeps it (unsynced work) | the editor, `clearDrafts`, explicit sign-out and another tab's sign-out (all pads), a notebook or note becoming locked, encrypted or excluded (`clearDraftsIn`: that scope's pads) |
 | localStorage `nr.*` preferences | UI settings, templates, last-opened note per notebook | until cleared | the browser's site-data clearing |
 
 Limit (#326): the marker `nr.offline.plain` (notebooks once found neither locked
 nor encrypted) cannot notice, while the device is offline, that a notebook was
 locked or encrypted elsewhere. Edits made offline to such a notebook are kept
 in plaintext in the local store until the next online contact clears them.
-Accepted, see ADR 0009 (Exclusions). A crash pad of a tab that is still typing
+Accepted, see ADR 0009 (Exclusions). Pads are not counted in the sign-out
+warning about unsynced changes (the pad of a note that was being typed is
+normally also a dirty copy in the store, which is counted). A crash pad of a tab that is still typing
 (written less than 30 s ago) is not imported by another tab.
 
 - **Never stored.** A response with `X-Noteroot-Offline-Cache: deny` or a
@@ -311,7 +313,11 @@ Accepted, see ADR 0009 (Exclusions). A crash pad of a tab that is still typing
 - **XSS and CSP.** Script running in the page's origin can read the store, the
   caches and any key held by the page. The sanitising of rendered notes and the
   CSP (#130) are the controls, and the CSP is only a partial one:
-  `script-src` allows `https://cdn.jsdelivr.net` and `'wasm-unsafe-eval'`, and
+  `script-src` allows `https://cdn.jsdelivr.net` (still needed for Mermaid only:
+  highlight.js is served from `/lib/vendor/hljs/`, pinned at 11.13.0, and Mermaid
+  is pinned to the exact `11.17.2`; a dynamic `import()` cannot carry SRI, so
+  vendoring Mermaid, about 30 KB entry plus lazy chunks of several MB, is the
+  remaining step to drop the CDN origin) and `'wasm-unsafe-eval'`, and
   `img-src` allows `https:`, so a successful injection is not contained by it.
   The same-origin policy keeps other sites out; nothing here defends against
   an extension or malware with access to the profile.
@@ -358,3 +364,29 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
   could dodge the per-IP limit, though not the overall one).
 - `/healthz` stays unauthenticated, accepting that it reveals that the service
   is running.
+
+## Audit hardening (0.5.0)
+
+- Forward-auth with `NOTEROOT_TRUSTED_PROXIES` unset trusts every peer, so
+  anyone who can reach the port directly can send `X-Auth-User`. Startup now
+  logs a Warn ("insecure configuration"); set the variable to the reverse
+  proxy's address(es).
+- The login throttle is keyed on the real peer address unless the peer is a
+  configured trusted proxy; a rotating `X-Forwarded-For` no longer buys a
+  fresh budget.
+- Auth mode `none` without `NOTEROOT_PUBLIC_ORIGIN` rejects (421) requests
+  whose `Host` is not localhost/loopback, the listen host, or listed in
+  `NOTEROOT_ALLOWED_HOSTS` (comma list); with a wildcard listen address any IP
+  literal is accepted. The health probes are exempt. This blocks DNS rebinding.
+- Scoped tokens: a note move authorizes both `from` and `to` against the grant.
+- Attachments: media types are parsed (parameters ignored); only passive types
+  (png, jpeg, gif, webp, avif, bmp, pdf, text/plain, audio/*, video/*) are
+  served inline, everything else is `application/octet-stream` with
+  `Content-Disposition: attachment`; the resource route sends `nosniff` and
+  `Content-Security-Policy: sandbox`. Attachments and thumbnails of encrypted
+  or content-locked notebooks are `Cache-Control: no-store`.
+- Export/import staging files are 0600 in 0700 directories; an encrypted
+  notebook's export is deleted after its first full download.
+- `Strict-Transport-Security` is sent whenever the request is known to be TLS.
+- The fetch-resource SSRF guard also refuses CGNAT, 0/8, 192.0.0/24,
+  198.18/15, 240/4, NAT64 and documentation ranges.

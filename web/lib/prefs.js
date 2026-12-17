@@ -414,6 +414,18 @@ export function clearDrafts(storage = defaultStorage()) {
   return drafts.length;
 }
 
+/**
+ * Delete the drafts of a notebook, or of a folder or note in it ('' is the
+ * whole notebook); returns how many went. Used when a scope turns locked,
+ * encrypted or excluded: its pads must not keep the plaintext.
+ */
+export function clearDraftsIn(slug, path = '', storage = defaultStorage()) {
+  const hit = listDrafts(storage).filter((d) => d.slug === slug
+    && (path === '' || d.path === path || d.path.startsWith(`${path}/`)));
+  for (const d of hit) removeKey(d.key, storage);
+  return hit.length;
+}
+
 // --- bookmarks (pinned notes) ------------------------------------------
 
 const K_TAGS_COLLAPSED = 'nr.tagsCollapsed';

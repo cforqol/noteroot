@@ -104,7 +104,7 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 
 	id := newTransferID()
 	dir := exportJobDir(nb, id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job create failed"})
 		return
 	}
@@ -121,7 +121,7 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 // a status check never observes a half-written archive as "done".
 func (s *Server) runExportJob(ctx context.Context, nb *notebooks.Notebook, dir string, includeHistory bool) {
 	partPath := filepath.Join(dir, exportPartName)
-	f, err := os.Create(partPath)
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		s.failExportJob(dir, err)
 		return
@@ -147,7 +147,7 @@ func (s *Server) failExportJob(dir string, err error) {
 	// Without this marker the job looks perpetually "building".
 	// The marker's text is what the status endpoint answers with, so it
 	// carries a public cause at most; the detail is in the log line above.
-	if werr := os.WriteFile(filepath.Join(dir, exportErrorName), []byte(withCause("export failed", err)), 0o644); werr != nil {
+	if werr := os.WriteFile(filepath.Join(dir, exportErrorName), []byte(withCause("export failed", err)), 0o600); werr != nil {
 		s.log.Error("could not record export error", "dir", dir, "err", werr)
 	}
 }
@@ -242,7 +242,17 @@ func (s *Server) downloadExportJob(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+safeFilename(nb.Manifest.Slug)+`.tar.gz"`)
-	http.ServeContent(w, r, exportArchiveName, modTime, f)
+	if !nb.Manifest.Encrypted() {
+		http.ServeContent(w, r, exportArchiveName, modTime, f)
+		return
+	}
+	// An encrypted notebook's export is plaintext on disk: it lives only
+	// until it has been delivered once in full.
+	sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+	http.ServeContent(sw, r, exportArchiveName, modTime, f)
+	if sw.code == http.StatusOK && r.Method == http.MethodGet {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 // deleteExportJob handles DELETE /n/{slug}/export/jobs/{id} — cancels a
@@ -282,7 +292,7 @@ func (s *Server) createImportJob(w http.ResponseWriter, r *http.Request) {
 	}
 	id := newTransferID()
 	dir := importJobDir(nb, id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job create failed"})
 		return
 	}
@@ -357,7 +367,7 @@ func (s *Server) appendImportJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.OpenFile(filepath.Join(dir, importDataName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, importDataName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job write failed"})
 		return
