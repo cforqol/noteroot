@@ -12,7 +12,7 @@ import {
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getBookmarks, addBookmark, removeBookmark, toggleBookmark,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
-  TOPBAR_ITEMS, addTopbarItem, removeTopbarItem, getTopbarLayout, setTopbarLayout, resetTopbarLayout,
+  TOPBAR_ITEMS, addTopbarItem, removeTopbarItem, getTopbarLayout, setTopbarLayout, resetTopbarLayout, pruneTopbarLayout,
   getLastNotebook, setLastNotebook,
   DEFAULT_KEYBINDINGS, KEYBINDING_LABELS, getKeybindings, setKeybinding,
   resetKeybindings, matchesBinding,
@@ -831,5 +831,71 @@ describe('saved layout of an unregistered plugin (#179)', () => {
     window.localStorage.setItem('nr.topbarLayout', '"x"');
     expect(setTopbarLayout({ order: ['help'], hidden: [] }).order).toContain('help');
     expect(setTopbarLayout({ order: ['help'], hidden: [] }, null).order).toContain('help');
+  });
+});
+
+describe('pruneTopbarLayout (#321)', () => {
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => removeTopbarItem('tmp'));
+  const stored = () => JSON.parse(window.localStorage.getItem('nr.topbarLayout'));
+  const seed = () => {
+    addTopbarItem({ id: 'tmp', elementId: 'tmp-btn', label: 'Tmp', icon: 't' });
+    setTopbarLayout({ order: ['help', 'tmp', 'theme'], hidden: ['tmp'] });
+    window.localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: ['help', 'old', 'tmp', 'theme', 7], hidden: ['old', 'tmp'], extra: 1,
+    }));
+  };
+
+  test('removes ids that are gone and returns them; registered ids stay', () => {
+    seed();
+    expect(pruneTopbarLayout((id) => id === 'old' || id === 'tmp' || id === 'help')).toEqual(['old']);
+    expect(stored()).toEqual({ order: ['help', 'tmp', 'theme', 7], hidden: ['tmp'], extra: 1 });
+  });
+
+  test('with no gone ids, or no stored layout, nothing is written', () => {
+    seed();
+    const before = window.localStorage.getItem('nr.topbarLayout');
+    expect(pruneTopbarLayout(() => false)).toEqual([]);
+    expect(window.localStorage.getItem('nr.topbarLayout')).toBe(before);
+    window.localStorage.clear();
+    expect(pruneTopbarLayout(() => true)).toEqual([]);
+    expect(window.localStorage.getItem('nr.topbarLayout')).toBeNull();
+  });
+
+  test('a temporarily unregistered plugin keeps its position when it is not reported gone', () => {
+    seed();
+    removeTopbarItem('tmp');
+    pruneTopbarLayout((id) => id === 'old');
+    addTopbarItem({ id: 'tmp', elementId: 'tmp-btn', label: 'Tmp', icon: 't' });
+    const layout = getTopbarLayout();
+    expect(layout.order.indexOf('tmp') + 1).toBe(layout.order.indexOf('theme')); // saved position kept
+    expect(layout.hidden).toEqual(['tmp']);
+  });
+
+  test('corrupt, non-object and malformed stored layouts are handled', () => {
+    window.localStorage.setItem('nr.topbarLayout', '{');
+    expect(pruneTopbarLayout(() => true)).toEqual([]);
+    window.localStorage.setItem('nr.topbarLayout', '"x"');
+    expect(pruneTopbarLayout(() => true)).toEqual([]);
+    window.localStorage.setItem('nr.topbarLayout', JSON.stringify({ order: 'no', hidden: 'no' }));
+    expect(pruneTopbarLayout(() => true)).toEqual([]);
+    expect(pruneTopbarLayout(() => true, null)).toEqual([]);
+  });
+});
+
+describe('templates storage', () => {
+  const mem = () => {
+    const m = new Map();
+    return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+  };
+  test('getTemplates is empty for an unknown or malformed notebook; getTemplate finds one by name or answers null', async () => {
+    const { getTemplates, getTemplate, saveTemplate } = await import('../../lib/prefs.js');
+    const s = mem();
+    expect(getTemplates('nb', s)).toEqual({});
+    s.setItem('nr.templates', JSON.stringify({ nb: 'oops' }));
+    expect(getTemplates('nb', s)).toEqual({});
+    saveTemplate('nb', 'daily', { content: 'x' }, s);
+    expect(getTemplate('nb', 'daily', s)).toMatchObject({ content: 'x' });
+    expect(getTemplate('nb', 'nope', s)).toBeNull();
   });
 });

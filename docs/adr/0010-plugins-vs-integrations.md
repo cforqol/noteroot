@@ -309,8 +309,13 @@ by the owner, not assumed here.
 - The signature of the preferences hook.
 - How the precache list is generated (build step, server-listed manifest, or a
   generated file) and how the cache version is derived; interplay with #160.
-- Whether a plugin's contributions are rendered by the host from the manifest
-  or mounted by the plugin in `init`.
+- Whether a plugin's panels and floating windows are rendered by the host from
+  the manifest or mounted by the plugin in `init`. Decided for the top bar
+  button (#322): the host builds and removes it from `topbarItem` and gives the
+  plugin `host.onClick` / `host.setRunning` as `init`'s second argument.
+- Which saved top bar layout ids are "gone for good" (#321): decided as ids that
+  no plugin registered in the session contributed, once loading has finished,
+  pruned when the layout is saved from Settings → Top bar.
 - The `script-src` of the CSP currently allows `https://cdn.jsdelivr.net`;
   whether plugin code may ever rely on it (assumed no) is not decided.
 - User-installed plugins and the isolation they would need (deferred, no

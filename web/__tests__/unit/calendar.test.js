@@ -1,13 +1,21 @@
 import { jest } from '@jest/globals';
 import { calendarPlugin } from '../../plugins/calendar/plugin.js';
+import { createTopbarButton } from '../../lib/ui-plugins.js';
 
 let handle;
+let host;
+// The host (ui-plugins.js) builds the top bar button; the plugin only gets hooks (#322).
+function start(slug) {
+  host = createTopbarButton(calendarPlugin.contributes.topbarItem);
+  return calendarPlugin.init(slug, host);
+}
 beforeEach(() => {
   document.body.innerHTML = '<div id="topbar"></div>';
-  handle = calendarPlugin.init('notes');
+  handle = start('notes');
 });
 afterEach(() => {
   handle?.destroy();
+  host?.remove();
   jest.useRealTimers();
   document.body.innerHTML = '';
 });
@@ -29,21 +37,11 @@ test('mounts widget and toggle into the topbar', () => {
   expect(document.querySelectorAll('.cal-cell.today')).toHaveLength(1);
 });
 
-test('toggle button falls back to header then body', () => {
-  handle.destroy();
-  document.body.innerHTML = '<header></header>';
-  handle = calendarPlugin.init('n');
-  expect($('header #cal-toggle')).not.toBeNull();
-  handle.destroy();
-  document.body.innerHTML = '';
-  handle = calendarPlugin.init('n');
-  expect($('#cal-toggle').parentElement).toBe(document.body);
-});
-
 test('prev/next navigate across year boundaries and Today resets', () => {
   jest.useFakeTimers().setSystemTime(new Date(2025, 0, 15));
   handle.destroy();
-  handle = calendarPlugin.init('n');
+  host.remove();
+  handle = start('n');
   expect(title()).toBe(monthTitle(2025, 0));
   $('[aria-label="Previous month"]').click();
   expect(title()).toBe(monthTitle(2024, 11));
@@ -61,7 +59,8 @@ test('prev/next navigate across year boundaries and Today resets', () => {
 test('prev within a year keeps the year', () => {
   jest.useFakeTimers().setSystemTime(new Date(2025, 5, 10));
   handle.destroy();
-  handle = calendarPlugin.init('n');
+  host.remove();
+  handle = start('n');
   $('[aria-label="Previous month"]').click();
   expect(title()).toBe(monthTitle(2025, 4));
 });
@@ -99,8 +98,15 @@ test('mousedown on the title drags, on a button does not', () => {
   expect(w.style.left).toBe('');
 });
 
-test('destroy removes widget and toggle', () => {
+test('destroy removes the widget; the button belongs to the host', () => {
   handle.destroy();
   expect($('#cal-widget')).toBeNull();
+  expect($('#cal-toggle')).not.toBeNull();
+  host.remove();
   expect($('#cal-toggle')).toBeNull();
+});
+
+test('the plugin never creates the button itself', () => {
+  expect(calendarPlugin.init.toString()).not.toMatch(/createElement/);
+  expect($('#topbar').children).toHaveLength(1);
 });

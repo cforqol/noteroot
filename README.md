@@ -144,7 +144,7 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 
 - **Front-end plugins** (browser-side; optional extensions shipped with noteroot, not part of the core): enable/disable per notebook from Settings → Extensions → Plugins; three first-party plugins:
   - **HTML renderer** — `\`\`\`html` fenced blocks render as sandboxed `<iframe>` previews with a source/rendered toggle
-  - **Calendar widget** — floating draggable monthly calendar, toggled from the top bar (📅)
+  - **Calendar** — floating draggable monthly calendar, toggled from the top bar (📅)
   - **Pomodoro timer** — floating three-row timer (Work/Short/Long buttons, SVG ring, Start/Reset) with a session count (🍅); phase lengths (1–180 min each) and the sound / widget-flash notifications are configurable (⚙ in the widget) and saved to your plugin preferences, so they survive a restart. The countdown keeps running when the widget is hidden — the 🍅 button shows a running indicator and pops a "Time is up" dialog if a phase ends unseen
 - **Server-side (Lua) plugins** (sandboxed, gopher-lua) that can publish status panels to the UI: per-notebook `.notebook/plugins/<dir>/{plugin.toml,plugin.lua}`; commands, event hooks, kv, panels, frontmatter helpers; permission-checked capabilities, per-plugin VM behind one mutex, context timeouts, panic recovery, circuit breaker; a slow plugin delays itself and nothing else
 - Per-notebook event bus: coalesced bursts, actor/origin self-suppression, depth-limited chains — plugin and integration writes can never loop the app

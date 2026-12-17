@@ -121,6 +121,14 @@ describe('built-in plugins satisfy the contract', () => {
     expect(pomodoroPlugin.contributes.topbarItem.elementId).toBe('pomo-toggle');
     expect(Object.keys(htmlRendererPlugin.contributes)).toEqual([]);
   });
+
+  test('no display name, description or top bar label uses the informal word "widget" (#323)', () => {
+    const all = [calendarPlugin, pomodoroPlugin, htmlRendererPlugin];
+    expect(all.map((p) => p.name)).toEqual(['Calendar', 'Pomodoro timer', 'HTML code-block renderer']);
+    for (const p of all) {
+      expect(`${p.name} ${p.description} ${p.contributes.topbarItem?.label ?? ''}`).not.toMatch(/widget/i);
+    }
+  });
 });
 
 describe('saved state under the old storage keys still applies (#181)', () => {
@@ -136,8 +144,30 @@ describe('saved state under the old storage keys still applies (#181)', () => {
     registry.register(manifest({ init }));
     registry.register(manifest({ id: 'off', contributes: {}, init: jest.fn() }));
     await syncUiPlugins('nb', registry.list());
-    expect(init).toHaveBeenCalledWith('nb');
+    expect(init).toHaveBeenCalledWith('nb', expect.objectContaining({ onClick: expect.any(Function), setRunning: expect.any(Function) }));
     expect(registry.get('off').init).not.toHaveBeenCalled();
     destroyAllUiPlugins();
+  });
+});
+
+describe('plugins that are gone for good (#321)', () => {
+  test('nothing is gone before loading has finished', () => {
+    registry.register(manifest());
+    expect(registry.isGone('never-registered')).toBe(false);
+  });
+
+  test('after loading, only ids no plugin ever contributed are gone', () => {
+    registry.register(manifest());
+    registry.register(manifest({ id: 'plain', contributes: {} }));
+    registry.markLoaded();
+    expect(registry.isGone('demo')).toBe(false);
+    expect(registry.isGone('removed-plugin')).toBe(true);
+  });
+
+  test('an unregistered plugin is not gone: it can come back', () => {
+    registry.register(manifest());
+    registry.markLoaded();
+    registry.unregister('demo');
+    expect(registry.isGone('demo')).toBe(false);
   });
 });

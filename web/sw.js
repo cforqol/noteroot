@@ -11,7 +11,7 @@
 // would be too large to keep around, or it must never be served stale.
 
 // BEGIN generated:plugins (scripts/gen-plugins.mjs, do not edit by hand)
-const PLUGIN_VERSION = "64af7ee7";
+const PLUGIN_VERSION = "5ecb6ff7";
 const PLUGIN_ASSETS = [
   "/plugins/index.js",
   "/plugins/calendar/plugin.js",

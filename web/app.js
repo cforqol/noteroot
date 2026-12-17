@@ -25,7 +25,7 @@ const pluginRegistry = createRegistry({
     // its top bar item and Settings rows go with it
     applyTopbarLayout(getTopbarLayout());
     const tb = $("topbar-settings");
-    if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+    if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable, isGone: (id) => pluginRegistry.isGone(id) });
     renderPluginsSection();
   },
 });
@@ -1972,13 +1972,14 @@ async function refreshTree() {
 
 /** Full UI refresh: re-fetch the tree and update every sidebar section. */
 // Start/stop the UI plugins, then bring the top bar in line: their buttons
-// are mounted by the plugins, so the saved layout, the Settings > Top bar
+// are built by the host (ui-plugins.js), so the saved layout, the Settings > Top bar
 // list all depend on what is running (#168).
 async function syncPlugins(s) {
   await syncUiPlugins(s, pluginRegistry.list());
+  pluginRegistry.markLoaded(); // saved layout ids of plugins that never came back may now be pruned (#321)
   applyTopbarLayout(getTopbarLayout());
   const tb = $("topbar-settings");
-  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable, isGone: (id) => pluginRegistry.isGone(id) });
 }
 
 function topbarItemAvailable(item) {
@@ -7825,7 +7826,7 @@ function populateTimezoneSelect() {
 function syncSettingsForm() {
   populateTimezoneSelect();
   const tb = $("topbar-settings");
-  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable, isGone: (id) => pluginRegistry.isGone(id) });
   for (const key of SETTING_KEYS) {
     const el = q(`[data-setting="${key}"]`);
     if (!el) continue;

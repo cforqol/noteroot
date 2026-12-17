@@ -1,8 +1,9 @@
 import { jest } from '@jest/globals';
 import { pomodoroPlugin } from '../../plugins/pomodoro/plugin.js';
-import { getUiPluginPrefs } from '../../lib/ui-plugins.js';
+import { getUiPluginPrefs, createTopbarButton } from '../../lib/ui-plugins.js';
 
 let handle = null;
+let host = null;
 
 beforeEach(() => {
   document.body.innerHTML = '';
@@ -10,13 +11,16 @@ beforeEach(() => {
 
 afterEach(() => {
   handle?.destroy();
+  host?.remove();
   handle = null;
+  host = null;
   document.body.innerHTML = '';
   jest.useRealTimers();
 });
 
 function mount() {
-  handle = pomodoroPlugin.init('notes');
+  host = createTopbarButton(pomodoroPlugin.contributes.topbarItem); // built by the host (#322)
+  handle = pomodoroPlugin.init('notes', host);
   return handle;
 }
 
@@ -182,7 +186,7 @@ describe('notifications', () => {
     setCheck('flash', false);
     expect(getUiPluginPrefs('pomodoro').flash).toBe(false);
 
-    handle.destroy(); handle = null; document.body.innerHTML = '';
+    handle.destroy(); handle = null; host.remove(); document.body.innerHTML = '';
     mount();
     expect(checkState('sound')).toBe(true);
     expect(checkState('flash')).toBe(false);
@@ -296,6 +300,7 @@ describe('preferences survive a restart', () => {
     setInput('short', '10');
     handle.destroy();
     handle = null;
+    host.remove();
     document.body.innerHTML = '';
 
     mount();

@@ -21,12 +21,12 @@ export const pomodoroPlugin = {
   description: "A floating Pomodoro timer; phase lengths and sound/flash notifications are configurable (⚙) and remembered.",
   kind: "ui",
   contributes: {
-    topbarItem: { id: "pomodoro", elementId: "pomo-toggle", label: "Pomodoro", icon: "🍅" },
+    topbarItem: { id: "pomodoro", elementId: "pomo-toggle", label: "Pomodoro timer", icon: "🍅" },
     floatingWidget: { id: "pomodoro" },
   },
 
-  init(_slug) {
-    return mountPomodoro();
+  init(_slug, host) {
+    return mountPomodoro(host);
   },
 };
 
@@ -70,7 +70,7 @@ function beep(ctx) {
   osc.stop(ctx.currentTime + 0.5);
 }
 
-function mountPomodoro() {
+function mountPomodoro(host) {
   const prefs = getUiPluginPrefs(PREF_ID);
   const phases = DEFAULT_PHASES.map((p) => ({ ...p, minutes: loadMinutes(prefs[p.key], p.minutes) }));
   let soundEnabled = loadBool(prefs.sound, DEFAULT_SOUND);
@@ -253,17 +253,6 @@ function mountPomodoro() {
   widget.append(header, settings, phaseTabs, display, controls, countEl);
   document.body.append(widget);
 
-  // Top-bar toggle: the running marker stays visible while the widget is hidden
-  const toggleBtn = document.createElement("button");
-  toggleBtn.id = "pomo-toggle";
-  toggleBtn.type = "button";
-  toggleBtn.className = "btn small ghost";
-  toggleBtn.textContent = "🍅";
-  toggleBtn.title = "Pomodoro timer";
-  toggleBtn.setAttribute("aria-label", "Pomodoro timer");
-  const toolbar = document.querySelector("#topbar") || document.querySelector("header") || document.body;
-  toolbar.append(toggleBtn);
-
   function fmt(secs) {
     const m = Math.floor(secs / 60).toString().padStart(2, "0");
     const s = (secs % 60).toString().padStart(2, "0");
@@ -288,8 +277,7 @@ function mountPomodoro() {
   /** Running state, mirrored on the top-bar button as an indicator. */
   function setRunning(next) {
     running = next;
-    toggleBtn.classList.toggle("running", next);
-    toggleBtn.title = next ? "Pomodoro timer (running)" : "Pomodoro timer";
+    host.setRunning(next);
   }
 
   /** Apply a new phase length: re-arm or re-scale the live countdown. */
@@ -411,7 +399,7 @@ function mountPomodoro() {
 
   resetBtn.addEventListener("click", () => selectPhase(phaseIdx));
   close.addEventListener("click", () => { widget.hidden = true; });
-  toggleBtn.addEventListener("click", () => { widget.hidden = !widget.hidden; });
+  host.onClick(() => { widget.hidden = !widget.hidden; });
 
   // Draggable header
   header.style.cursor = "move";
@@ -440,7 +428,6 @@ function mountPomodoro() {
       clearTimeout(flashTimer);
       closeTimeUpDialog?.();
       widget.remove();
-      toggleBtn.remove();
     },
   };
 }

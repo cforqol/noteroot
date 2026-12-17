@@ -673,6 +673,33 @@ function withUnregistered(clean, storage) {
   return { order, hidden };
 }
 
+/**
+ * Drop saved layout ids that `isGone(id)` reports as gone for good (#321).
+ * Ids of registered top bar items are never touched. Returns the removed ids.
+ */
+export function pruneTopbarLayout(isGone, storage = defaultStorage()) {
+  let prev = null;
+  try {
+    const v = storage?.getItem(K_TOPBAR_LAYOUT);
+    prev = v ? JSON.parse(v) : null;
+  } catch {
+    return [];
+  }
+  if (!prev || typeof prev !== 'object') return [];
+  const known = new Set(TOPBAR_ITEMS.map((i) => i.id));
+  const gone = (id) => typeof id === 'string' && !known.has(id) && isGone(id);
+  const order = Array.isArray(prev.order) ? prev.order : [];
+  const hidden = Array.isArray(prev.hidden) ? prev.hidden : [];
+  const removed = [...new Set([...order, ...hidden].filter(gone))];
+  if (!removed.length) return [];
+  writeJSON(K_TOPBAR_LAYOUT, {
+    ...prev,
+    order: order.filter((id) => !removed.includes(id)),
+    hidden: hidden.filter((id) => !removed.includes(id)),
+  }, storage);
+  return removed;
+}
+
 /** Forget the saved layout, restoring the default order and visibility. */
 export function resetTopbarLayout(storage = defaultStorage()) {
   try {

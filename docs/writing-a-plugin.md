@@ -36,7 +36,7 @@ the app starts.
 | `kind` | yes | `'ui'`, the only value today. |
 | `contributes` | yes | An object, empty (`{}`) if the plugin contributes nothing. See below. |
 | `capabilities` | no | `{integration: name}`, the server integration the plugin needs. |
-| `init(slug)` | yes | A function, see [Lifecycle](#lifecycle). |
+| `init(slug, host)` | yes | A function, see [Lifecycle](#lifecycle). |
 | `destroy()` | no | A function, see [Lifecycle](#lifecycle). |
 
 ### `contributes`
@@ -45,13 +45,44 @@ Only three contribution types exist, and each is an object:
 
 | Key | Shape | Meaning |
 |---|---|---|
-| `topbarItem` | `{id, elementId, label, icon}` (all four non-empty text) | A top bar button. `id` is the item id in the top bar layout (unique across plugins and core items); `elementId` is the DOM id of the button the plugin mounts; `label` and `icon` are shown in Settings → Top bar and the phone ⋮ menu. |
+| `topbarItem` | `{id, elementId, label, icon}` (all four non-empty text) | A top bar button. `id` is the item id in the top bar layout (unique across plugins and core items); `elementId` is the DOM id of the button the host builds; `label` and `icon` are shown in Settings → Top bar and the phone ⋮ menu. |
 | `panel` | `{id}` | The plugin shows a panel. |
 | `floatingWidget` | `{id}` | The plugin shows a floating window (Calendar and Pomodoro do). |
 
 The registry uses `topbarItem` to put the item into the top bar layout while
 the plugin is registered. `panel` and `floatingWidget` are declarations; the
-plugin mounts its own DOM in `init` (including the button for a `topbarItem`).
+plugin mounts its own DOM in `init`. The **button of a `topbarItem` is not the
+plugin's to build**: the host (`createTopbarButton` in `web/lib/ui-plugins.js`,
+#322) creates it from the metadata (`id` = `elementId`, `icon` as text, `label` as
+title and accessible name) before `init` runs, appends it to the top bar, and
+removes it when the plugin is disabled or unregistered. The plugin gets the
+hooks as `init`'s second argument, `host`:
+
+| Hook | Meaning |
+|---|---|
+| `host.onClick(fn)` | Runs `fn` when the button is clicked. |
+| `host.setRunning(bool)` | Marks the button as running (class `running`, title `<label> (running)`), for example a pomodoro that counts down while its window is hidden. |
+
+A plugin never creates, queries or removes its header button. Hiding the button
+in Settings → Top bar only hides it (class `topbar-hidden`); the plugin keeps
+running. A plugin without a `topbarItem` gets `host === null`.
+
+### Saved layout ids of a plugin that is gone
+
+The top bar layout (`nr.topbarLayout`) keeps the id of a plugin's item while the
+plugin is unregistered, so its position and hidden state come back when it is
+registered again (#179). Ids that will never come back are pruned (#321) under
+one condition, checked by `registry.isGone(id)`:
+
+- the registry has finished loading (the host calls `registry.markLoaded()` after
+  the first start of the enabled plugins), **and**
+- no plugin registered in this session ever contributed that item id.
+
+Pruning happens when the layout is saved from Settings → Top bar (move, hide,
+show), through `pruneTopbarLayout` in `web/lib/prefs.js`. Ids of items that are
+registered right now are never pruned, and a plugin that is only temporarily
+unregistered is not gone, so it keeps its position. Before loading has finished
+nothing is pruned.
 
 **Sidebar sections and status bar fields are core UI**, not contributions. A
 manifest that names them, or any other key, is rejected: the reason is logged
@@ -165,7 +196,7 @@ So a plugin:
 
 ## A minimal complete example
 
-`web/plugins/hello/plugin.js`: a top bar button that toggles a small floating
+`web/plugins/hello/plugin.js`: a top bar button (built by the host) that toggles a small floating
 note, with a preference that is remembered.
 
 ```js
@@ -181,7 +212,7 @@ export const helloPlugin = {
     floatingWidget: { id: "hello" },
   },
 
-  init(slug) {
+  init(slug, host) {
     const prefs = { open: false, ...getUiPluginPrefs("hello") };
 
     const box = document.createElement("div");
@@ -191,25 +222,15 @@ export const helloPlugin = {
     box.textContent = `Hello from ${slug}`;
     document.body.append(box);
 
-    const button = document.createElement("button");
-    button.id = "hello-toggle"; // must equal contributes.topbarItem.elementId
-    button.type = "button";
-    button.className = "btn small ghost";
-    button.textContent = "👋";
-    button.title = "Hello";
-    button.setAttribute("aria-label", "Toggle hello");
-    const onClick = () => {
+    // The host built #hello-toggle from topbarItem; the plugin only reacts to it.
+    host.onClick(() => {
       box.hidden = !box.hidden;
       setUiPluginPrefs("hello", { ...prefs, open: !box.hidden });
-    };
-    button.addEventListener("click", onClick);
-    (document.querySelector("header.topbar") || document.body).append(button);
+    });
 
     return {
       destroy() {
-        button.removeEventListener("click", onClick);
-        button.remove();
-        box.remove();
+        box.remove(); // the host removes the button
       },
     };
   },
