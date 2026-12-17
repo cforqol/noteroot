@@ -50,11 +50,13 @@ export class AuthRequiredError extends Error {
 }
 
 // Whether an answer to a replayed write came from a login wall rather than
-// the API. 429 and 5xx are the server (or a proxy) failing, not signing in.
+// the API: a redirect, a 401, or a 2xx login page. Any other refusal (413, 404,
+// 400, 403, 429, 5xx) is the server or a proxy answering, an HTML body or not;
+// it is a failure of that operation, not a sign-in request (#327).
 function loginWall(r) {
   if (r.type === 'opaqueredirect' || r.redirected) return 'redirect';
   if (r.status === 401) return 'unauthorized';
-  if (r.status === 429 || r.status >= 500) return null;
+  if (!r.ok) return null;
   const type = r.headers?.get?.('Content-Type') || '';
   return type && !/json/i.test(type) ? 'not-json' : null;
 }

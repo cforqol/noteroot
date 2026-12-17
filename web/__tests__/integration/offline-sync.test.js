@@ -117,7 +117,9 @@ beforeAll(async () => {
   await until(() => $('tree').querySelectorAll('.node').length > 0, 'initial tree');
   $('tree').querySelector('[data-path="a.md"]').click(); // an online open proves the notebook is plain
   await until(() => $('note').textContent.includes('server copy'), 'note read');
-  await sleep(50);
+  // The read is mirrored into the local store a moment later: an edit queued before
+  // that write would be overwritten by it.
+  await until(async () => (await withStore((s) => s.getNote('nb', 'a.md')))?.baseSha === 's1', 'the read kept in the local store');
 });
 
 afterAll(() => setOnline(true));
@@ -127,9 +129,7 @@ afterAll(() => setOnline(true));
 // so each test leaves the engine idle for the next.
 const runsOpen = () => syncLog.filter((m) => m.includes('replay started')).length - syncLog.filter((m) => m.includes('replay finished')).length;
 afterEach(async () => {
-  await until(() => runsOpen() === 0, 'engine idle');
-  await sleep(30);
-  await until(() => runsOpen() === 0, 'engine idle');
+  await until(async () => runsOpen() === 0 && (await withStore((s) => s.listOutbox())).every((o) => o.state !== 'inflight'), 'engine idle');
 });
 
 // The test setup clears localStorage between tests: the online open above
@@ -356,7 +356,7 @@ describe('another account (#153)', () => {
     sessionUser = 'bob';
     goOnline();
     await pressButton('Keep');
-    await sleep(50);
+    await until(() => syncLog.some((m) => m.includes('changes of another account kept')) || global.__warns.some((m) => m.includes('belong to another account')), 'the engine halted on the other account');
     expect(puts).toEqual([]);
     expect(await withStore((s) => s.listOutbox())).toHaveLength(1);
 

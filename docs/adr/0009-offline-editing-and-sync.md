@@ -626,6 +626,60 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   #152, see "Offline structure changes (#152)" below; an operation of a type
   this version does not know stays queued and holds back its note. **Not
   here:** status UI and the resolution dialog (#155). Conflict handling is #154, above.
+- **Low findings fixed (#327).** An HTML 400, 403, 404 or 413 from a proxy is a
+  refusal of that operation (`failed`), not a login wall: only a redirect, a
+  401 and a 2xx that is not the API's JSON pause the engine (`loginWall`,
+  `notes-api.js`). A 2xx answer without `sha` reads the note back once and takes
+  its sha only when the text is the one just sent; otherwise the base stays
+  unknown, with a warning (a sha of someone else's version would hide a
+  conflict). A throwing `onAccountReplaced` is logged and the claim goes on (the
+  store is the new account's by then and would answer `same` next time, so the
+  hook would never be retried). The `online` trigger forces a run (ignores
+  backoff) only in the tab that got there first: a tab that waited behind another
+  tab's run, or saw one running, honours the backoff that run stored (a
+  `sync:run-ended` message is sent before the run lock is released, `sync:finished`
+  still after it, which the service worker updater needs). Best effort: two
+  tabs asking in the very same instant can both force once. Manual replay and
+  retry still force in every tab. The integration test waits on conditions.
+- **Accepted limits (#327).**
+  - A failed or conflicted op is never retried by itself: retrying is the user's
+    call, and #154/#155 provide it (conflict resolution, "retry" and "discard" in
+    the pending-changes list), so nothing is lost silently.
+  - The owner is the session user name: after a rename the old name no longer
+    matches. The effect is a `foreign` verdict (Keep or Discard question), never a
+    send under the wrong account; an account id would need a server change.
+  - Crash-pad drafts (localStorage) carry no account: they hold text typed
+    before a crash and are never sent by the engine; the user restores them by
+    hand, so no text reaches another account's server without being looked at.
+  - Clearing the store and deleting the offline cache cannot be one atomic step
+    (two storage systems). If the tab closes between them the old account's
+    cache stays until the next sign-out or replace; the order (store first) makes
+    sure no queued text outlives its owner.
+  - `stop()` waits for a PUT in flight without a timeout: abandoning it would
+    let the write land after the clear, which is worse than a slow sign-out; the
+    browser's own request timeout ends a dead connection.
+  - `stop()` and the identity check are per tab and per run: another tab's run
+    is not stopped, and a session that changes in the middle of a run is seen at
+    the next run (the server's cookie decides the account of each request).
+  - An empty run still asks for the session. It is how a sign-in as another
+    account with nothing queued replaces the stale owner and clears the previous
+    account's read cache (QA-2.1, QA-3.1); skipping it would leave that cache.
+    Cost: one small request per run.
+  - Exclusions (locked and encrypted notebooks) are intentionally not reset on
+    an account replace (see above): they only add protection.
+- **Review of the account re-check loop (#339).** `claimAccount` claims for the
+  session user, re-reads the session and accepts a verdict other than `same`
+  only if the user is unchanged; at most `IDENTITY_CHECKS` (3) rounds, so it
+  always ends. Findings: (1) when all rounds saw a changing session the last,
+  stale verdict was returned, which could halt the engine in `account-mismatch`
+  for a user who is not signed in or run the replace hook for them. Fixed: it
+  now throws, which the run treats as an unreadable session (nothing sent,
+  backoff retry); `claimOwner` logs it. (2) A throwing replace hook aborted the
+  loop after the store had changed hands: fixed, see above. (3) `same` is
+  accepted without a re-read: the window is one request, and a send always uses
+  the cookie's account; the per-run limit above covers it. (4) Races between tabs
+  are settled by the store's atomic `claimAccount`, so two tabs claiming for
+  different users end with one owner and no lost work.
 
 ### Offline structure changes (#152) — implemented
 

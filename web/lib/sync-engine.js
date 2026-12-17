@@ -241,6 +241,7 @@ export function createSyncEngine({
   let halt = null; // 'paused' | 'needs-sign-in': set by this tab or learnt from another
   let localRunning = false;
   let remoteRunning = false;
+  let remoteRuns = 0; // runs of other tabs that ended (a forced online run need not be repeated behind them)
   let runId = null;
   let counts = emptyCounts();
   let conflictCount = 0; // unresolved conflict entries in the store (#154)
@@ -488,15 +489,32 @@ export function createSyncEngine({
     );
   }
 
+  /**
+   * A 2xx answer without a `sha` (a proxy rewrote it): the version of the text
+   * just sent is read back, and only trusted when it is that text. Otherwise
+   * `undefined`: a sha of someone else's version would hide a conflict.
+   */
+  async function shaOfSent(op, content, run) {
+    try {
+      const remote = await fetchRemote(op.slug, op.path);
+      if (remote?.sha && remote.text === content) return remote.sha;
+    } catch (e) {
+      log.debug('the version of a replayed note could not be read back', { run, opId: op.opId, error: e?.name });
+    }
+    log.warn('the answer to a replay carried no version', { run, opId: op.opId });
+    return undefined;
+  }
+
   /** Settle an operation the server applied; null when it is gone (the store was cleared meanwhile). */
-  async function complete(store, op, res, content) {
+  async function complete(store, op, res, content, run) {
     if (op.folder || !(op.type === 'update' || op.type === 'create')) {
       await store.completeOp(op.seq);
       return true;
     }
     const created = op.type === 'create';
+    const sha = res?.sha || await shaOfSent(op, content, run);
     return !!(await store.completeUpdate(op.seq, {
-      sha: res?.sha, sentContent: content, ...(created ? { id: res?.id, withId: withServerId(op.path, res?.id) } : {}),
+      sha, sentContent: content, ...(created ? { id: res?.id, withId: withServerId(op.path, res?.id) } : {}),
     }));
   }
 
@@ -522,7 +540,7 @@ export function createSyncEngine({
     } catch (e) {
       return handleFailure(store, op, e, run, content);
     }
-    if (!(await complete(store, op, res, content))) return 'cleared';
+    if (!(await complete(store, op, res, content, run))) return 'cleared';
     log.info('operation replayed', { run, opId: op.opId, type: op.type, attempts: op.attempts });
     return 'sent';
   }
@@ -552,26 +570,37 @@ export function createSyncEngine({
    * Make the session's account the owner of the local data (store.claimAccount):
    * 'same' | 'claimed' | 'replaced' (the old owner had nothing unsynced) |
    * 'foreign' (it has: nothing changes). No identity (modes without accounts,
-   * signed out) means no check ('skipped'). `getIdentity` failing throws.
+   * signed out) means no check ('skipped'). `getIdentity` failing, or a session
+   * that keeps changing, throws.
    */
   async function claimAccount(store) {
     // The session can change while this runs (a sign-in, another read of it
     // finishing late), so a verdict other than 'same' is only final when the
     // session still names the user it was reached for: a stale one would halt
     // the engine for an account that is not the signed-in one, or hand the
-    // data to it. A session that keeps changing is not followed forever.
-    let result = 'skipped';
+    // data to it. A session that keeps changing is not followed forever: after
+    // IDENTITY_CHECKS claims it throws, like a session that cannot be read.
     for (let attempt = 0; attempt < IDENTITY_CHECKS; attempt += 1) {
       const user = await getIdentity();
       if (!user) return 'skipped';
-      result = await store.claimAccount(user);
-      if (result === 'same') break;
+      const result = await store.claimAccount(user);
+      if (result === 'same') return result;
       // Another account took over an empty store: what the previous one left
-      // elsewhere on the device (the offline read cache) goes too.
-      if (result === 'replaced') await onAccountReplaced();
-      if ((await getIdentity()) === user) break;
+      // elsewhere on the device (the offline read cache) goes too. The store is
+      // the new account's by now, so a failing hook is not tried again: it is
+      // logged and the claim goes on (#327).
+      if (result === 'replaced') {
+        try {
+          await onAccountReplaced();
+        } catch (e) {
+          log.warn('the previous account\'s other local data could not be cleared', { error: e?.name });
+        }
+      }
+      if ((await getIdentity()) === user) return result;
     }
-    return result;
+    // Every verdict was for a user who had stopped being the session user: none
+    // is final, so none is acted on.
+    throw new Error('the session user keeps changing');
   }
 
   /** Record the signed-in account as the owner of the local data (the store just opened). */
@@ -703,11 +732,23 @@ export function createSyncEngine({
 
   async function lockedRun(trigger, force) {
     let detail;
+    const seen = remoteRuns;
+    const behind = remoteRunning; // another tab is running as this one asks
     try {
       const res = await lock.runExclusive(async () => {
-        drainPromise = drain(trigger, force);
+        // Every tab hears "online", but only the first one's run may ignore the
+        // backoff: one that waited behind another tab's run honours what that run
+        // just stored (#327). Best effort: two tabs asking in the same instant,
+        // before either has announced its run, can both force once.
+        const forced = force && !(trigger === 'online' && (behind || remoteRuns !== seen));
+        drainPromise = drain(trigger, forced);
         try {
-          return await drainPromise;
+          const value = await drainPromise;
+          // Told before the lock is released (`sync:finished` follows after it, the
+          // service worker updater needs the lock free by then): a tab waiting behind
+          // this run learns that it ended before it starts its own.
+          bus?.post({ type: 'sync:run-ended', from: id });
+          return value;
         } finally {
           drainPromise = null;
         }
@@ -931,6 +972,8 @@ export function createSyncEngine({
       target.dispatchEvent(new CustomEvent(REPLAY_FINISHED_EVENT, {
         detail: { runId: m.runId ?? null, outcome: m.outcome, sent: m.sent, remote: true },
       }));
+    } else if (m.type === 'sync:run-ended') {
+      remoteRuns += 1;
     } else if (m.type === 'sync:control') {
       if (m.action === 'pause') applyPause();
       else if (m.action === 'resume') applyResume('resume');

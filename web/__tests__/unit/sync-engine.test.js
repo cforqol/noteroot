@@ -2254,3 +2254,118 @@ describe('discard ordering and accounts (#155 QA)', () => {
     expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
   });
 });
+
+describe('the low findings of the sync engine (#327)', () => {
+  const sentText = 'text of a.md';
+
+  describe('a 2xx answer without a sha', () => {
+    test('the version of the text just sent is read back and becomes the base', async () => {
+      const fetchRemote = jest.fn(async () => ({ text: sentText, sha: 'read-back' }));
+      const { engine, store } = setup({ ops: [op('a.md')], send: async () => ({}), fetchRemote });
+      await engine.start();
+      expect(fetchRemote).toHaveBeenCalledWith('nb', 'a.md');
+      expect(store.completed).toMatchObject({ sha: 'read-back', sentContent: sentText });
+    });
+
+    test('a remote that is not the text sent is not trusted, and neither is a failing read: the base stays unknown, with a warning', async () => {
+      const other = setup({ ops: [op('a.md')], send: async () => ({}), fetchRemote: async () => ({ text: 'someone else', sha: 'theirs' }) });
+      await other.engine.start();
+      expect(other.store.completed.sha).toBeUndefined();
+      expect(other.log.warn).toHaveBeenCalledWith('the answer to a replay carried no version', expect.any(Object));
+
+      const down = setup({ ops: [op('a.md')], send: async () => ({}), fetchRemote: async () => { throw httpError(503); } });
+      await down.engine.start();
+      expect(down.store.outbox).toEqual([]); // the operation still completes
+      expect(down.store.completed.sha).toBeUndefined();
+      expect(down.log.debug).toHaveBeenCalledWith('the version of a replayed note could not be read back', expect.any(Object));
+    });
+
+    test('an answer with a sha reads nothing back', async () => {
+      const fetchRemote = jest.fn();
+      const { engine } = setup({ ops: [op('a.md')], fetchRemote });
+      await engine.start();
+      expect(fetchRemote).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the account hook and the session', () => {
+    test('a throwing onAccountReplaced is logged and the run goes on', async () => {
+      const { engine, store, sends, log: lg } = setup({
+        ops: [op('a.md')], getIdentity: async () => 'bob', onAccountReplaced: async () => { throw new TypeError('cache busy'); },
+      });
+      store.claimAccount = async (u) => { store.owner = u; return 'replaced'; };
+      await engine.start();
+      expect(sends).toHaveLength(1);
+      expect(store.outbox).toEqual([]);
+      expect(lg.warn).toHaveBeenCalledWith('the previous account\'s other local data could not be cleared', { error: 'TypeError' });
+    });
+
+    test('a throwing hook at store open does not lose the claim', async () => {
+      const { engine, store } = setup({ getIdentity: async () => 'bob', onAccountReplaced: async () => { throw new Error('x'); } });
+      store.owner = 'alice';
+      await engine.claimOwner();
+      expect(store.owner).toBe('bob');
+    });
+
+    test('a session that keeps changing gives no verdict: nothing halts, nothing is sent, the run is tried again later', async () => {
+      let n = 0;
+      const { engine, store, sends, clock } = setup({ ops: [op('a.md')], getIdentity: async () => `user${n++}` });
+      store.owner = 'alice';
+      await engine.start();
+      expect(n).toBe(6); // three claims, each followed by a re-read
+      expect(engine.getState().state).not.toBe('account-mismatch');
+      expect(sends).toHaveLength(0);
+      expect(store.outbox).toHaveLength(1);
+      expect(store.owner).toBe('alice'); // the foreign verdicts changed nothing
+      expect(clock.pending()).toBe(1);
+    });
+
+    test('a session that settles after changing is followed', async () => {
+      const users = ['bob', 'carol', 'carol', 'carol'];
+      let i = 0;
+      const { engine, store, sends } = setup({ ops: [op('a.md')], getIdentity: async () => users[Math.min(i++, users.length - 1)] });
+      store.owner = 'carol';
+      await engine.start();
+      expect(sends).toHaveLength(1);
+    });
+  });
+
+  test('a page loaded offline whose queue cannot be counted says so in the log and goes on', async () => {
+    const { engine, log: lg } = setup({ online: false, getStore: async () => { throw new TypeError('idb closed'); }, ops: [op('a.md')] });
+    await engine.start();
+    expect(lg.warn).toHaveBeenCalledWith('could not count the queued changes', { error: 'TypeError' });
+  });
+
+  describe('the online trigger across tabs', () => {
+    function pair() {
+      const locks = createFakeLocks();
+      const hub = createFakeBus();
+      const clock = createClock();
+      const net = connectivity(false);
+      const waiting = op('a.md', { nextAttemptAt: clock.now() + 60000, attempts: 1 });
+      const store = createMemStore({ ops: [waiting], notes: { 'nb/a.md': { content: 'x' } } });
+      const send = async () => { throw httpError(503); };
+      const mk = (name) => setup({ store, locks, hub, clock, net, send, newId: () => `${name}-${Math.random().toString(36).slice(2, 8)}` });
+      return { net, a: mk('A'), b: mk('B') };
+    }
+
+    test('connectivity coming back forces one run, not one per tab: the tab behind it honours the backoff the first one stored', async () => {
+      const { net, a, b } = pair();
+      a.engine.start();
+      b.engine.start();
+      await flush();
+      net.set(true);
+      await flush();
+      await flush();
+      expect(a.sends.length + b.sends.length).toBe(1);
+    });
+
+    test('the manual replay still ignores the backoff in every tab', async () => {
+      const { net, a, b } = pair();
+      net.set(true);
+      await a.engine.replayNow();
+      await b.engine.replayNow();
+      expect(a.sends.length + b.sends.length).toBe(2);
+    });
+  });
+});

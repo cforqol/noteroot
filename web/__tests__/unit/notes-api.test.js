@@ -1219,10 +1219,15 @@ describe('replayUpdate (#153)', () => {
     ['a followed redirect', { redirected: true }],
     ['a 401', { status: 401, body: { error: 'unauthenticated' } }],
     ['an HTML page', { type: 'text/html; charset=utf-8', body: null }],
-    ['an HTML 403 from a proxy', { status: 403, type: 'text/html' }],
     ['a 2xx that is not JSON', { type: '', body: null }],
   ])('%s is a sign-in request, never a success or a failure', async (_n, res) => {
     await expect(run(fetchOf(answer(res)))).rejects.toMatchObject({ authRequired: true, name: 'AuthRequiredError' });
+  });
+
+  test.each([400, 403, 404, 413])('an HTML %i from a proxy is a refusal of that operation, not a sign-in request (#327)', async (status) => {
+    const err = await run(fetchOf(answer({ status, type: 'text/html', body: null }))).catch((e) => e);
+    expect(err).toMatchObject({ status });
+    expect(err.authRequired).toBeUndefined();
   });
 
   test('429 and 5xx with a non-JSON body are server trouble, not a sign-in; Retry-After is carried', async () => {
