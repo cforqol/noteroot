@@ -86,6 +86,8 @@ func Create(ctx context.Context, vaultDir, stateDB, outDir string) (Manifest, er
 	bundlePath := filepath.Join(outDir, bundleName)
 	if err := gitBundle(ctx, vaultDir, bundlePath); err != nil {
 		m.Errors = append(m.Errors, fmt.Sprintf("git bundle: %v", err))
+	} else if err := os.Chmod(bundlePath, 0o600); err != nil {
+		m.Errors = append(m.Errors, fmt.Sprintf("bundle mode: %v", err))
 	} else {
 		sha, err := sha256File(bundlePath)
 		if err != nil {
@@ -100,6 +102,8 @@ func Create(ctx context.Context, vaultDir, stateDB, outDir string) (Manifest, er
 	statePath := filepath.Join(outDir, stateName)
 	if err := vacuumInto(ctx, stateDB, statePath); err != nil {
 		m.Errors = append(m.Errors, fmt.Sprintf("vacuum into: %v", err))
+	} else if err := os.Chmod(statePath, 0o600); err != nil {
+		m.Errors = append(m.Errors, fmt.Sprintf("state mode: %v", err))
 	} else {
 		sha, err := sha256File(statePath)
 		if err != nil {

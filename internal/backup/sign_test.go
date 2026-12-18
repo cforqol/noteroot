@@ -243,18 +243,32 @@ func TestDrill_hashTamperWithTheFileAloneStaysAHashMismatch(t *testing.T) {
 	}
 }
 
-func TestDrill_anUnsignedBackupIsReportedUnauthenticatedNotFailed(t *testing.T) {
+func TestDrill_anUnsignedBackupWithoutAKeyIsReportedUnauthenticatedNotFailed(t *testing.T) {
 	m, dir := drillFixture(t)
-	for _, s := range []*Signer{nil, mustSigner(t, signKeyA)} {
-		r, _ := Drill(context.Background(), DrillOptions{Dir: dir, Manifest: m, Signer: s})
-		if !r.OK() || r.Auth != AuthUnauthenticated {
-			t.Fatalf("auth=%q ok=%v", r.Auth, r.OK())
+	r, _ := Drill(context.Background(), DrillOptions{Dir: dir, Manifest: m})
+	if !r.OK() || r.Auth != AuthUnauthenticated {
+		t.Fatalf("auth=%q ok=%v", r.Auth, r.OK())
+	}
+	for _, c := range r.Checks {
+		if c.Name == "manifest-signature" {
+			t.Fatal("an unsigned manifest must not add a signature check without a key")
 		}
-		for _, c := range r.Checks {
-			if c.Name == "manifest-signature" {
-				t.Fatal("an unsigned manifest must not add a signature check")
-			}
-		}
+	}
+}
+
+// Downgrade: with a key configured, a manifest whose HMAC was stripped must
+// not pass as "unauthenticated".
+func TestDrill_aStrippedSignatureFailsWhenAKeyIsConfigured(t *testing.T) {
+	m, dir, s := signedFixture(t, signKeyA)
+	m.HMAC, m.KeyID = "", ""
+	r, _ := Drill(context.Background(), DrillOptions{Dir: dir, Manifest: m, Signer: s})
+	if r.OK() || failedWith(r, "manifest-signature") != ReasonSignatureMissing {
+		t.Fatalf("auth=%q checks=%+v", r.Auth, r.Checks)
+	}
+	m2, dir2 := drillFixture(t) // never signed, key now configured
+	r, _ = Drill(context.Background(), DrillOptions{Dir: dir2, Manifest: m2, Signer: s})
+	if r.OK() || failedWith(r, "manifest-signature") != ReasonSignatureMissing {
+		t.Fatalf("auth=%q checks=%+v", r.Auth, r.Checks)
 	}
 }
 

@@ -178,6 +178,15 @@ export class VimEditor {
     const vim = new this.VimWasm({ canvas: this.canvas, input: this.input, workerScriptPath: this.workerScriptPath });
     this.vim = vim;
     this.ready = false;
+    // vim.wasm would run the JavaScript Vim asks for (:jsevalfunc, :eval)
+    // on this page, with the user's session. A vimrc (which preference
+    // import can supply) can ask; the CSP blocks eval too, but refuse here
+    // rather than depend on it. Vim still gets an answer so it never waits.
+    const refusal = new Error('JavaScript evaluation is disabled in this editor');
+    vim.evalJS = async () => { await vim.showError?.(refusal.message); };
+    vim.evalFunc = async (_body, _args, notifyOnly) => {
+      await vim.worker?.notifyEvalFuncError?.('Refused', refusal, notifyOnly);
+    };
     const started = new Promise((resolve, reject) => { this.starting = { resolve, reject }; });
     // Callbacks from a replaced or closed instance are ignored.
     const mine = (fn) => (...args) => { if (this.vim === vim) fn(...args); };

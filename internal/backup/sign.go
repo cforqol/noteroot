@@ -69,6 +69,10 @@ func (s *Signer) KeyID() string {
 	return s.keyID
 }
 
+// Configured reports whether s holds a key, so a manifest is expected to be
+// signed. A nil or zeroed signer is not configured.
+func (s *Signer) Configured() bool { return s != nil && len(s.key) > 0 }
+
 // Zero wipes the key. A zeroed signer signs and verifies nothing.
 func (s *Signer) Zero() {
 	if s == nil {

@@ -431,3 +431,19 @@ diagnostics bundle writes the goroutine dump with `debug=1`, which prints no cal
 arguments (`debug=2` would put the first bytes of values such as a notebook key
 into the bundle). Not covered: a plugin can still use CPU up to its timeout, and
 the circuit breaker is the only control against repeated abuse.
+
+## Backup, unlock and Vim audit fixes (#346)
+
+- **Backup signing.** With a backup signing key configured, a manifest without a
+  signature now fails the restore drill (`signature_missing`): stripping the HMAC
+  can no longer turn a forged manifest into an "unauthenticated" pass. Without a
+  key an unsigned manifest is still reported as unauthenticated and the drill
+  continues. The drill hashes the working copy it then uses, not the source, so a
+  file cannot change between the check and the use. New bundle and state files are
+  mode 0600.
+- **Unlock throttle.** The failed-password counter is taken before the slow key
+  derivation (and given back on success), so parallel guesses can no longer all
+  pass a check that none had recorded. The request's password copy is zeroed.
+- **Vim.** The editor refuses the JavaScript evaluation requests Vim can make
+  (`:jsevalfunc`, `:eval` through a vimrc imported with the preferences) instead of
+  relying on the CSP alone.

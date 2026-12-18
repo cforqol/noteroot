@@ -187,7 +187,11 @@ func (m *encManager) finish(slug, errMsg string) {
 	}
 }
 
-func (m *encManager) throttled(slug string) bool {
+// attempt admits one password try unless the recent failures already reach
+// the limit, and counts it at once, before the slow key derivation: tries
+// in flight together cannot all pass a check that none has yet recorded. A
+// right password gives the try back (resetFailures).
+func (m *encManager) attempt(slug string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cut := m.now().Add(-unlockWindow)
@@ -197,14 +201,12 @@ func (m *encManager) throttled(slug string) bool {
 			kept = append(kept, t)
 		}
 	}
-	m.failures[slug] = kept
-	return len(kept) >= maxUnlockFailures
-}
-
-func (m *encManager) recordFailure(slug string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.failures[slug] = append(m.failures[slug], m.now())
+	if len(kept) >= maxUnlockFailures {
+		m.failures[slug] = kept
+		return false
+	}
+	m.failures[slug] = append(kept, m.now())
+	return true
 }
 
 func (m *encManager) resetFailures(slug string) {
@@ -397,19 +399,20 @@ func (s *Server) enableEncryption(w http.ResponseWriter, r *http.Request) {
 // answering 403 (wrong) or 429 (too many recent failures) itself.
 func (s *Server) verifyPassword(w http.ResponseWriter, r *http.Request, slug, password string) bool {
 	rid := requestIDFrom(r.Context())
-	if s.enc.throttled(slug) {
+	if !s.enc.attempt(slug) {
 		s.log.Warn("encryption unlock throttled", "notebook", slug, "request_id", rid)
 		w.Header().Set("Retry-After", "60")
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again shortly"})
 		return false
 	}
-	err := s.reg.Unlock(slug, []byte(password))
+	pw := []byte(password)
+	defer clear(pw) // the request's copy of the password; the string stays until GC
+	err := s.reg.Unlock(slug, pw)
 	switch {
 	case err == nil:
 		s.enc.resetFailures(slug)
 		return true
 	case errors.Is(err, crypt.ErrWrongPassword):
-		s.enc.recordFailure(slug)
 		s.log.Warn("encryption unlock rejected", "notebook", slug, "request_id", rid)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "wrong password"})
 	case errors.Is(err, notebooks.ErrNotEncrypted):

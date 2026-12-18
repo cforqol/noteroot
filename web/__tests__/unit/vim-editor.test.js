@@ -76,3 +76,32 @@ describe('VimEditor.snapshot', () => {
     expect(ed.canvas.height).toBe(15);
   });
 });
+
+describe('VimEditor refuses JavaScript requested by Vim', () => {
+  // vim.wasm runs the script or function Vim asks for (:jsevalfunc, :eval)
+  // on the page. A vimrc can ask, so the editor must answer with a refusal
+  // whatever the CSP does.
+  function bootWith(Vim) {
+    const canvas = document.createElement('canvas');
+    const ed = new VimEditor({ VimWasm: Vim, canvas, input: null, getVimrc: () => 'call jsevalfunc("x")' });
+    return { ed, boot: ed.boot('hello').catch(() => {}) };
+  }
+
+  test('evalFunc replies with an error and never builds a function', async () => {
+    const notifyEvalFuncError = jest.fn(async () => {});
+    let inst;
+    class Vim {
+      constructor() { inst = this; this.worker = { notifyEvalFuncError }; }
+      async start() { this.onFileExport?.('/tmp/x', new ArrayBuffer(0)); throw new Error('stop'); }
+      evalFunc() { throw new Error('the page evaluated Vim-supplied code'); }
+      evalJS() { throw new Error('the page evaluated Vim-supplied code'); }
+    }
+    await bootWith(Vim).boot;
+    globalThis.__pwned = false;
+    await inst.evalFunc('globalThis.__pwned = true', [], false);
+    await inst.evalJS('/tmp/x.js', new TextEncoder().encode('globalThis.__pwned = true'));
+    expect(globalThis.__pwned).toBe(false);
+    expect(notifyEvalFuncError).toHaveBeenCalledTimes(1);
+    expect(notifyEvalFuncError.mock.calls[0][2]).toBe(false);
+  });
+});

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -189,5 +190,21 @@ func TestCreate_timestampPrefix(t *testing.T) {
 	}
 	if !strings.HasSuffix(m.StatePath, "-state.db") {
 		t.Errorf("unexpected state name %q", m.StatePath)
+	}
+}
+
+// A backup holds every note: only its owner may read it, whatever the umask.
+func TestCreate_filesAreOwnerOnly(t *testing.T) {
+	old := syscall.Umask(0o022)
+	defer syscall.Umask(old)
+	m, dir := drillFixture(t)
+	for _, name := range []string{m.BundlePath, m.StatePath} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("%s is %v: readable by others", name, fi.Mode().Perm())
+		}
 	}
 }
