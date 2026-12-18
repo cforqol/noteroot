@@ -5,3 +5,4 @@
 2026-12-17T00:00Z ci: docker image is built and smoke tested on every run (branch push, tag, pull request, also when a check fails); pushed to GHCR only when all jobs are green and not for pull requests (#348).
 2026-12-17T00:00Z audit: 0.5.0 security/privacy audit findings fixed (#344); remaining gaps filed as #345, #346 in 0.6.0.
 2026-12-17T00:00Z release: 0.5.0 merged (PR #349), tagged, GitHub release published, branch deleted, milestone closed; release health ticket #350; 0.6.0 branch started.
+2026-12-18T00:00Z ci: backfilled the 0.4.0 image via workflow_dispatch ref input (#352); partial subagent audit work was found in the tree, completed, tested and committed (#346).
