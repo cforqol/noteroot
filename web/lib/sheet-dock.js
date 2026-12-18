@@ -54,6 +54,11 @@ export function createDock({ root, views, label, onSelect }) {
     b.addEventListener('keydown', (e) => onKey(e, v.id));
     const ids = v.els.map((el) => el.id).filter(Boolean);
     if (ids.length) b.setAttribute('aria-controls', ids.join(' '));
+    b.id = `dock-tab-${root.id || 'sheet'}-${v.id}`;
+    for (const el of v.els) {
+      el.setAttribute('role', 'tabpanel');
+      el.setAttribute('aria-labelledby', b.id);
+    }
     tabs.set(v.id, b);
     bar.append(b);
   }
@@ -122,7 +127,13 @@ export function createDock({ root, views, label, onSelect }) {
     destroy() {
       observer.disconnect();
       bar.remove();
-      for (const v of views) for (const el of v.els) el.classList.remove(OFF_CLASS);
+      for (const v of views) {
+        for (const el of v.els) {
+          el.classList.remove(OFF_CLASS);
+          el.removeAttribute('role');
+          el.removeAttribute('aria-labelledby');
+        }
+      }
       delete root.dataset.dockView;
     },
   };

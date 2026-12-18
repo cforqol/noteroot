@@ -140,4 +140,36 @@ describe('renderTopbarSettings (#82, #167)', () => {
     expect(window.localStorage.getItem('nr.topbarLayout')).toBeNull();
     expect(changed).toHaveBeenCalledTimes(1);
   });
+
+  describe('pruning plugins that are gone for good (#321)', () => {
+    const seedGone = () => window.localStorage.setItem('nr.topbarLayout', JSON.stringify({
+      order: [...DEFAULT_IDS, 'old-plugin'], hidden: ['old-plugin'],
+    }));
+    const stored = () => JSON.parse(window.localStorage.getItem('nr.topbarLayout'));
+
+    test('saving a change drops the saved ids that isGone reports', () => {
+      seedGone();
+      renderTopbarSettings(box, { isGone: (id) => id === 'old-plugin' });
+      row('help').querySelector('input[type=checkbox]').click();
+      expect(stored().order).not.toContain('old-plugin');
+      expect(stored().hidden).toEqual(['help']);
+    });
+
+    test('by default (registry not loaded) every id is kept', () => {
+      seedGone();
+      renderTopbarSettings(box);
+      row('help').querySelector('input[type=checkbox]').click();
+      expect(stored().order).toContain('old-plugin');
+      expect(stored().hidden).toContain('old-plugin');
+    });
+
+    test('the pruning still applies after the list re-rendered itself', () => {
+      seedGone();
+      renderTopbarSettings(box, { isGone: (id) => id === 'old-plugin' });
+      row('help').querySelector('input[type=checkbox]').click();
+      seedGone();
+      row('theme').querySelector('input[type=checkbox]').click();
+      expect(stored().order).not.toContain('old-plugin');
+    });
+  });
 });

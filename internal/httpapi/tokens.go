@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -211,6 +212,14 @@ func canonicalQualifier(p string) string {
 	return rel
 }
 
+// pathQualifiedResource reports whether a resource's qualifier is a
+// vault path (note, and the single-note archive export) rather than an
+// opaque id; those are canonicalized before grant matching. Resources
+// qualified by trash name or sha are flat ids the handlers validate.
+func pathQualifiedResource(resource string) bool {
+	return resource == "note" || resource == "export"
+}
+
 // bearer authenticates /api/v1 routes: Authorization: Bearer nrk_...
 // is looked up by secret hash in the notebook's platform.db, checked
 // against the token's grants for this resource:action[:qualifier],
@@ -220,6 +229,17 @@ func canonicalQualifier(p string) string {
 // token verification succeeds: an invalid token (401/403/404) must
 // never count as, reset, or be blocked by a notebook's own failures.
 func (s *Server) bearer(resource, action string, qf func(*http.Request) string, h http.HandlerFunc) http.Handler {
+	if qf == nil {
+		return s.bearerAll(resource, action, nil, h)
+	}
+	return s.bearerAll(resource, action, func(r *http.Request) []string { return []string{qf(r)} }, h)
+}
+
+// bearerAll is bearer for routes whose handler acts on several paths
+// (a move reads "from" and "to" from its body): every qualifier must be
+// covered by a grant, so a scoped token cannot move a note out of, or
+// into, a subtree it does not hold.
+func (s *Server) bearerAll(resource, action string, qf func(*http.Request) []string, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw := bearerToken(r)
 		if raw == "" {
@@ -260,18 +280,22 @@ func (s *Server) bearer(resource, action string, qf func(*http.Request) string, 
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 			return
 		}
-		qualifier := ""
+		qualifiers := []string{""}
 		if qf != nil {
-			qualifier = qf(r)
+			if qs := qf(r); len(qs) > 0 {
+				qualifiers = qs
+			}
 		}
-		if resource == "note" && qualifier != "" {
-			qualifier = canonicalQualifier(qualifier)
-		}
-		if !platform.GrantsAllow(grants, resource, action, qualifier) {
-			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error": "forbidden", "missing": resource + ":" + action,
-			})
-			return
+		for _, qualifier := range qualifiers {
+			if pathQualifiedResource(resource) && qualifier != "" {
+				qualifier = canonicalQualifier(qualifier)
+			}
+			if !platform.GrantsAllow(grants, resource, action, qualifier) {
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error": "forbidden", "missing": resource + ":" + action,
+				})
+				return
+			}
 		}
 		if err := db.TokenTouch(r.Context(), t.ID); err != nil {
 			s.log.Warn("token touch failed", "notebook", nb.Manifest.Slug, "err", err)
@@ -285,6 +309,27 @@ func (s *Server) bearer(resource, action string, qf func(*http.Request) string, 
 		h(sw, r.WithContext(ctx))
 		recordBreakerResult(s.breakers, nb.Manifest.Slug, r, sw.code)
 	})
+}
+
+// moveQualifiers returns the "from" and "to" paths of a move request
+// body, restoring the body for the handler. An unreadable or oversized
+// body yields the unmatchable qualifier so qualified grants fail closed
+// while unqualified ones reach the handler's own 400.
+func moveQualifiers(r *http.Request) []string {
+	if r.Body == nil {
+		return []string{""}
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10+1))
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err != nil || len(raw) > 64<<10 || json.Unmarshal(raw, &req) != nil {
+		return []string{unmatchableQualifier}
+	}
+	return []string{req.From, req.To}
 }
 
 func bearerToken(r *http.Request) string {

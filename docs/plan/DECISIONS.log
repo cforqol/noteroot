@@ -1,0 +1,6 @@
+2026-12-17T00:00Z re-plan: moved #237-#244 (AI assistant series), #174, #158, #157, #139, #105, #94, #92, #89, #42, #299 from milestone 0.5.0 to 0.6.0; reason: need product or design decisions, a real device, or are large separate features; they do not block the release.
+2026-12-17T00:00Z split: #320 parts (b) and (c) (real phone checks) moved to #347 in 0.6.0; part (a) done.
+2026-12-17T00:00Z security: archive import into an encrypted notebook now stages only in RAM-backed /dev/shm and answers 503 without it (before: system temp dir, plaintext on disk) (#303).
+2026-12-17T00:00Z decision (provisional): after a cancelled storage migration the destination must still be empty before a retry; resuming into a non-empty target risks mixing foreign data (#315).
+2026-12-17T00:00Z ci: docker image is built and smoke tested on every run (branch push, tag, pull request, also when a check fails); pushed to GHCR only when all jobs are green and not for pull requests (#348).
+2026-12-17T00:00Z audit: 0.5.0 security/privacy audit findings fixed (#344); remaining gaps filed as #345, #346 in 0.6.0.

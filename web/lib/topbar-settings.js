@@ -1,5 +1,5 @@
 // Settings > Top bar (#82, #167): show, hide and reorder the top bar items.
-import { TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout, resetTopbarLayout } from '/lib/prefs.js';
+import { TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout, resetTopbarLayout, pruneTopbarLayout } from '/lib/prefs.js';
 
 function button(cls, text, label) {
   const b = document.createElement('button');
@@ -19,8 +19,10 @@ function button(cls, text, label) {
  * disabled plugin's button (#168); their saved position is left untouched.
  * Reordering works by drag, by the move buttons, and by Alt+Arrow Up/Down
  * on a focused row.
+ * Saving a change also prunes saved ids of plugins that are gone for good
+ * (`isGone(id)`, #321); the default keeps every id.
  */
-export function renderTopbarSettings(container, { isAvailable = () => true } = {}) {
+export function renderTopbarSettings(container, { isAvailable = () => true, isGone = () => false } = {}) {
   const ITEMS = new Map(TOPBAR_ITEMS.map((i) => [i.id, i]));
   const layout = getTopbarLayout();
   const visible = layout.order.filter((id) => isAvailable(ITEMS.get(id)));
@@ -34,9 +36,12 @@ export function renderTopbarSettings(container, { isAvailable = () => true } = {
 
   const commit = (next, focusId) => {
     if (next === null) resetTopbarLayout();
-    else setTopbarLayout(next);
+    else {
+      setTopbarLayout(next);
+      pruneTopbarLayout(isGone);
+    }
     window.dispatchEvent(new Event('nr:topbar-layout'));
-    renderTopbarSettings(container, { isAvailable });
+    renderTopbarSettings(container, { isAvailable, isGone });
     if (focusId) container.querySelector(`.topbar-row[data-id="${focusId}"]`)?.focus();
   };
 

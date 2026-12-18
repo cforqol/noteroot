@@ -11,7 +11,7 @@ import {
   configureOfflineWrites, queueUpdate, getLocalDraft, rememberFetched, settleOnlineSave, discardLocalDraft,
   getLocalCopy, listLocalNotes, rememberTree, readLocalTree,
   verifyNotebook, isVerifiedPlain, offlineEditBlock, isNetworkError, queuedResult,
-  PLAIN_MARKER_KEY, UNKNOWN_PROTECTION_MESSAGE, forgetPlain, AccountMismatchError, ACCOUNT_MISMATCH_MESSAGE,
+  PLAIN_MARKER_KEY, STORE_RETRY_MS, UNKNOWN_PROTECTION_MESSAGE, forgetPlain, AccountMismatchError, ACCOUNT_MISMATCH_MESSAGE,
 } from '../../lib/offline-writes.js';
 
 const quiet = { debug: jest.fn(), warn: jest.fn() };
@@ -61,6 +61,22 @@ describe('queueing an update', () => {
     const ops = await store.listOutbox();
     expect(ops).toHaveLength(1);
     expect(ops[0]).toMatchObject({ type: 'update', slug: 'work', path: 'a.md', baseSha: 'sha0', state: 'pending' });
+  });
+
+  test('keeps the text of the base version for a three-way merge, only when the clean copy is that version (#316)', async () => {
+    await store.putNote('work', 'a.md', { content: 'base text', baseSha: 'sha0', dirty: false });
+    await queueUpdate('work', 'a.md', 'edit 1', 'sha0');
+    await queueUpdate('work', 'a.md', 'edit 2', 'sha0');
+    expect((await store.listOutbox())[0].baseContent).toBe('base text');
+
+    await store.putNote('work', 'b.md', { content: 'other version', baseSha: 'shaX', dirty: false });
+    await queueUpdate('work', 'b.md', 'edit', 'sha0');
+    await store.putNote('work', 'c.md', { content: 'unsynced', baseSha: 'sha0', dirty: true });
+    await queueUpdate('work', 'c.md', 'edit', 'sha0');
+    await queueUpdate('work', 'd.md', 'edit', 'sha0');
+    await queueUpdate('work', 'e.md', 'new', null);
+    const ops = await store.listOutbox();
+    for (const p of ['b.md', 'c.md', 'd.md', 'e.md']) expect(ops.find((o) => o.path === p).baseContent).toBeUndefined();
   });
 
   test('later saves of the same note keep one update with the latest text and the first base sha', async () => {
@@ -123,6 +139,36 @@ describe('queueing an update', () => {
     expect(quiet.warn).toHaveBeenCalledWith('local store not usable', { error: 'Error' });
     configureOfflineWrites(null);
     await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+  });
+
+  test('a failed open is retried after the pause, not before, and a good one is kept (#326)', async () => {
+    let t = 1_000_000;
+    const spy = jest.spyOn(Date, 'now').mockImplementation(() => t);
+    try {
+      const results = [null, new Error('boom'), 'ok'];
+      const getStore = jest.fn(async () => {
+        const r = results.shift();
+        if (r instanceof Error) throw r;
+        return r === 'ok' ? store : r;
+      });
+      await setup({ getStore });
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      expect(getStore).toHaveBeenCalledTimes(1); // inside the pause: no new open
+      t += STORE_RETRY_MS;
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      expect(getStore).toHaveBeenCalledTimes(2); // the exception is retried as well
+      t += STORE_RETRY_MS - 1;
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).rejects.toMatchObject({ offline: true });
+      expect(getStore).toHaveBeenCalledTimes(2);
+      t += 1;
+      await expect(queueUpdate('work', 'a.md', 'x', 's')).resolves.toMatchObject({ queued: true });
+      t += 10 * STORE_RETRY_MS;
+      await queueUpdate('work', 'a.md', 'y', 's');
+      expect(getStore).toHaveBeenCalledTimes(3); // an open store is never reopened
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test('a notebook never checked for a lock or encryption fails closed while offline', async () => {
@@ -668,7 +714,7 @@ describe('folder and note exclusions in the kept tree and tags (#156)', () => {
 
   test('a failing trim and a release or a whole-notebook exclusion are harmless', async () => {
     await rememberTree('work', { tree: TREE });
-    store.getTreeData = async () => { throw new Error('closed'); };
+    store.updateTreeData = async () => { throw new Error('closed'); };
     excludeScope('work', 'priv');
     await eventually(async () => expect(quiet.warn).toHaveBeenCalledWith('the kept tree could not be trimmed', { error: 'Error' }));
     excludeScope('other', '');

@@ -292,6 +292,10 @@ vim.wasm does not expose its buffer, cursor or selection. In Vim mode the bar
 shows statistics for the last synced buffer (when the editor opens and after
 each `:w`/save) and no line:column.
 
+## New version notice
+
+When a new app version has taken over (#160), a dismissible banner (`update-banner`, `role="status"`) says *A new version is ready. Reload to use it.* with a **Reload** button; the page never reloads by itself. While a sync is running in any tab the banner reads *It installs when syncing has finished.* with **Update now**. A tab opened without a controlling worker (first visit) gets no notice; a hard-reloaded tab activates a waiting version quietly (#325).
+
 ## Read-only notes banner
 
 With the notes in the object store (`NOTEROOT_S3_NOTES`), a banner (`storage-banner`, `role="status"`, `aria-live="polite"`, hidden by default) appears when the server has switched notes to read-only because the store keeps failing. It says that notes are read-only, can still be read, that saving resumes by itself, and that text being edited stays in the editor. The banner text is set a moment after the banner is shown so screen readers announce it. When the store comes back and the banner clears, an open note with unsaved text is saved at once without another keystroke. A save refused with `storage_read_only` keeps the text and writes the scratchpad copy as for any failed save, and refreshes the status at once. The page polls `GET /api/v1/storage/status` every 60 s, every 10 s while read-only, and not at all when notes are not in the object store or the server has no such route. Done, `Esc` and `:wq` do not close the editor when the save fails (read-only storage, conflict, network): it stays open with the typed text. A Vim that has already quit still closes; its text is in the scratchpad copy. The second-pane (split) editor still closes after a failed save (its text goes to the draft pad), tracked in #301. Covered by `web/e2e/storage-readonly-banner.spec.js` (#282).
@@ -539,8 +543,8 @@ Browser-side, optional extensions shipped with noteroot (not part of the core UI
 | Plugin | What it does |
 |---|---|
 | **HTML renderer** | Replaces ` ```html ` fenced blocks in read mode with sandboxed `<iframe>` previews. A "Show source / Show rendered" toggle appears below each frame. The iframe uses `sandbox="allow-scripts"` — no parent-page access. |
-| **Calendar widget** | Adds a 📅 button to the top bar that opens a floating draggable monthly calendar. Navigate months with ‹/›; *Today* jumps back. Drag by the title bar. |
-| **Pomodoro timer** | Adds a 🍅 button to the top bar that opens a floating timer in three rows: the phase buttons *Work / Short / Long* across the top, the countdown (SVG ring) in the middle, *Start / Reset* underneath (Start toggles Pause/Resume). Phases default to 25 / 5 / 15 min and completed pomodoros are counted for the session. Drag by the title bar. The ⚙ button opens the settings panel with the phase lengths (whole minutes, 1–180 per phase) and the notifications: **Sound** (off by default) and **Flash widget** (on by default — blinks the widget window for ~3 s when a phase ends). Everything is saved to your plugin preferences the moment you change it (see below). Changing the length of the phase on screen re-arms the countdown if it has not started, or re-scales it (never longer than the new length) if it is already running. Hiding the widget never stops the countdown: the 🍅 button then carries a running indicator (pulsing accent dot, hover text *running*). If a phase ends while the widget is hidden and flashing is enabled, a small **⏰ Time is up** dialog appears instead (OK, or Esc, dismisses it); with flashing off you only get the beep. |
+| **Calendar** | Adds a 📅 button to the top bar that opens a floating draggable monthly calendar. Navigate months with ‹/›; *Today* jumps back. Drag by the title bar. |
+| **Pomodoro timer** | Adds a 🍅 button to the top bar that opens a floating timer in three rows: the phase buttons *Work / Short / Long* across the top, the countdown (SVG ring) in the middle, *Start / Reset* underneath (Start toggles Pause/Resume). Phases default to 25 / 5 / 15 min and completed pomodoros are counted for the session. Drag by the title bar. The ⚙ button opens the settings panel with the phase lengths (whole minutes, 1–180 per phase) and the notifications: **Sound** (off by default) and **Flash widget** (on by default — blinks the widget window for ~3 s when a phase ends). Everything is saved to your plugin preferences the moment you change it (see below). Changing the length of the phase on screen re-arms the countdown if it has not started, or re-scales it (never longer than the new length) if it is already running. Hiding the widget never stops the countdown: the host-built 🍅 button (`host.setRunning`, #322) then carries a running indicator (pulsing accent dot, hover text *running*). If a phase ends while the widget is hidden and flashing is enabled, a small **⏰ Time is up** dialog appears instead (OK, or Esc, dismisses it); with flashing off you only get the beep. |
 
 ### Server-side (Lua) plugins
 
@@ -794,6 +798,10 @@ those changes are queued the same way and sent in order.
   service worker it just registered, so the app saves that one itself
   instead of relying on the worker — you don't need to reload or reopen a
   note a second time for it to count as cached.
+- **Notes that are not listed offline.** Notes behind a content lock and notes
+  of an encrypted notebook are never kept on the device, so the offline
+  sidebar leaves them out. A short line under the note list says so while you
+  are offline (#341); it never names the hidden notes.
 - **Encrypted notebooks.** Enabling or locking encryption at rest (Settings
   → Encryption, #93) purges the notebook's offline copies; while the notebook
   is unlocked, notes you open are still cached for reading like any others,
@@ -837,7 +845,8 @@ those changes are queued the same way and sent in order.
   Reopening the note offline shows your unsynced text, not the older cached
   copy. There is no markdown renderer in the browser, so it appears as source
   text under the banner **Showing your unsynced edit**; the formatted view is
-  back once the edit has synced. A note you only read before (or cached with
+  back once the edit has synced (the open note reloads by itself after the
+  replay, no click needed). A note you only read before (or cached with
   **Cache all notes for offline**) also opens offline from the copy kept on
   this device, as source under **Showing the copy of this note kept on this
   device**, and Edit starts from it. The sidebar's folders, notes and tags are
@@ -1016,7 +1025,7 @@ service workers — in practice an HTTPS (or `localhost`) address.
 | `nr.theme` | `auto` / `light` / `dark` |
 | `nr.treePlacement`, `nr.treeLast` | `left` / `right` / `hidden`, and the last visible side |
 | `nr.treeCollapsed` | `{notebook: [collapsed folders]}` |
-| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are in the registry but only exist while their plugin is enabled. Unknown/duplicate ids are dropped, new items slot in after their default predecessor, and a corrupt value falls back to the default. Only the configurable items (theme, help, calendar and pomodoro buttons) are kept; ids of now-fixed items in an older saved layout are ignored (#172) |
+| `nr.topbarLayout` | `{order: [item ids], hidden: [item ids]}` — per-device top bar item order and visibility (#82). Applied to the top bar by `applyTopbarLayout` in `lib/topbar.js` (#166): registry items are reordered within the `header.topbar` slots (spacers/separators stay put) and hidden items get the `topbar-hidden` class (`display:none !important`), so handlers and keyboard shortcuts still work. Applied at boot, after every `syncPhoneLayout()`, and on the `nr:topbar-layout` window event (dispatched by Settings → Top bar, #167). No saved layout leaves the top bar unchanged; nodes outside the header (phone-view notebook picker) are untouched; plugin buttons (calendar/pomodoro, #168) are built and removed by the host from `topbarItem` (#322) and only exist while their plugin is enabled. Unknown/duplicate ids are dropped (ids of a plugin that is only unregistered are kept; ids of a plugin that is gone for good are pruned on the next save from Settings → Top bar once the plugins have loaded, #321, see [Writing a front-end plugin](writing-a-plugin.md)), new items slot in after their default predecessor, and a corrupt value falls back to the default. Only the configurable items (theme, help, calendar and pomodoro buttons) are kept; ids of now-fixed items in an older saved layout are ignored (#172) |
 | `nr.homepage` | `{notebook: note path}` — the start page, if any |
 | `nr.scratchMinWords` | word count (`0` = Never, default; 25/50/100/200/500) at which a scratchpad auto-opens *Save as a note* (#189) |
 | `nr.editorPref`, `nr.vimMode` | editor preference and the Vim circuit breaker |
@@ -1114,5 +1123,18 @@ Notebook CRUD also lives in the notebook selector as pseudo-options (**＋ New n
 - **Delete confirmation dialog**: The delete operation lacks a warning/confirm dialog showing the number of folders and notes that will be affected. This would improve safety for bulk operations.
 - **Vim viewport offset**: The Vim edit window may need a slight bottom offset so the top few lines are not cut off on certain viewports. This requires CSS adjustments to `#vim-container` or the Vim drawing logic.
 - **Modified note re-edit**: When a note is modified and the user navigates to another note and back, the note cannot be edited again until the page is refreshed. This is a state management issue that needs fixing.
-- **Calendar reminders**: The calendar widget is display-only. Integration with a reminder or alarm system (e.g. a Lua hook that fires before an event) is deferred.
+- **Calendar reminders**: The calendar is display-only. Integration with a reminder or alarm system (e.g. a Lua hook that fires before an event) is deferred.
 - **Pomodoro session count**: Phase lengths are saved in your plugin preferences and survive a restart; the session completed count still resets on page reload. A server-side or localStorage-backed counter would preserve it across sessions.
+
+## Settings layout (#311)
+
+The Settings nav is grouped under six headings (Interface, Writing, Notebook,
+Security, Extensions, System). Inside a page, related controls sit under
+sub-headings with a short description (for example Appearance: Theme and text,
+Reading, Side panel; Data: Notes, Backup, This browser). Actions that remove
+data (Clear drafts, Reset preferences, Clean up trash, Clear offline copies)
+sit in a red-bordered **Danger zone** box at the end of their page; the
+Encryption page has a **Conversion** sub-heading for the actions that rewrite
+every file. Every page is a labelled region (`aria-labelledby` its heading) and
+each danger zone is a labelled group. No setting was removed or renamed; ids,
+`data-setting` attributes and persistence are unchanged.

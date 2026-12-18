@@ -11,7 +11,7 @@
 // would be too large to keep around, or it must never be served stale.
 
 // BEGIN generated:plugins (scripts/gen-plugins.mjs, do not edit by hand)
-const PLUGIN_VERSION = "64af7ee7";
+const PLUGIN_VERSION = "5ecb6ff7";
 const PLUGIN_ASSETS = [
   "/plugins/index.js",
   "/plugins/calendar/plugin.js",
@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v12-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v13-${PLUGIN_VERSION}`;
 const OFFLINE_CACHE = "noteroot-offline-v1";
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
@@ -63,6 +63,7 @@ const STATIC_ASSETS = [
   "/lib/install.js",
   "/lib/local-search.js",
   "/lib/lua-plugins.js",
+  "/lib/merge3.js",
   "/lib/mobile.js",
   "/lib/notes-api.js",
   "/lib/offline-cache.js",
@@ -71,8 +72,10 @@ const STATIC_ASSETS = [
   "/lib/offline-store.js",
   "/lib/offline-writes.js",
   "/lib/offline.js",
+  "/lib/pad-policy.js",
   "/lib/conflicts.js",
   "/lib/exclusion-sync.js",
+  "/lib/session-sync.js",
   "/lib/panels.js",
   "/lib/paste.js",
   "/lib/plugin-registry.js",
@@ -107,6 +110,38 @@ const STATIC_ASSETS = [
   "/lib/turndown.umd.js",
   "/lib/ui-plugins.js",
   "/lib/upload.js",
+  "/lib/vendor/hljs/core.min.js",
+  "/lib/vendor/hljs/languages/bash.min.js",
+  "/lib/vendor/hljs/languages/c.min.js",
+  "/lib/vendor/hljs/languages/cpp.min.js",
+  "/lib/vendor/hljs/languages/csharp.min.js",
+  "/lib/vendor/hljs/languages/css.min.js",
+  "/lib/vendor/hljs/languages/diff.min.js",
+  "/lib/vendor/hljs/languages/go.min.js",
+  "/lib/vendor/hljs/languages/graphql.min.js",
+  "/lib/vendor/hljs/languages/ini.min.js",
+  "/lib/vendor/hljs/languages/java.min.js",
+  "/lib/vendor/hljs/languages/javascript.min.js",
+  "/lib/vendor/hljs/languages/json.min.js",
+  "/lib/vendor/hljs/languages/kotlin.min.js",
+  "/lib/vendor/hljs/languages/lua.min.js",
+  "/lib/vendor/hljs/languages/makefile.min.js",
+  "/lib/vendor/hljs/languages/markdown.min.js",
+  "/lib/vendor/hljs/languages/objectivec.min.js",
+  "/lib/vendor/hljs/languages/perl.min.js",
+  "/lib/vendor/hljs/languages/php.min.js",
+  "/lib/vendor/hljs/languages/plaintext.min.js",
+  "/lib/vendor/hljs/languages/python.min.js",
+  "/lib/vendor/hljs/languages/r.min.js",
+  "/lib/vendor/hljs/languages/ruby.min.js",
+  "/lib/vendor/hljs/languages/rust.min.js",
+  "/lib/vendor/hljs/languages/scss.min.js",
+  "/lib/vendor/hljs/languages/shell.min.js",
+  "/lib/vendor/hljs/languages/sql.min.js",
+  "/lib/vendor/hljs/languages/swift.min.js",
+  "/lib/vendor/hljs/languages/typescript.min.js",
+  "/lib/vendor/hljs/languages/xml.min.js",
+  "/lib/vendor/hljs/languages/yaml.min.js",
   "/lib/vim-editor.js",
   "/lib/vim-mode.js",
   "/lib/whitespace.js",
@@ -160,7 +195,7 @@ self.addEventListener("message", (event) => {
 // login page, followed by fetch) and an HTML page where data was asked for
 // (a login page served with 200). The page still gets the live response.
 function isKeepable(response) {
-  return !response.redirected && !(response.headers.get("Content-Type") || "").startsWith("text/html");
+  return !response.redirected && !(response.headers.get("Content-Type") || "").toLowerCase().startsWith("text/html");
 }
 
 self.addEventListener("activate", (event) => {

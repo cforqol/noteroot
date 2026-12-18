@@ -202,7 +202,7 @@ consequences for design decisions elsewhere.
   clearing removes them. Content behind a content lock is the exception: the
   server marks every response it serves from behind an opened lock
   (`X-Noteroot-Offline-Cache: deny`, also on a tree that lists an opened
-  folder's contents) and the worker never keeps those, a `423` evicts what
+  folder's contents, and on every read from a notebook with encryption at rest, #324) and the worker never keeps those, a `423` evicts what
   that request cached earlier, and engaging or re-engaging a lock purges the
   whole notebook's copies — so locked content is not readable offline at
   all. Otherwise the posture is that of
@@ -264,14 +264,23 @@ policy code is `web/lib/offline-policy.js`.
 | Where | What | How long | Cleared by |
 |---|---|---|---|
 | Cache Storage `noteroot-offline-v1` (service worker, #118) | notes, tree, tags, folder prefs and resized images as served, in plaintext | until cleared; no expiry | Settings → Offline → *Clear cache*, sign-out, a lock engaged on the notebook (that notebook's entries), the browser's site-data clearing |
-| IndexedDB `noteroot-offline` (#150): `notes`, `tree`, `outbox`, `conflicts` | the local copy of notes the browser has seen, edits waiting to sync, unresolved conflicts | a clean copy until it is evicted or cleared; a dirty copy and an outbox entry until they sync or the user discards them | sign-out (everything), notebook delete, enabling or locking encryption (that notebook's records), a content lock or re-lock (the locked folder's, note's or notebook's records), the browser's site-data clearing |
-| localStorage `nr.pad.*` crash pad | unsaved editor text | until saved, discarded or imported into the store | the editor, `clearDrafts` |
+| IndexedDB `noteroot-offline` (#150): `notes`, `tree`, `outbox`, `conflicts` | the local copy of notes the browser has seen, edits waiting to sync, unresolved conflicts | a clean copy until sign-out, Settings → Offline → Clear cache, a notebook lock or encryption, or exclusion (nothing evicts clean copies on its own); a dirty copy and an outbox entry until they sync or the user discards them | sign-out (everything; another tab drops its clean copies when it hears of it, and keeps unsynced work), notebook delete (also its Cache Storage entries), enabling or locking encryption (that notebook's records), a content lock or re-lock (the locked folder's, note's or notebook's records), the browser's site-data clearing |
+| localStorage `nr.pad.*` crash pad | unsaved editor text: no pad is written for a note known to be encrypted, locked or excluded (an existing one is cleared). A notebook not yet verified (first visit, after sign-out, new profile, encryption status unreachable) still gets a pad so an unsaved edit survives a page hide or crash, and the check is retried in the background. Residual risk: a notebook that is encrypted but not yet known to be keeps a pad until the encryption status is learned, then the pad is cleared | until saved, discarded or imported into the store; an expired session keeps it (unsynced work) | the editor, `clearDrafts`, explicit sign-out and another tab's sign-out (all pads), a notebook or note becoming locked, encrypted or excluded (`clearDraftsIn`: that scope's pads) |
 | localStorage `nr.*` preferences | UI settings, templates, last-opened note per notebook | until cleared | the browser's site-data clearing |
+
+Limit (#326): the marker `nr.offline.plain` (notebooks once found neither locked
+nor encrypted) cannot notice, while the device is offline, that a notebook was
+locked or encrypted elsewhere. Edits made offline to such a notebook are kept
+in plaintext in the local store until the next online contact clears them.
+Accepted, see ADR 0009 (Exclusions). Pads are not counted in the sign-out
+warning about unsynced changes (the pad of a note that was being typed is
+normally also a dirty copy in the store, which is counted). A crash pad of a tab that is still typing
+(written less than 30 s ago) is not imported by another tab.
 
 - **Never stored.** A response with `X-Noteroot-Offline-Cache: deny` or a
   `423` is not written to Cache Storage (the service worker) nor to the local
   note store (`storeFetchedNote`), and an earlier clean copy of that note is
-  evicted. A notebook, folder or note that is locked, or a notebook with
+  removed. A notebook, folder or note that is locked, or a notebook with
   encryption at rest enabled, is *excluded*: an offline edit of it is refused
   with an explanation and nothing is queued (`isOfflineEligible`,
   `assertOfflineEligible`). Ciphertext and locked plaintext never enter the
@@ -304,7 +313,11 @@ policy code is `web/lib/offline-policy.js`.
 - **XSS and CSP.** Script running in the page's origin can read the store, the
   caches and any key held by the page. The sanitising of rendered notes and the
   CSP (#130) are the controls, and the CSP is only a partial one:
-  `script-src` allows `https://cdn.jsdelivr.net` and `'wasm-unsafe-eval'`, and
+  `script-src` allows `https://cdn.jsdelivr.net` (still needed for Mermaid only:
+  highlight.js is served from `/lib/vendor/hljs/`, pinned at 11.13.0, and Mermaid
+  is pinned to the exact `11.17.2`; a dynamic `import()` cannot carry SRI, so
+  vendoring Mermaid, about 30 KB entry plus lazy chunks of several MB, is the
+  remaining step to drop the CDN origin) and `'wasm-unsafe-eval'`, and
   `img-src` allows `https:`, so a successful injection is not contained by it.
   The same-origin policy keeps other sites out; nothing here defends against
   an extension or malware with access to the profile.
@@ -351,3 +364,53 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
   could dodge the per-IP limit, though not the overall one).
 - `/healthz` stays unauthenticated, accepting that it reveals that the service
   is running.
+
+## Audit hardening (0.5.0)
+
+- Forward-auth with `NOTEROOT_TRUSTED_PROXIES` unset trusts every peer, so
+  anyone who can reach the port directly can send `X-Auth-User`. Startup now
+  logs a Warn ("insecure configuration"); set the variable to the reverse
+  proxy's address(es).
+- The login throttle is keyed on the real peer address unless the peer is a
+  configured trusted proxy; a rotating `X-Forwarded-For` no longer buys a
+  fresh budget.
+- Auth mode `none` without `NOTEROOT_PUBLIC_ORIGIN` rejects (421) requests
+  whose `Host` is not localhost/loopback, the listen host, or listed in
+  `NOTEROOT_ALLOWED_HOSTS` (comma list); with a wildcard listen address any IP
+  literal is accepted. The health probes are exempt. This blocks DNS rebinding.
+- Scoped tokens: a note move authorizes both `from` and `to` against the grant.
+- Attachments: media types are parsed (parameters ignored); only passive types
+  (png, jpeg, gif, webp, avif, bmp, pdf, text/plain, audio/*, video/*) are
+  served inline, everything else is `application/octet-stream` with
+  `Content-Disposition: attachment`; the resource route sends `nosniff` and
+  `Content-Security-Policy: sandbox`. Attachments and thumbnails of encrypted
+  or content-locked notebooks are `Cache-Control: no-store`.
+- Export/import staging files are 0600 in 0700 directories; an encrypted
+  notebook's export is deleted after its first full download.
+- `Strict-Transport-Security` is sent whenever the request is known to be TLS.
+- The fetch-resource SSRF guard also refuses CGNAT, 0/8, 192.0.0/24,
+  198.18/15, 240/4, NAT64 and documentation ranges.
+- Inbound webhooks (the `/hooks/{slug}/{name}` POST route): a sender that can
+  add `X-Noteroot-Timestamp` signs `<timestamp>.<body>`; the timestamp must be
+  within 5 minutes of the server clock and the same signature is refused a
+  second time within that window (a bounded in-memory set per hook, lost on
+  restart). Accepted limit: a sender that cannot add a timestamp (GitHub's
+  `X-Hub-Signature-256`, or a body-only `X-Noteroot-Signature`) has no replay
+  protection, so a captured request can be replayed until the secret is
+  rotated; send the timestamp where you can. Bad-signature answers are
+  throttled per client address (same peer/trusted-proxy keying as the login
+  throttle, IPv6 by /64) and per hook: 10 per minute, then `429` with
+  `Retry-After`, checked before any signature work; successful deliveries do
+  not count and the table is bounded. Only real signature mismatches and
+  unparseable timestamps count: a replay or an out-of-window timestamp still
+  answers `401` but does not feed the throttle, since a legitimate sender
+  retrying is not an attacker. The budget is shared by every client that
+  arrives from one address (NAT, a reverse proxy that is not configured as
+  trusted, an IPv6 /64) for the 1-minute window, so one noisy or hostile
+  neighbour can lock the others out of that hook for up to a minute. The replay
+  set holds at most 4096 entries per hook; when it is full of live entries a
+  timestamped delivery is refused with `401` until entries age out (5 minutes).
+  That needs about 13 signed deliveries per second sustained to reach. An unknown notebook, an unknown hook and
+  a hook with no secret answer the same `404`, so only a hook that exists and
+  has a secret can be told apart (`401`/`429`), by someone who holds no
+  secret and gets ten guesses a minute.

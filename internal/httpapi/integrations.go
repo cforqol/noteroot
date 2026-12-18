@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"noteroot/internal/integrations"
 )
@@ -135,12 +136,23 @@ func (s *Server) setSecretCommon(w http.ResponseWriter, r *http.Request, outboun
 // hook: attribution and the chain depth continued from the delivery
 // header, which is what stops a service that echoes deliveries back
 // at us from looping.
+//
+// A client that has collected too many bad-signature answers on a hook
+// is refused with 429 before any signature work; an unknown notebook,
+// unknown hook and a hook with no secret all answer the same 404.
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	name := r.PathValue("name")
 	nb, ok := s.reg.Get(slug)
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown notebook"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown hook"})
+		return
+	}
+	throttle := throttleKey(r) + "|" + slug + "/" + name
+	if ok, retry := s.integ.HookAllow(throttle); !ok {
+		secs := int((retry + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed deliveries, try again later"})
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
@@ -148,8 +160,13 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "body too large"})
 		return
 	}
+	// X-Noteroot-Timestamp only applies to X-Noteroot-Signature; the
+	// GitHub-style header stays body-only.
 	sig := r.Header.Get("X-Noteroot-Signature")
-	if sig == "" {
+	timestamp := ""
+	if sig != "" {
+		timestamp = r.Header.Get("X-Noteroot-Timestamp")
+	} else {
 		sig = r.Header.Get("X-Hub-Signature-256") // GitHub-compatible
 	}
 	depth := 0
@@ -158,11 +175,15 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			depth = n
 		}
 	}
-	path, err := s.integ.Handle(r.Context(), nb.Manifest.Slug, name, body, sig, depth)
+	path, err := s.integ.HandleTimestamped(r.Context(), nb.Manifest.Slug, name, body, sig, timestamp, depth)
 	switch {
 	case errors.Is(err, integrations.ErrHookNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown hook"})
 	case errors.Is(err, integrations.ErrBadSignature):
+		s.integ.HookFail(throttle)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "bad signature"})
+	case errors.Is(err, integrations.ErrReplay), errors.Is(err, integrations.ErrStaleTimestamp):
+		// Same answer, but a retrying sender does not feed the throttle.
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "bad signature"})
 	case errors.Is(err, integrations.ErrDepthExceeded):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "event chain depth exceeded"})

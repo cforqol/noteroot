@@ -70,10 +70,57 @@ func (p Policy) Validate(filename string, size int64, mime string) (string, erro
 	return name, nil
 }
 
-func (p Policy) checkMIME(m string) error {
-	m = strings.ToLower(strings.TrimSpace(m))
+// BaseMIME reduces a Content-Type value to its lower-cased media type,
+// dropping parameters ("image/svg+xml; charset=utf-8" -> "image/svg+xml").
+// ok is false when the value is not a parseable media type.
+func BaseMIME(m string) (string, bool) {
+	m = strings.TrimSpace(m)
 	if m == "" {
+		return "", false
+	}
+	base, _, err := mime.ParseMediaType(m)
+	if err != nil {
+		return "", false
+	}
+	return strings.ToLower(base), true
+}
+
+// inlineSafe lists the media types a browser may render inline from the
+// resource route without executing anything. Everything else (svg, html,
+// xml, javascript, unknown) is served as a download.
+var inlineSafe = map[string]bool{
+	"image/png":       true,
+	"image/jpeg":      true,
+	"image/gif":       true,
+	"image/webp":      true,
+	"image/avif":      true,
+	"image/bmp":       true,
+	"application/pdf": true,
+	"text/plain":      true,
+}
+
+// InlineSafe reports whether a stored MIME may be served inline, and the
+// normalized media type to serve it under.
+func InlineSafe(m string) (string, bool) {
+	base, ok := BaseMIME(m)
+	if !ok {
+		return "application/octet-stream", false
+	}
+	if inlineSafe[base] || strings.HasPrefix(base, "audio/") || strings.HasPrefix(base, "video/") {
+		return base, true
+	}
+	return "application/octet-stream", false
+}
+
+func (p Policy) checkMIME(raw string) error {
+	if strings.TrimSpace(raw) == "" {
 		return fmt.Errorf("%w: empty", ErrBadMIME)
+	}
+	// Judge the media type, not the raw header: parameters such as
+	// "; charset=utf-8" must not change the verdict.
+	m, ok := BaseMIME(raw)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrBadMIME, raw)
 	}
 	// SVG is XML and executes script same-origin; block it unconditionally.
 	if m == "image/svg+xml" {

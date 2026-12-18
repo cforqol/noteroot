@@ -13,8 +13,6 @@
  * tab's replay ends, #153) releases a waiting worker.
  */
 
-export const RELOAD_STAMP_KEY = 'nr.swReloadAt';
-export const RELOAD_GUARD_MS = 10000;
 export const NOTICE_TEXT = 'A new version is ready. Reload to use it.';
 export const PENDING_TEXT = 'A new version is ready. It installs when syncing has finished.';
 
@@ -27,8 +25,6 @@ export const PENDING_TEXT = 'A new version is ready. It installs when syncing ha
  *   `[data-update-reload]` and `[data-update-dismiss]` buttons
  * @param {EventTarget} o.target                window
  * @param {() => void} [o.reload]
- * @param {Storage|null} [o.storage]            session storage for the reload guard
- * @param {() => number} [o.now]
  */
 export function createSwUpdater({
   container,
@@ -36,8 +32,6 @@ export function createSwUpdater({
   banner = null,
   target,
   reload = () => globalThis.location.reload(),
-  storage = null,
-  now = () => Date.now(),
 }) {
   let waiting = null;
   let reloading = false;
@@ -93,15 +87,6 @@ export function createSwUpdater({
 
   target.addEventListener('nr:replay-finished', release);
 
-  function recentlyReloaded() {
-    try {
-      const at = Number(storage?.getItem(RELOAD_STAMP_KEY));
-      return at > 0 && now() - at < RELOAD_GUARD_MS;
-    } catch {
-      return false;
-    }
-  }
-
   function showNotice(message = NOTICE_TEXT, action = 'Reload') {
     if (!banner) return;
     const text = banner.querySelector('[data-update-text]');
@@ -114,9 +99,6 @@ export function createSwUpdater({
   function doReload() {
     if (reloading) return;
     reloading = true;
-    try {
-      storage?.setItem(RELOAD_STAMP_KEY, String(now()));
-    } catch { /* the guard is best effort */ }
     reload();
   }
 
@@ -134,19 +116,25 @@ export function createSwUpdater({
 
   container?.addEventListener('controllerchange', () => {
     if (reloadOnTakeover) { doReload(); return; }
-    if (!hadController || reloading || recentlyReloaded()) return;
+    if (!hadController || reloading) return;
     showNotice();
   });
 
-  /** Wire a registration: a worker already waiting, or one that installs later. */
+  /** Wire a registration: a worker already waiting or installing, or one that installs later. */
   function watch(reg) {
-    if (reg.waiting && container?.controller) onWaiting(reg.waiting);
-    reg.addEventListener('updatefound', () => {
-      const w = reg.installing;
-      if (!w) return;
+    // A page without a controller (hard reload, first load beside an older
+    // worker) still has a worker to replace when the registration has an
+    // active one; a first install has none and activates by itself.
+    const isUpdate = () => Boolean(container?.controller || reg.active);
+    function track(w) {
       w.addEventListener('statechange', () => {
-        if (w.state === 'installed' && container?.controller) onWaiting(w);
+        if (w.state === 'installed' && isUpdate()) onWaiting(w);
       });
+    }
+    if (reg.waiting && isUpdate()) onWaiting(reg.waiting);
+    if (reg.installing) track(reg.installing);
+    reg.addEventListener('updatefound', () => {
+      if (reg.installing) track(reg.installing);
     });
   }
 

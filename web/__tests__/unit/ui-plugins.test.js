@@ -7,6 +7,7 @@ import {
   syncUiPlugins,
   stopUiPlugin,
   destroyAllUiPlugins,
+  createTopbarButton,
 } from '../../lib/ui-plugins.js';
 
 afterEach(() => {
@@ -120,6 +121,24 @@ describe('syncUiPlugins', () => {
     expect(plugin.init).toHaveBeenCalledTimes(2);
   });
 
+  test('overlapping syncs during a slow init build one button', async () => {
+    document.body.innerHTML = '<div id="topbar"></div>';
+    let release;
+    const plugin = fakePlugin('slow', {
+      contributes: { topbarItem: { elementId: 'slow-btn', label: 'Slow', icon: 'S' } },
+      init: jest.fn(() => new Promise((r) => { release = r; })),
+    });
+    setUiPluginEnabled('notes', 'slow', true);
+    const first = syncUiPlugins('notes', [plugin]);
+    const second = syncUiPlugins('notes', [plugin]);
+    await second;
+    expect(plugin.init).toHaveBeenCalledTimes(1);
+    release({});
+    await first;
+    expect(document.querySelectorAll('#slow-btn')).toHaveLength(1);
+    document.body.innerHTML = '';
+  });
+
   test('a failing init is logged and leaves the plugin inactive', async () => {
     const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const plugin = fakePlugin('bad', {
@@ -195,5 +214,86 @@ describe('stopUiPlugin (#179)', () => {
   test('a handle without destroy is simply dropped', async () => {
     await run({ id: 'p3', init: () => undefined });
     expect(stopUiPlugin('p3')).toBe(true);
+  });
+});
+
+describe('host-built top bar button (#322)', () => {
+  const item = { id: 'demo', elementId: 'demo-btn', label: 'Demo timer', icon: 'D' };
+  const demo = (over = {}) => ({ id: 'demo', contributes: { topbarItem: item }, init: jest.fn(() => ({})), ...over });
+  beforeEach(() => { document.body.innerHTML = '<header class="x"></header>'; });
+  afterEach(() => { document.body.innerHTML = ''; });
+
+  test('createTopbarButton builds the button from the metadata', () => {
+    const host = createTopbarButton(item);
+    const el = document.getElementById('demo-btn');
+    expect(el).toBe(host.el);
+    expect(el.parentElement.tagName).toBe('HEADER');
+    expect(el.type).toBe('button');
+    expect(el.className).toBe('btn small ghost');
+    expect(el.textContent).toBe('D');
+    expect(el.title).toBe('Demo timer');
+    expect(el.getAttribute('aria-label')).toBe('Demo timer');
+    host.remove();
+    expect(document.getElementById('demo-btn')).toBeNull();
+  });
+
+  test('the button goes into #topbar first, then a header, then the body', () => {
+    document.body.innerHTML = '<header></header><div id="topbar"></div>';
+    createTopbarButton(item);
+    expect(document.querySelector('#topbar #demo-btn')).not.toBeNull();
+    document.body.innerHTML = '';
+    createTopbarButton(item);
+    expect(document.getElementById('demo-btn').parentElement).toBe(document.body);
+  });
+
+  test('onClick and setRunning are the hooks', () => {
+    const host = createTopbarButton(item);
+    const fn = jest.fn();
+    host.onClick(fn);
+    host.el.click();
+    expect(fn).toHaveBeenCalledTimes(1);
+    host.setRunning(true);
+    expect(host.el.classList.contains('running')).toBe(true);
+    expect(host.el.title).toBe('Demo timer (running)');
+    host.setRunning(false);
+    expect(host.el.classList.contains('running')).toBe(false);
+    expect(host.el.title).toBe('Demo timer');
+  });
+
+  test('sync creates the button before init, hands the plugin the host and removes it when disabled', async () => {
+    let seen;
+    const plugin = demo({ init: jest.fn((_s, host) => { seen = { host, there: !!document.getElementById('demo-btn') }; return {}; }) });
+    setUiPluginEnabled('notes', 'demo', true);
+    await syncUiPlugins('notes', [plugin]);
+    expect(seen.there).toBe(true);
+    expect(seen.host.el).toBe(document.getElementById('demo-btn'));
+
+    setUiPluginEnabled('notes', 'demo', false);
+    await syncUiPlugins('notes', [plugin]);
+    expect(document.getElementById('demo-btn')).toBeNull();
+  });
+
+  test('a plugin without a top bar item gets no host and no button', async () => {
+    const plugin = { id: 'plain', init: jest.fn(() => ({})) };
+    setUiPluginEnabled('notes', 'plain', true);
+    await syncUiPlugins('notes', [plugin]);
+    expect(plugin.init).toHaveBeenCalledWith('notes', null);
+    expect(document.querySelectorAll('header > *')).toHaveLength(0);
+  });
+
+  test('the button is removed when init fails, on stop, on destroy-all and when destroy throws', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    setUiPluginEnabled('notes', 'demo', true);
+    await syncUiPlugins('notes', [demo({ init: () => { throw new Error('boom'); } })]);
+    expect(document.getElementById('demo-btn')).toBeNull();
+
+    await syncUiPlugins('notes', [demo()]);
+    expect(document.getElementById('demo-btn')).not.toBeNull();
+    stopUiPlugin('demo');
+    expect(document.getElementById('demo-btn')).toBeNull();
+
+    await syncUiPlugins('notes', [demo({ init: () => ({ destroy() { throw new Error('x'); } }) })]);
+    destroyAllUiPlugins();
+    expect(document.getElementById('demo-btn')).toBeNull();
   });
 });

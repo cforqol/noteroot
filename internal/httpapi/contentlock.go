@@ -107,6 +107,19 @@ const (
 	offlineCacheDeny   = "deny"
 )
 
+// denyOfflineEncrypted marks every read from an encrypted notebook as not
+// to be kept by the browser's offline cache (#324): once the notebook is
+// unlocked its plaintext would otherwise sit in Cache Storage. Notes, trees,
+// pictures and the rest of the notebook's read routes are all covered.
+func (s *Server) denyOfflineEncrypted(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if nb, ok := s.reg.Get(r.PathValue("slug")); ok && nb.Manifest.Encrypted() {
+			w.Header().Set(offlineCacheHeader, offlineCacheDeny)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // notebookLocked reports whether this request's session cannot read
 // slug's notebook root — the same check every note read already makes
 // (lockGuard/allows), reused here so the notebook list can show a 🔒
@@ -120,6 +133,27 @@ func (s *Server) notebookLocked(r *http.Request, slug string) bool {
 	defer ls.close()
 	allowed, err := ls.allows(r, "")
 	return err == nil && !allowed
+}
+
+// resourceCacheControl returns def, or "no-store" when the bytes must not
+// outlive the session in a browser or proxy cache: an encrypted notebook,
+// or one that holds any content lock (an attachment cannot be tied to the
+// note that embeds it, so every blob in a locked notebook is treated as
+// protected). A failed lock read keeps def, like lockGuard.
+func (s *Server) resourceCacheControl(r *http.Request, nb *notebooks.Notebook, def string) string {
+	if nb.Manifest.Encrypted() {
+		return "no-store"
+	}
+	ls, ok := s.openLockState(r, nb.Manifest.Slug)
+	if !ok {
+		return def
+	}
+	defer ls.close()
+	configs, err := ls.db.LockConfigs(r.Context())
+	if err == nil && len(configs) > 0 {
+		return "no-store"
+	}
+	return def
 }
 
 // lockGuard is the one enforcement point for request handlers. It opens

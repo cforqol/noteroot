@@ -43,9 +43,20 @@ export function installGlobalErrorLogging(target = window, { maxRepeats = 5, sen
   return uninstall;
 }
 
+/* What may leave the browser: only the first line (error name and message,
+   no stack), with query strings removed, anything after "path=" dropped and
+   at most 200 characters. Note paths and snippets can ride in all of those. */
+export function redactReport(text) {
+  return String(text ?? '')
+    .split('\n', 1)[0]
+    .replace(/path=.*/, 'path=')
+    .replace(/\?[^\s)'"#]*/g, '')
+    .slice(0, 200);
+}
+
 /* A `send` for installGlobalErrorLogging that posts each report to the
    server's client-error log. Bounded on this side too (the server
-   clips and rate-limits regardless): the text is cut, and one page
+   clips and rate-limits regardless): the text is redacted and cut, and one page
    load sends at most `max` reports. A report that cannot be delivered
    is dropped without a trace, since reporting that failure would loop. */
 export function serverReporter(fetchImpl = (...a) => fetch(...a), { max = 20, page = () => location.pathname } = {}) {
@@ -57,7 +68,7 @@ export function serverReporter(fetchImpl = (...a) => fetch(...a), { max = 20, pa
       fetchImpl('/api/v1/client-errors', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, message: message.slice(0, 2000), page: page() }),
+        body: JSON.stringify({ kind, message: redactReport(message), page: page() }),
         keepalive: true,
       }).catch(() => {});
     } catch { /* ignore */ }

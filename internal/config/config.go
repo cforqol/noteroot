@@ -47,6 +47,14 @@ type Config struct {
 	// peers may supply X-Forwarded-For, X-Real-IP and X-Auth-User. Unset
 	// trusts every peer; see ProxyTrust.
 	TrustedProxies ProxyTrust
+	// AllowedHosts (NOTEROOT_ALLOWED_HOSTS, comma separated) lists extra
+	// Host header names accepted while HostCheck is on.
+	AllowedHosts []string
+	// HostCheck makes the server refuse requests whose Host header is not
+	// loopback, the listen host or an AllowedHosts entry (DNS rebinding
+	// defence). Load turns it on for auth mode none without a
+	// NOTEROOT_PUBLIC_ORIGIN; the zero value (tests, library use) is off.
+	HostCheck bool
 
 	// Object storage (stage 7). When S3Endpoint is set, blobs are stored
 	// in S3-compatible storage instead of the local filesystem.
@@ -284,6 +292,8 @@ func Load() (Config, error) {
 		return c, err
 	}
 	c.TrustedProxies = tp
+	c.AllowedHosts = splitList(os.Getenv("NOTEROOT_ALLOWED_HOSTS"))
+	c.HostCheck = c.AuthMode == AuthNone && c.PublicOrigin == ""
 	if c.QuotaBytes < 0 {
 		return c, fmt.Errorf("NOTEROOT_QUOTA_BYTES must be >= 0, got %d", c.QuotaBytes)
 	}
@@ -445,6 +455,28 @@ func applyStorageChoice(c *Config) error {
 		c.S3Endpoint, c.S3Bucket, c.S3Region, c.S3PathStyle = loc.Endpoint, loc.Bucket, loc.Region, loc.PathStyle
 	}
 	return nil
+}
+
+// Warnings lists risky-but-valid settings worth a Warn line at startup.
+func (c Config) Warnings() []string {
+	var out []string
+	if c.AuthMode == AuthForward && !c.TrustedProxies.Restricted() {
+		out = append(out, "auth mode forward with NOTEROOT_TRUSTED_PROXIES unset trusts every peer: "+
+			"any client that can reach this port directly can send X-Auth-User and be signed in as that user; "+
+			"set NOTEROOT_TRUSTED_PROXIES to the address(es) of your reverse proxy")
+	}
+	if c.AuthMode == AuthLogin && !c.TrustedProxies.Restricted() {
+		out = append(out, "auth mode login with NOTEROOT_TRUSTED_PROXIES unset: "+
+			"all clients behind a reverse proxy share one login throttle (it keys on the connecting peer); "+
+			"set NOTEROOT_TRUSTED_PROXIES to the address(es) of your reverse proxy")
+	}
+	if c.HostCheck {
+		out = append(out, "Host header guard is active (auth mode none without NOTEROOT_PUBLIC_ORIGIN): "+
+			"requests whose Host is not localhost, a loopback address or the listen host get 421; "+
+			"if you reach noteroot by a hostname (nas.local:8080) or a proxy forwards the Host header, "+
+			"set NOTEROOT_PUBLIC_ORIGIN or add the name to NOTEROOT_ALLOWED_HOSTS")
+	}
+	return out
 }
 
 // splitList splits a comma separated setting into trimmed entries without a

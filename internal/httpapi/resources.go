@@ -414,14 +414,26 @@ func (s *Server) getResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	size, _ := store.Size(sha)
-	w.Header().Set("Content-Type", mime)
+	// The MIME is client- or remote-chosen: only a short allowlist of
+	// passive types is rendered inline, anything else (svg, html, xml,
+	// script, unknown) is a download, and the sandbox CSP keeps even an
+	// inline document from running script same-origin.
+	served, inline := resources.InlineSafe(mime)
+	w.Header().Set("Content-Type", served)
 	w.Header().Set("ETag", `"`+sha+`"`)
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", s.resourceCacheControl(r, nb, "private, max-age=31536000, immutable"))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if mime == "image/svg+xml" {
-		// Legacy blobs from before SVG uploads were rejected: never
-		// render inline, or embedded script runs same-origin.
-		w.Header().Set("Content-Disposition", `attachment; filename="`+sha+`.svg"`)
+	// Chromium's PDF viewer refuses a sandboxed document, so a PDF is
+	// the one inline type served without the sandbox CSP (nosniff stays).
+	if served != "application/pdf" {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
+	if !inline {
+		name := ""
+		if e, err := journal.NameBySHA(sha); err == nil {
+			name = e
+		}
+		w.Header().Set("Content-Disposition", contentDispositionAttachment(name, sha))
 	}
 
 	if size >= 0 && size <= resourceMaterializeLimit && nb.Manifest.Encrypted() {
@@ -872,4 +884,31 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 		refs = []string{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"refs": refs})
+}
+
+// contentDispositionAttachment builds the download header for a stored
+// attachment: the sanitised original name as a quoted ASCII filename plus
+// an RFC 5987 filename*, or the sha when the journal has no name.
+func contentDispositionAttachment(name, sha string) string {
+	name = resources.SanitizeName(name, 0)
+	if name == "" {
+		return `attachment; filename="` + sha + `"`
+	}
+	var q, ext strings.Builder
+	for _, r := range name {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			q.WriteByte('_')
+		} else {
+			q.WriteRune(r)
+		}
+	}
+	for _, c := range []byte(name) {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte("!#$&+-.^_`|~", c) >= 0 {
+			ext.WriteByte(c)
+		} else {
+			fmt.Fprintf(&ext, "%%%02X", c)
+		}
+	}
+	return `attachment; filename="` + q.String() + `"; filename*=UTF-8''` + ext.String()
 }

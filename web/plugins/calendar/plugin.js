@@ -1,5 +1,5 @@
 /**
- * Calendar widget plugin.
+ * Calendar plugin.
  *
  * Adds a floating, draggable calendar to the page that shows the
  * current month with previous/next navigation.  The widget persists
@@ -8,7 +8,7 @@
  */
 export const calendarPlugin = {
   id: "calendar",
-  name: "Calendar widget",
+  name: "Calendar",
   description: "Shows a floating monthly calendar you can keep open while taking notes.",
   kind: "ui",
   contributes: {
@@ -16,12 +16,12 @@ export const calendarPlugin = {
     floatingWidget: { id: "calendar" },
   },
 
-  init(_slug) {
-    return mountCalendar();
+  init(_slug, host) {
+    return mountCalendar(host);
   },
 };
 
-function mountCalendar() {
+function mountCalendar(host) {
   let year = new Date().getFullYear();
   let month = new Date().getMonth(); // 0-based
 
@@ -60,17 +60,6 @@ function mountCalendar() {
   widget.append(header, grid);
   document.body.append(widget);
 
-  // Toggle button in the top-bar
-  const toggleBtn = document.createElement("button");
-  toggleBtn.id = "cal-toggle";
-  toggleBtn.type = "button";
-  toggleBtn.className = "btn small ghost";
-  toggleBtn.textContent = "📅";
-  toggleBtn.title = "Calendar";
-  toggleBtn.setAttribute("aria-label", "Toggle calendar");
-  const toolbar = document.querySelector("#topbar") || document.querySelector("header") || document.body;
-  toolbar.append(toggleBtn);
-
   function render() {
     const now = new Date();
     titleEl.textContent = new Date(year, month).toLocaleString("default", { month: "long", year: "numeric" });
@@ -103,7 +92,7 @@ function mountCalendar() {
     const n = new Date(); year = n.getFullYear(); month = n.getMonth(); render();
   });
   close.addEventListener("click", () => { widget.hidden = true; });
-  toggleBtn.addEventListener("click", () => { widget.hidden = !widget.hidden; });
+  host.onClick(() => { widget.hidden = !widget.hidden; });
 
   // Draggable header
   let dragX = 0, dragY = 0;
@@ -129,7 +118,6 @@ function mountCalendar() {
   return {
     destroy() {
       widget.remove();
-      toggleBtn.remove();
     },
   };
 }

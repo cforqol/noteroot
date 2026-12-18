@@ -433,6 +433,51 @@ func TestRun_reconcileCarriesWhatTheSourceGainedMeanwhile(t *testing.T) {
 	}
 }
 
+func TestRun_reconcileRecopiesASameSizeChangeOnAStoreWithALaggingClock(t *testing.T) {
+	e := newEnv(t)
+	m := e.start(t)
+	// the store's clock lags the local one by 5 minutes: its stamps fall
+	// before the local start time
+	m.StartedAt = m.StartedAt.Add(5 * time.Minute)
+	late := false
+	e.deps.Hook = func(n int64) error {
+		if n == 11 && !late {
+			late = true
+			put(t, e.src, srcID+"/work/vault/a.md", "# X") // same size as "# a"
+		}
+		return nil
+	}
+	if err := Run(context.Background(), e.deps, &m); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := get(t, e.dst, dstID+"/work/vault/a.md"); got != "# X" {
+		t.Fatalf("destination kept a stale copy: %q", got)
+	}
+}
+
+func TestRun_reconcileHonoursAConfiguredClockSkew(t *testing.T) {
+	e := newEnv(t)
+	m := e.start(t)
+	// the start is far after the stamps: with a 1 minute skew the object is
+	// outside the margin and is trusted by size, with the default it is not
+	m.StartedAt = m.StartedAt.Add(time.Hour)
+	e.deps.ClockSkew = time.Minute
+	late := false
+	e.deps.Hook = func(n int64) error {
+		if n == 11 && !late {
+			late = true
+			put(t, e.src, srcID+"/work/vault/a.md", "# X")
+		}
+		return nil
+	}
+	if err := Run(context.Background(), e.deps, &m); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := get(t, e.dst, dstID+"/work/vault/a.md"); got != "# a" {
+		t.Fatalf("object outside the skew margin was recopied: %q", got)
+	}
+}
+
 func TestRun_reconcileFailsWhenTheDestinationLacksASourceObject(t *testing.T) {
 	e := newEnv(t)
 	m := e.start(t)

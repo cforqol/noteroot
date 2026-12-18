@@ -149,12 +149,13 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
     async getNote(slug, path) {
       return copies.get(`${slug}/${path}`) || null;
     },
-    async completeUpdate(s, { sha, sentContent, id, withId }) {
+    async completeUpdate(s, { sha, sentContent, id, withId, replaces }) {
       const i = outbox.findIndex((x) => x.seq === s);
       if (i < 0) return null;
       const [o] = outbox.splice(i, 1);
-      store.completed = { seq: s, sha, sentContent, id, withId };
+      store.completed = { seq: s, sha, sentContent, id, withId, replaces };
       const copy = copies.get(`${o.slug}/${o.path}`);
+      if (replaces !== undefined && copy && copy.content === replaces) copies.set(`${o.slug}/${o.path}`, { ...copy, content: sentContent, baseSha: sha, dirty: false });
       if (o.type === 'create' && copy) copies.set(`${o.slug}/${o.path}`, { ...copy, content: withId ? withId(copy.content) : copy.content, baseSha: sha, dirty: false });
       calls.push('completeUpdate');
       return { requeued: false };
@@ -166,10 +167,19 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
       if (!o) return null;
       if (store.holdOutcome === 'busy') return 'busy';
       const previous = o.state;
+      o.heldPrev = previous;
       o.state = 'paused';
       calls.push('holdOp');
-      return { previous };
+      return { previous, heldAt: 1 };
     },
+    async releaseHold(s) {
+      const o = outbox.find((x) => x.seq === s);
+      if (o?.heldPrev) { o.state = o.heldPrev; delete o.heldPrev; }
+      calls.push('releaseHold');
+      return !!o;
+    },
+    released: 0, // what releaseStaleHolds answers
+    async releaseStaleHolds() { calls.push('releaseStaleHolds'); return store.released; },
     async discardOp(s, { expectText } = {}) {
       const o = outbox.find((x) => x.seq === s);
       if (!o) return null;

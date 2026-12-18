@@ -257,6 +257,23 @@ func (j *Journal) MIMEBySHA(shas ...string) (map[string]string, error) {
 	return out, nil
 }
 
+// NameBySHA returns the original filename of the newest committed upload
+// of a blob, or "" when the journal has none.
+func (j *Journal) NameBySHA(sha string) (string, error) {
+	var stored string
+	err := j.db.QueryRow(`
+		SELECT filename FROM upload_journal
+		WHERE state = ? AND filename != '' AND sha = ?
+		ORDER BY created_at DESC LIMIT 1`, StateCommitted, sha).Scan(&stored)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("journal name lookup: %w", err)
+	}
+	return j.openName(stored), nil
+}
+
 // Pending returns all entries still in StatePending — the crash-recovery set.
 func (j *Journal) Pending() ([]JournalEntry, error) {
 	return j.List(StatePending, 0)

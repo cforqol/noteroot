@@ -199,7 +199,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// rename, delete — stays on plain auth/mutating below, so a broken
 	// notebook whose breaker has tripped can still be fixed or removed.
 	nbAuth := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, authMW, NotebookBreaker(s.breakers))
+		return Chain(h, authMW, NotebookBreaker(s.breakers), s.denyOfflineEncrypted)
 	}
 	nbMutating := func(h http.HandlerFunc) http.Handler {
 		return Chain(h, authMW, CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
@@ -362,7 +362,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	qsha := func(r *http.Request) string { return r.PathValue("sha") }
 	mux.Handle("GET /api/v1/n/{slug}/note", s.bearer("note", "read", qpath, s.note))
 	mux.Handle("PUT /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.idem(s.putNote)))
-	mux.Handle("PATCH /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.idem(s.moveNote)))
+	mux.Handle("PATCH /api/v1/n/{slug}/note", s.bearerAll("note", "write", moveQualifiers, s.idem(s.moveNote)))
 	mux.Handle("DELETE /api/v1/n/{slug}/note", s.bearer("note", "write", qpath, s.idem(s.deleteNote)))
 	mux.Handle("GET /api/v1/n/{slug}/raw", s.bearer("note", "read", qpath, s.raw))
 	mux.Handle("GET /api/v1/n/{slug}/search", s.bearer("search", "read", qnone, s.search))
@@ -438,7 +438,12 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		extraConnect = append(extraConnect, o)
 	}
 	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
-	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), s.conversionGuard, s.migrationGuard, SharedArrayBuffer, secHdrs, Gzip)
+	mws := []func(http.Handler) http.Handler{RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log)}
+	if cfg.HostCheck {
+		mws = append(mws, hostGuard(cfg.ListenAddr, cfg.AllowedHosts))
+	}
+	mws = append(mws, s.conversionGuard, s.migrationGuard, SharedArrayBuffer, secHdrs, s.hsts, Gzip)
+	h := Chain(mux, mws...)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,

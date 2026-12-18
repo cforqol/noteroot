@@ -49,3 +49,52 @@ test('no UI string calls a Lua plugin just a "Lua plugin"', () => {
   expect(app).not.toMatch(/["'`][^"'`\n]*\bLua plugins? (reloaded|found)/);
   expect(html).not.toMatch(/>Reload Lua plugins</);
 });
+
+describe('rendered per-notebook toggles under "Front-end plugins" (#323)', () => {
+  const respond = (body) => ({ ok: true, status: 200, statusText: '200', json: async () => body, text: async () => JSON.stringify(body) });
+  const fakeFetch = async (url) => {
+    const path = new URL(url, 'http://x').pathname;
+    if (path === '/api/v1/notebooks') return respond({ notebooks: [{ slug: 'nb' }] });
+    if (path === '/n/nb/tree') return respond({ name: '', path: '', isDir: true, children: [] });
+    return respond({});
+  };
+
+  beforeAll(async () => {
+    document.documentElement.innerHTML = html.replace(/<script[\s\S]*?<\/script>/g, '');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (media) => ({ matches: false, media, addEventListener() {}, removeEventListener() {} }),
+    });
+    global.ResizeObserver = window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.fetch = fakeFetch;
+    window.fetch = fakeFetch;
+    localStorage.setItem('nr.editorPref', 'textarea');
+    await import('../../app.js');
+    document.getElementById('settingsbtn').click(); // opening Settings renders the rows
+    for (let i = 0; i < 400 && !document.querySelector('#ui-plugins-list .plugin-row'); i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  });
+
+  test('Calendar, Pomodoro and the HTML renderer are listed as toggles after the "Front-end plugins" heading', () => {
+    const settings = document.getElementById('set-plugins');
+    const kids = [...settings.children];
+    const fe = kids.findIndex((k) => k.textContent === 'Front-end plugins');
+    const list = document.getElementById('ui-plugins-list');
+    expect(fe).toBeGreaterThan(-1);
+    expect(kids.indexOf(list)).toBeGreaterThan(fe);
+    expect(kids.indexOf(list)).toBeLessThan(kids.findIndex((k) => k.textContent === 'Server-side (Lua) plugins'));
+
+    const rows = [...list.querySelectorAll('.plugin-row')];
+    expect(rows.map((r) => r.querySelector('.plugin-name').textContent).sort())
+      .toEqual(['Calendar', 'HTML code-block renderer', 'Pomodoro timer']);
+    for (const row of rows) {
+      expect(row.querySelector('label.plugin-toggle-label input[type=checkbox]')).not.toBeNull();
+      expect(row.querySelector('.plugin-desc').textContent).not.toBe('');
+    }
+  });
+
+  test('no plugin name or description in Settings contains the word "widget"', () => {
+    expect(document.getElementById('ui-plugins-list').textContent).not.toMatch(/widget/i);
+  });
+});

@@ -7,7 +7,7 @@
 import { jest } from '@jest/globals';
 import {
   createSyncEngine, backoffDelay, parseRetryAfter, classifyFailure, countOps,
-  BACKOFF_BASE_MS, BACKOFF_CAP_MS, RETRY_AFTER_MAX_MS, REPLAY_FINISHED_EVENT,
+  BACKOFF_BASE_MS, BACKOFF_CAP_MS, RETRY_AFTER_MAX_MS, REPLAY_FINISHED_EVENT, NOTE_MERGED_EVENT,
 } from '../../lib/sync-engine.js';
 import { LOCK_NAME } from '../../lib/sync-lock.js';
 import { OUTBOX_CHANGED_EVENT } from '../../lib/offline-writes.js';
@@ -115,6 +115,8 @@ describe('pure helpers', () => {
   test('classifyFailure sorts errors into what the engine does about them', () => {
     expect(classifyFailure({ authRequired: true })).toBe('auth');
     expect(classifyFailure(httpError(401))).toBe('auth');
+    expect(classifyFailure(httpError(404))).toBe('missing');
+    expect(classifyFailure(httpError(404, { nonApi: true }))).toBe('failed');
     expect(classifyFailure({ offline: true })).toBe('offline');
     expect(classifyFailure(new TypeError('Failed to fetch'))).toBe('network');
     expect(classifyFailure(undefined)).toBe('network');
@@ -526,6 +528,16 @@ describe('412 conflicts and other refusals', () => {
     expect(store.copies.has('nb/a.md')).toBe(false);
   });
 
+  test('an empty currentSha is recorded as null, not as an empty string (#331)', async () => {
+    const { engine, store } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412, { currentSha: '' }); },
+      fetchRemote: async () => { throw httpError(500); },
+    });
+    await engine.start();
+    expect(store.conflicts[0].remoteSha).toBeNull();
+  });
+
   test('without any sha the entry records null', async () => {
     const { engine, store } = setup({
       ops: [op('a.md')],
@@ -575,6 +587,30 @@ describe('412 conflicts and other refusals', () => {
     ]);
     expect(copies.map((c) => c.key.split(':copy:')[1])).toEqual(['1', '2', '3']);
     expect(store.conflicts[0].copyPath).toBe(copies[2].path);
+  });
+
+  test('the copy is named after the day the edit was queued, so a replay on another day asks for the same name and key (#328)', async () => {
+    const queued = new Date(2026, 2, 1, 23, 59).getTime();
+    const { engine, copies, clock } = setup({
+      ops: [op('a.md', { createdAt: queued })],
+      send: async () => { throw httpError(412); },
+      createCopy: async () => { clock.advance(2 * 86_400_000); return { sha: 'c' }; },
+    });
+    await engine.start();
+    expect(copies[0].path).toBe('a (conflict 2026-03-01).md');
+    expect(copies[0].key).toMatch(/:copy:1$/);
+  });
+
+  test('a copy made before the entry was settled is asked for again under the same path and key, even a day later (#328)', async () => {
+    const { engine, store, copies, clock } = setup({
+      ops: [op('a.md', { createdAt: new Date(2026, 2, 1, 23, 59).getTime() })],
+      send: async () => { throw httpError(412); },
+      createCopy: async () => { if (copies.length === 1) { store.settleOutcome = 'stale'; clock.advance(2 * 86_400_000); } return { sha: 'c' }; },
+    });
+    await engine.start();
+    expect(copies.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(copies.map((c) => c.path))).toEqual(new Set(['a (conflict 2026-03-01).md']));
+    expect(new Set(copies.map((c) => c.key)).size).toBe(1);
   });
 
   test('text typed while the conflict was being kept is never dropped: the operation goes again', async () => {
@@ -1668,6 +1704,15 @@ describe('structure operations (#152)', () => {
     expect(store.outbox.map((o) => [o.path, o.state])).toEqual([['dir', 'failed'], ['dir/a.md', 'pending'], ['x.md', 'pending']]);
   });
 
+  test('a queued delete answered by a proxy 404 page stays queued as failed, the API 404 completes it (#327 QA)', async () => {
+    const proxy = setup({ ops: [op('a.md', { type: 'delete' })], sendStructure: async () => { throw httpError(404, { nonApi: true }); } });
+    await proxy.engine.start();
+    expect(proxy.store.outbox.map((o) => [o.path, o.state])).toEqual([['a.md', 'failed']]);
+    const api = setup({ ops: [op('a.md', { type: 'delete' })], sendStructure: async () => { throw httpError(404); } });
+    await api.engine.start();
+    expect(api.store.outbox).toEqual([]);
+  });
+
   test('a folder that exists already counts as created', async () => {
     const { engine, store, log: lg } = setup({
       ops: [folder('create', 'dir')],
@@ -1676,6 +1721,15 @@ describe('structure operations (#152)', () => {
     await engine.start();
     expect(store.outbox).toEqual([]);
     expect(lg.info).toHaveBeenCalledWith('operation found its result in place', expect.objectContaining({ why: 'exists' }));
+  });
+
+  test('a file with the folder name is a failed operation, not a folder that exists already; the children wait (#334)', async () => {
+    const { engine, store } = setup({
+      ops: [folder('create', 'dir'), op('dir/a.md', { type: 'create' })],
+      sendStructure: async () => { throw httpError(409, { code: 'exists_as_file' }); },
+    });
+    await engine.start();
+    expect(store.outbox.map((o) => [o.path, o.state])).toEqual([['dir', 'failed'], ['dir/a.md', 'pending']]);
   });
 
   test('a note that exists on the server at replay time is a create-create conflict: the remote stays, the new note gets a conflict name', async () => {
@@ -2069,6 +2123,14 @@ describe('discard ordering and the account guard (#155 QA)', () => {
     expect(store.calls.indexOf('holdOp')).toBeLessThan(store.calls.indexOf('discardOp'));
   });
 
+  test('a replay starts by undoing the holds of discards that never finished, and says so (#336)', async () => {
+    const { engine, store, log: lg } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'x' } } });
+    store.released = 2;
+    await engine.start();
+    expect(store.calls).toContain('releaseStaleHolds');
+    expect(lg.info).toHaveBeenCalledWith('interrupted discards were undone', expect.objectContaining({ operations: 2 }));
+  });
+
   test('an operation that went in flight is refused before anything is kept', async () => {
     const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'x' } } });
     store.holdOutcome = 'busy';
@@ -2201,5 +2263,246 @@ describe('discard ordering and accounts (#155 QA)', () => {
     const { engine, store } = setup({ ops: [failed('a.md')], notes: { 'nb/a.md': { content: 'mine' } } });
     const keep = async () => { store.clearAll(); };
     expect(await engine.discardOp(store.outbox[0].seq, { keep })).toBe(false);
+  });
+});
+
+describe('the low findings of the sync engine (#327)', () => {
+  const sentText = 'text of a.md';
+
+  describe('a 2xx answer without a sha', () => {
+    test('the version of the text just sent is read back and becomes the base', async () => {
+      const fetchRemote = jest.fn(async () => ({ text: sentText, sha: 'read-back' }));
+      const { engine, store } = setup({ ops: [op('a.md')], send: async () => ({}), fetchRemote });
+      await engine.start();
+      expect(fetchRemote).toHaveBeenCalledWith('nb', 'a.md');
+      expect(store.completed).toMatchObject({ sha: 'read-back', sentContent: sentText });
+    });
+
+    test('a remote that is not the text sent is not trusted, and neither is a failing read: the base stays unknown, with a warning', async () => {
+      const other = setup({ ops: [op('a.md')], send: async () => ({}), fetchRemote: async () => ({ text: 'someone else', sha: 'theirs' }) });
+      await other.engine.start();
+      expect(other.store.completed.sha).toBeUndefined();
+      expect(other.log.warn).toHaveBeenCalledWith('the answer to a replay carried no version', expect.any(Object));
+
+      const down = setup({ ops: [op('a.md')], send: async () => ({}), fetchRemote: async () => { throw httpError(503); } });
+      await down.engine.start();
+      expect(down.store.outbox).toEqual([]); // the operation still completes
+      expect(down.store.completed.sha).toBeUndefined();
+      expect(down.log.debug).toHaveBeenCalledWith('the version of a replayed note could not be read back', expect.any(Object));
+    });
+
+    test('an answer with a sha reads nothing back', async () => {
+      const fetchRemote = jest.fn();
+      const { engine } = setup({ ops: [op('a.md')], fetchRemote });
+      await engine.start();
+      expect(fetchRemote).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the account hook and the session', () => {
+    test('a throwing onAccountReplaced is logged and the run goes on', async () => {
+      const { engine, store, sends, log: lg } = setup({
+        ops: [op('a.md')], getIdentity: async () => 'bob', onAccountReplaced: async () => { throw new TypeError('cache busy'); },
+      });
+      store.claimAccount = async (u) => { store.owner = u; return 'replaced'; };
+      await engine.start();
+      expect(sends).toHaveLength(1);
+      expect(store.outbox).toEqual([]);
+      expect(lg.warn).toHaveBeenCalledWith('the previous account\'s other local data could not be cleared', { error: 'TypeError' });
+    });
+
+    test('a throwing hook at store open does not lose the claim', async () => {
+      const { engine, store } = setup({ getIdentity: async () => 'bob', onAccountReplaced: async () => { throw new Error('x'); } });
+      store.owner = 'alice';
+      await engine.claimOwner();
+      expect(store.owner).toBe('bob');
+    });
+
+    test('a session that keeps changing gives no verdict: nothing halts, nothing is sent, the run is tried again later', async () => {
+      let n = 0;
+      const { engine, store, sends, clock } = setup({ ops: [op('a.md')], getIdentity: async () => `user${n++}` });
+      store.owner = 'alice';
+      await engine.start();
+      expect(n).toBe(6); // three claims, each followed by a re-read
+      expect(engine.getState().state).not.toBe('account-mismatch');
+      expect(sends).toHaveLength(0);
+      expect(store.outbox).toHaveLength(1);
+      expect(store.owner).toBe('alice'); // the foreign verdicts changed nothing
+      expect(clock.pending()).toBe(1);
+    });
+
+    test('a session that settles after changing is followed', async () => {
+      const users = ['bob', 'carol', 'carol', 'carol'];
+      let i = 0;
+      const { engine, store, sends } = setup({ ops: [op('a.md')], getIdentity: async () => users[Math.min(i++, users.length - 1)] });
+      store.owner = 'carol';
+      await engine.start();
+      expect(sends).toHaveLength(1);
+    });
+  });
+
+  test('a page loaded offline whose queue cannot be counted says so in the log and goes on', async () => {
+    const { engine, log: lg } = setup({ online: false, getStore: async () => { throw new TypeError('idb closed'); }, ops: [op('a.md')] });
+    await engine.start();
+    expect(lg.warn).toHaveBeenCalledWith('could not count the queued changes', { error: 'TypeError' });
+  });
+
+  describe('the online trigger across tabs', () => {
+    function pair() {
+      const locks = createFakeLocks();
+      const hub = createFakeBus();
+      const clock = createClock();
+      const net = connectivity(false);
+      const waiting = op('a.md', { nextAttemptAt: clock.now() + 60000, attempts: 1 });
+      const store = createMemStore({ ops: [waiting], notes: { 'nb/a.md': { content: 'x' } } });
+      const send = async () => { throw httpError(503); };
+      const mk = (name) => setup({ store, locks, hub, clock, net, send, newId: () => `${name}-${Math.random().toString(36).slice(2, 8)}` });
+      return { net, a: mk('A'), b: mk('B') };
+    }
+
+    test('connectivity coming back forces one run, not one per tab: the tab behind it honours the backoff the first one stored', async () => {
+      const { net, a, b } = pair();
+      a.engine.start();
+      b.engine.start();
+      await flush();
+      net.set(true);
+      await flush();
+      await flush();
+      expect(a.sends.length + b.sends.length).toBe(1);
+    });
+
+    test('the manual replay still ignores the backoff in every tab', async () => {
+      const { net, a, b } = pair();
+      net.set(true);
+      await a.engine.replayNow();
+      await b.engine.replayNow();
+      expect(a.sends.length + b.sends.length).toBe(2);
+    });
+  });
+});
+
+describe('a three-way merge before a conflict copy (#316)', () => {
+  const base = 'one\ntwo\nthree\nfour\nfive';
+  const local = 'ONE\ntwo\nthree\nfour\nfive';
+  const remote = 'one\ntwo\nthree\nfour\nFIVE';
+  const merged = 'ONE\ntwo\nthree\nfour\nFIVE';
+  const first412 = (second) => {
+    let n = 0;
+    return async (o, content) => {
+      n += 1;
+      if (n === 1) throw httpError(412);
+      return second(o, content);
+    };
+  };
+  const run = (opExtra, over = {}) => setup({
+    ops: [op('a.md', { baseContent: base, ...opExtra })],
+    notes: { 'nb/a.md': { content: local, baseSha: 's0', dirty: true } },
+    send: first412(async () => ({ sha: 'merged-sha' })),
+    fetchRemote: async () => ({ text: remote, sha: 'remote-sha' }),
+    ...over,
+  });
+
+  test('edits of different lines merge, are sent on the remote version and no copy is made', async () => {
+    const { engine, store, sends, copies, target, log: lg } = run();
+    const seen = [];
+    target.addEventListener(NOTE_MERGED_EVENT, (e) => seen.push(e.detail));
+    await engine.start();
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({ path: 'a.md', baseSha: 'remote-sha', content: merged });
+    expect(sends[1].opId).toBe(`${sends[0].opId}:merge`);
+    expect(copies).toEqual([]);
+    expect(store.conflicts).toEqual([]);
+    expect(store.outbox).toEqual([]);
+    expect(store.completed).toMatchObject({ sha: 'merged-sha', sentContent: merged, replaces: local });
+    expect(store.copies.get('nb/a.md')).toMatchObject({ content: merged, baseSha: 'merged-sha', dirty: false });
+    expect(seen).toEqual([{ slug: 'nb', path: 'a.md' }]);
+    expect(engine.getState().counts).toMatchObject({ conflict: 0, total: 0 });
+    expect(JSON.stringify(lg.info.mock.calls)).not.toContain('FIVE');
+  });
+
+  test('a send that answers without a version reads it back; text that is not the merge gives none', async () => {
+    const { engine, store } = run({}, { send: first412(async () => ({})) });
+    await engine.start();
+    expect(store.completed).toMatchObject({ sha: undefined, sentContent: merged });
+  });
+
+  test('overlapping changes keep a conflict copy as before', async () => {
+    const { engine, store, copies } = run({}, { fetchRemote: async () => ({ text: 'uno\ntwo\nthree\nfour\nfive', sha: 'remote-sha' }) });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(copies[0].content).toBe(local);
+    expect(store.conflicts[0]).toMatchObject({ kind: 'edit-edit' });
+  });
+
+  test('an edit without its base text keeps a conflict copy', async () => {
+    const { engine, store, copies } = run({ baseContent: undefined });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(store.conflicts).toHaveLength(1);
+  });
+
+  test('a remote answer without a version or a text keeps a conflict copy', async () => {
+    for (const r of [{ text: remote, sha: '' }, { text: undefined, sha: 'x' }]) {
+      const { engine, copies } = run({}, { fetchRemote: async () => r });
+      await engine.start();
+      expect(copies).toHaveLength(1);
+    }
+  });
+
+  test('a remote that changed again (412 on the merged send) keeps a conflict copy', async () => {
+    const { engine, store, copies } = run({}, { send: async () => { throw httpError(412); } });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(copies[0].content).toBe(local);
+    expect(store.conflicts).toHaveLength(1);
+  });
+
+  test('a note deleted meanwhile (404 on the merged send) keeps a conflict copy', async () => {
+    const { engine, copies } = run({}, { send: first412(async () => { throw httpError(404); }) });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+  });
+
+  test('a transient failure of the merged send leaves the edit queued for a retry', async () => {
+    const { engine, store, copies } = run({}, { send: first412(async () => { throw httpError(503); }) });
+    await engine.start();
+    expect(copies).toEqual([]);
+    expect(store.conflicts).toEqual([]);
+    expect(store.outbox).toHaveLength(1);
+    expect(store.outbox[0]).toMatchObject({ state: 'pending', attempts: 1, baseContent: base, baseSha: 's0' });
+  });
+
+  test('a merged send whose answer was lost converges on a retry under the same key', async () => {
+    let remoteNow = { text: remote, sha: 'remote-sha' };
+    let n = 0;
+    const ctx = run({}, {
+      fetchRemote: async () => remoteNow,
+      send: async (o, content) => {
+        n += 1;
+        if (n === 1 || n === 3) throw httpError(412);
+        if (n === 2) { remoteNow = { text: content, sha: 'merged-sha' }; throw httpError(503); } // landed, answer lost
+        return { sha: 'merged-sha-2' };
+      },
+    });
+    await ctx.engine.start();
+    await ctx.clock.advance(120000);
+    await ctx.engine.replayNow();
+    expect(ctx.sends.map((x) => x.opId)).toEqual([ctx.sends[0].opId, `${ctx.sends[0].opId}:merge`, ctx.sends[0].opId, `${ctx.sends[0].opId}:merge`]);
+    expect(ctx.sends[3]).toMatchObject({ baseSha: 'merged-sha', content: merged });
+    expect(ctx.copies).toEqual([]);
+    expect(ctx.store.outbox).toEqual([]);
+  });
+
+  test('an operation that went while merging is reported as cleared', async () => {
+    let store;
+    const ctx = run({}, {
+      send: first412(async () => { store.outbox.length = 0; return { sha: 'merged-sha' }; }),
+    });
+    store = ctx.store;
+    const seen = [];
+    ctx.target.addEventListener(NOTE_MERGED_EVENT, () => seen.push(1));
+    await ctx.engine.start();
+    expect(ctx.engine.getState().counts.total).toBe(0);
+    expect(seen).toEqual([]);
   });
 });

@@ -25,7 +25,7 @@ const pluginRegistry = createRegistry({
     // its top bar item and Settings rows go with it
     applyTopbarLayout(getTopbarLayout());
     const tb = $("topbar-settings");
-    if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+    if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable, isGone: (id) => pluginRegistry.isGone(id) });
     renderPluginsSection();
   },
 });
@@ -82,17 +82,19 @@ import {
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, purgeOfflineNotebook, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import {
-  excludeScope, releaseScope, resetExclusions, onExclusionChange, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
+  excludeScope, releaseScope, resetExclusions, onExclusionChange, listExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
 } from '/lib/offline-policy.js';
 import {
-  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError,
+  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError, STORE_RETRY_MS,
 } from '/lib/offline-writes.js';
+import { padPolicy, retryVerify } from '/lib/pad-policy.js';
 import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
+import { startSessionSync } from '/lib/session-sync.js';
 import { createSyncEngine } from '/lib/sync-engine.js';
 import { createConflictApi } from '/lib/conflicts.js';
 import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
@@ -118,7 +120,7 @@ import {
   getHomepage, setHomepage,
   getSetting, setSetting, getSettings, STATUS_FIELDS, getStatusFields, setStatusField,
   formatDateTime, formatTime,
-  isHelpSeen, markHelpSeen, resetPreferences, clearDrafts,
+  isHelpSeen, markHelpSeen, resetPreferences, clearDrafts, clearDraftsIn,
   exportPreferences, importPreferences,
   getBookmarks, toggleBookmark, removeBookmark,
   getTagsCollapsed, setTagsCollapsed, getCollectionsCollapsed, setCollectionsCollapsed, getDailyNotesCollapsed, setDailyNotesCollapsed, getVimrc, setVimrc,
@@ -224,11 +226,18 @@ function localStore() {
     .then(() => import('/lib/offline-store.js'))
     .then((m) => m.tryOpenOfflineStore({
       accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
+      tabId: () => myTab(), // the pads of other live tabs stay (#326)
       log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
     }))
     .catch((e) => {
       console.warn("[offline] local store could not be opened", e);
       return null;
+    })
+    .then((store) => {
+      // A failed open is not kept for good: it is forgotten after
+      // STORE_RETRY_MS and the next call opens the store again (#326).
+      if (!store) setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
+      return store;
     });
   return localStorePromise;
 }
@@ -386,6 +395,11 @@ window.addEventListener("nr:replay-finished", (e) => {
   }
 });
 
+// An offline edit met a newer remote text and was merged with it (#316).
+window.addEventListener("nr:note-merged", (e) => {
+  toast(`Your offline edit of ${e.detail?.path ?? "a note"} was merged with a newer version. Reopen it to see the result.`);
+});
+
 // Ask before local data with unsynced changes is dropped; true to go ahead.
 // A store that cannot be read never blocks the action it guards.
 async function confirmLocalDiscard(scopeSlug, path, action) {
@@ -432,6 +446,26 @@ async function dropLocalCopies(scopeSlug, path = "") {
   if (scopeSlug !== null) syncEngine.restart();
 }
 
+// Another tab signed out (#324): this tab drops what the server has again and
+// asks for a sign-in. Unsynced work stays, held for the next sign-in of the
+// same account; a session that merely expires never clears anything (ADR 0009).
+const sessionSync = startSessionSync(async () => {
+  // Only a session that has really ended counts: a stray message changes nothing.
+  const s = await fetchSession();
+  if (s.mode !== "login" || s.authenticated) return;
+  console.info("[auth] signed out in another tab");
+  forgetPlain(null);
+  clearDrafts();
+  await deleteOfflineCache();
+  try {
+    await (await localStore())?.clearClean();
+  } catch (e) {
+    console.warn("[offline] could not clear clean copies after a sign-out elsewhere", e);
+  }
+  noteCacheTimestamps = new Map();
+  if (authWatch) loginGate();
+});
+
 $("signout")?.addEventListener("click", async () => {
   const btn = $("signout");
   if (!(await confirmLocalDiscard(null, "", "Signing out clears this browser's offline copies."))) return;
@@ -442,8 +476,10 @@ $("signout")?.addEventListener("click", async () => {
     return;
   }
   await dropLocalCopies(null);
+  clearDrafts(); // crash pads hold unsaved text in plaintext
   resetExclusions();
   await deleteOfflineCache();
+  sessionSync.announceSignOut();
   console.info("[auth] signed out");
   window.location.reload();
 });
@@ -454,7 +490,7 @@ let mermaidReady = null; // Promise<mermaid module> | null
 
 async function loadMermaid() {
   if (mermaidReady) return mermaidReady;
-  mermaidReady = import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs")
+  mermaidReady = import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")
     .then((mod) => {
       const m = mod.default || mod;
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
@@ -506,7 +542,7 @@ let serverTimezone = ""; // IANA zone from /healthz, read once at boot (fetchVer
 let hljsReady = null;
 function loadHighlightJS() {
   if (hljsReady) return hljsReady;
-  hljsReady = import("https://cdn.jsdelivr.net/npm/highlight.js@11/lib/core.min.js")
+  hljsReady = import("/lib/vendor/hljs/core.min.js")
     .then((core) => {
       const hljs = core.default || core;
       // Load a curated set of common languages up front (small payload).
@@ -518,16 +554,16 @@ function loadHighlightJS() {
         "xml", "yaml",
       ];
       return Promise.all(langs.map((lang) =>
-        import(`https://cdn.jsdelivr.net/npm/highlight.js@11/lib/languages/${lang}.min.js`)
+        import(`/lib/vendor/hljs/languages/${lang}.min.js`)
           .then((m) => { hljs.registerLanguage(lang, m.default || m); })
           .catch(() => {}),
       )).then(() => hljs);
     })
     .catch((e) => {
-      // CDN unreachable (offline, blocked): code blocks just render
+      // Bundled copy failed to load: code blocks just render
       // unhighlighted rather than failing the note — but silently, so
       // "highlighting stopped working" otherwise has no lead at all.
-      console.warn("[highlight] could not load highlight.js from the CDN; code blocks will render unhighlighted", e);
+      console.warn("[highlight] could not load the bundled highlight.js; code blocks will render unhighlighted", e);
       return null;
     });
   return hljsReady;
@@ -1916,6 +1952,7 @@ function drawTree() {
     onLongPress: (path) => toggleMultiNote(path),
   });
   $("tree-status").textContent = formatTreeStatus(totals);
+  updateOfflineHint();
   updateMultiBar();
 }
 
@@ -1943,13 +1980,14 @@ async function refreshTree() {
 
 /** Full UI refresh: re-fetch the tree and update every sidebar section. */
 // Start/stop the UI plugins, then bring the top bar in line: their buttons
-// are mounted by the plugins, so the saved layout, the Settings > Top bar
+// are built by the host (ui-plugins.js), so the saved layout, the Settings > Top bar
 // list all depend on what is running (#168).
 async function syncPlugins(s) {
   await syncUiPlugins(s, pluginRegistry.list());
+  pluginRegistry.markLoaded(); // saved layout ids of plugins that never came back may now be pruned (#321)
   applyTopbarLayout(getTopbarLayout());
   const tb = $("topbar-settings");
-  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable, isGone: (id) => pluginRegistry.isGone(id) });
 }
 
 function topbarItemAvailable(item) {
@@ -3723,6 +3761,21 @@ async function writePad() {
     const content = editing.mode === "vim" && editing.editor
       ? editing.editor.content
       : $("editbody").value;
+    // Nothing unsaved (a page hide after a save): a pad would come back as an
+    // unsynced local copy on the next start (#342).
+    if (content === editing.lastSaved) {
+      clearPad(editing.path);
+      return;
+    }
+    // An encrypted, locked or excluded note never leaves its text in
+    // localStorage, where it would outlive a sign-out. A notebook not yet
+    // verified still gets a pad (unsaved work wins); the check is retried and
+    // the pad is cleared once a protection is learned.
+    if (padPolicy(slug, editing.path) === "skip") {
+      clearPad(editing.path);
+      return;
+    }
+    retryVerify(slug, editing.path, verifyNotebook);
     localStorage.setItem(padKey(editing.path), JSON.stringify({
       tab: myTab(),
       baseSha: editing.baseSha,
@@ -4228,6 +4281,7 @@ async function actionDeleteNotebook() {
     if (!(await flushSplitOrWarn())) return;
     await notesApi.deleteNotebook(target);
     await dropLocalCopies(target);
+    await purgeOfflineNotebook(target); // the read cache of the service worker (#324)
     toast(`Archived notebook “${target}”.`);
     await refreshNotebookList(null);
   });
@@ -7789,7 +7843,7 @@ function populateTimezoneSelect() {
 function syncSettingsForm() {
   populateTimezoneSelect();
   const tb = $("topbar-settings");
-  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+  if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable, isGone: (id) => pluginRegistry.isGone(id) });
   for (const key of SETTING_KEYS) {
     const el = q(`[data-setting="${key}"]`);
     if (!el) continue;
@@ -9248,7 +9302,6 @@ if ("serviceWorker" in navigator) {
       container: navigator.serviceWorker,
       target: window,
       banner: $("update-banner"),
-      storage: window.sessionStorage,
       isReplaying: () => syncEngine.isReplaying(),
     });
     navigator.serviceWorker.register("/sw.js").then((reg) => swUpdater.watch(reg))
@@ -9316,12 +9369,24 @@ function applyOfflineUI() {
   if (edit) edit.disabled = offline && (!slug || !current || offlineEditBlock(slug, current) !== null);
   updateNetStatus();
   updateOnlineDot();
+  updateOfflineHint();
+}
+
+// Offline, notes behind a lock or encryption are not in the local tree: say so
+// without naming any of them (#341).
+function updateOfflineHint() {
+  const hint = $("tree-offline-hint");
+  if (hint) hint.hidden = !(!isOnline() && slug && listExclusions().some((x) => x.slug === slug));
 }
 
 window.addEventListener("online", () => setOnline(true));
 window.addEventListener("offline", () => setOnline(false));
 onOfflineChange(applyOfflineUI);
-onExclusionChange(() => applyOfflineUI());
+onExclusionChange((c) => {
+  // A scope that turns locked, encrypted or excluded drops its crash pads.
+  if (c?.type === "exclude") clearDraftsIn(c.slug, c.path);
+  applyOfflineUI();
+});
 applyOfflineUI();
 // A periodic heartbeat (#127) catches what the events above can't: the
 // network interface staying up while the server itself is unreachable.

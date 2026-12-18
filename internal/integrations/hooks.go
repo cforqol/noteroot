@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,10 +26,24 @@ type Hook struct {
 
 	mu     sync.Mutex
 	secret string
+
+	now     func() time.Time
+	replayM sync.Mutex
+	seen    map[string]time.Time // signature -> when it can no longer be replayed
 }
 
+const (
+	// TimestampWindow is how far X-Noteroot-Timestamp may be from the
+	// server clock, either way, and how long a signature is remembered.
+	TimestampWindow = 5 * time.Minute
+	// maxSeenSignatures bounds the replay set. When it is full of live
+	// entries a new timestamped delivery is refused rather than
+	// admitted unchecked.
+	maxSeenSignatures = 4096
+)
+
 func newHook(cfg InboundConfig, slug string, store plugins.NoteStore, log *slog.Logger) *Hook {
-	return &Hook{cfg: cfg, slug: slug, store: store, log: log}
+	return &Hook{cfg: cfg, slug: slug, store: store, log: log, now: time.Now, seen: map[string]time.Time{}}
 }
 
 func (h *Hook) setSecret(s string) {
@@ -48,6 +63,16 @@ func (h *Hook) getSecret() string {
 // depth is the X-Noteroot-Depth header (0 when absent — a fresh
 // external sender starts a fresh chain).
 func (h *Hook) Handle(ctx context.Context, body []byte, sig string, depth int) (string, error) {
+	return h.HandleTimestamped(ctx, body, sig, "", depth)
+}
+
+// HandleTimestamped is Handle for a request that may carry
+// X-Noteroot-Timestamp. With a non-empty timestamp the signature is over
+// "<timestamp>.<body>", the timestamp must be within TimestampWindow of
+// the server clock, and the same signature is refused a second time
+// within that window. With none, the body-only signature is checked as
+// before and there is no replay protection.
+func (h *Hook) HandleTimestamped(ctx context.Context, body []byte, sig, timestamp string, depth int) (string, error) {
 	secret := h.getSecret()
 	if secret == "" {
 		// Inert until a secret is set: report not-found so an
@@ -55,8 +80,17 @@ func (h *Hook) Handle(ctx context.Context, body []byte, sig string, depth int) (
 		// typo'd name.
 		return "", ErrHookNotFound
 	}
-	if !Verify(secret, body, sig) {
-		return "", ErrBadSignature
+	if timestamp == "" {
+		if !Verify(secret, body, sig) {
+			return "", ErrBadSignature
+		}
+	} else {
+		if !VerifyTimestamped(secret, timestamp, body, sig) {
+			return "", ErrBadSignature
+		}
+		if err := h.admitTimestamped(timestamp, sig); err != nil {
+			return "", err
+		}
 	}
 	if depth >= platform.DefaultMaxDepth {
 		// The write's event would land past the bus limit: this is
@@ -102,6 +136,37 @@ func (h *Hook) Handle(ctx context.Context, body []byte, sig string, depth int) (
 		return "", err
 	}
 	return h.cfg.Path, nil
+}
+
+// admitTimestamped applies the clock window and the replay set to a
+// delivery whose signature already verified. An unparseable timestamp
+// is ErrBadSignature (it counts toward the throttle); an out-of-window
+// one is ErrStaleTimestamp; a repeat or a full set is ErrReplay.
+func (h *Hook) admitTimestamped(timestamp, sig string) error {
+	secs, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return ErrBadSignature
+	}
+	now := h.now()
+	ts := time.Unix(secs, 0)
+	if d := now.Sub(ts); d > TimestampWindow || d < -TimestampWindow {
+		return ErrStaleTimestamp
+	}
+	h.replayM.Lock()
+	defer h.replayM.Unlock()
+	for k, exp := range h.seen {
+		if !exp.After(now) {
+			delete(h.seen, k)
+		}
+	}
+	if _, dup := h.seen[sig]; dup {
+		return ErrReplay
+	}
+	if len(h.seen) >= maxSeenSignatures {
+		return ErrReplay
+	}
+	h.seen[sig] = ts.Add(TimestampWindow + time.Second)
+	return nil
 }
 
 func isNotFound(err error) bool {

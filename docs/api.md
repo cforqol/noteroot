@@ -182,7 +182,8 @@ bypasses them.
   rename or move, and delete. No server change was needed: a `412` on a
   create-only write or a guarded delete is what the client settles as a
   conflict, and a `404` on a delete or a `409` on a folder create as already
-  done.
+  done. A folder create that meets a file of that name answers `409` with
+  `code: "exists_as_file"` (#334); the client keeps that operation as failed.
 - Replay semantics in short: the key identifies one logical operation, so a
   retry after a lost answer returns the first result (`Idempotent-Replayed:
   true`); a changed request under the same key is `422` (the client then
@@ -219,6 +220,24 @@ archive or a multipart `file` field.
   journal) and the reference is rewritten to the resource link. A reference
   that cannot be resolved is left as written and counted in `skippedRefs`.
 - An existing note is never overwritten: the new note's name gets ` (2)`.
+- Tags of the other application become noteroot tags (#303). For Markdown
+  notes (`.md`, `.markdown`) the frontmatter keys `tags`, `tag`, `keywords`
+  and `labels` (a list, or a text split at commas and white space; a leading
+  `#` is dropped) and the `#hashtags` of the body (not in fenced code or code
+  spans; headings, link anchors and numbers such as `#123` are not tags) are
+  merged, without duplicates (case-insensitive, the first spelling wins, at
+  most 100), into one `tags` list; the alias keys are removed. The rest of the
+  frontmatter keeps its order and comments and the body is not changed. A
+  note whose frontmatter is not valid YAML or not a mapping, and a note
+  without tags, is written as it is. Notes converted from `.txt` or HTML get
+  no tags.
+- Staging (#303): the archive is extracted into a fresh directory of the
+  notebook's `.notebook/.import` folder (outside the vault, mode 0700), which
+  is removed when the request ends; a directory older than a day (a killed
+  request) is removed by the next import. An encrypted notebook stages only
+  in the memory-backed directory used for transforms (`/dev/shm`), so its
+  plaintext never reaches disk; a host without one answers `503` and imports
+  nothing.
 - Attachment name and type (#191): if the archive contains noteroot's
   `resources.json` manifest (written by the zip download below), each
   attachment keeps its original filename and MIME type. Without it the
@@ -234,7 +253,8 @@ archive or a multipart `file` field.
   OS metadata (`__MACOSX`, `.DS_Store`) are ignored; password-protected
   archives are rejected. A bad archive writes nothing.
 - Errors: `400` corrupt, unsafe, encrypted or no notes found; `413` too
-  large; `415` unsupported type; plus `423`/`507` as elsewhere.
+  large; `415` unsupported type; `503` an encrypted notebook on a host without
+  a memory-backed temporary directory; plus `423`/`507` as elsewhere.
 
 ## Zip download of notes (browser API)
 
@@ -440,6 +460,14 @@ is never a service credential. Every route above answers `423 Locked`
 (`{"error":"locked","path":...}`) for locked content, or leaves it out of
 the response. `internal/httpapi/api_lock_audit_test.go` asserts this for
 every route in the table with a token holding every scope.
+
+Offline cache header: a response carrying content from behind an opened
+content lock, or any note-content `GET /n/{slug}/...` read (note, raw, tree,
+tags, search, resources, trash, export) from a notebook with encryption at rest
+enabled (unlocked or not, #324), has `X-Noteroot-Offline-Cache: deny`. The
+encryption status routes carry no note content and do not set it, and neither
+do the bearer routes under `/api/v1/n/...` (browsers do not cache them). The
+browser's service worker and local store never keep a response marked this way.
 
 ## Encrypted notebooks
 
@@ -674,7 +702,7 @@ Browser API (needs a signed-in person). Credentials are never sent: the candidat
 - Start-check refusals (`423`, codes `store_mismatch`, `marker_missing`, `marker_corrupt`, `marker_unsupported`) now also carry `"options":["migrate","start_fresh","attach"]` and `"change":"/api/v1/storage/change"`.
 - **Migrate (#253, ADR 0007)** copies the whole store to a new, empty location. It is available only when the target is empty (`state` `empty`) and the current location holds this server's own store (its marker matches the remembered store id); otherwise the option carries a `reason`, and a confirm answers `409 migrate_unavailable` (`409 migration_exists` when one is already recorded, `409 change_pending` when a change is queued).
   - The plan counts every object under the store id, every legacy bare-sha attachment blob and a scoped copy of each legacy blob a notebook references: `objects`, `bytes`, `notebooks`, `estimateSeconds` (a rough guide).
-  - The copy runs in the background under a **new store id**. Each object is written, read back from the destination and compared (size and sha256) with the source; a mismatch is `verify`. Transient failures are retried 3 times. After the last object the source and destination listings are reconciled (objects shipped to the source meanwhile are carried over), then the destination marker is written last and only then is the switch queued in `s3-pending.json` (choice `migrate`).
+  - The copy runs in the background under a **new store id**. Each object is written, read back from the destination and compared (size and sha256) with the source; a mismatch is `verify`. Transient failures are retried 3 times. After the last object the source and destination listings are reconciled (objects shipped to the source meanwhile are carried over; an object whose modification time is within 15 minutes of the local start time, the allowance for a store clock that lags, is compared by sha256 with its copy and copied again when they differ, so a same-size change made during the copy is never missed), then the destination marker is written last and only then is the switch queued in `s3-pending.json` (choice `migrate`).
   - Progress is recorded after every verified object in `s3-migration.json` in the data directory (plan, unit, cursor, counts, `state` `running`, `failed` or `complete`). A killed server resumes at the next start without copying a verified object again. Confirming `migrate` for the same location after a `failed` state resumes it.
   - **Writes are paused.** While a migration is recorded every write (any method but GET, HEAD, OPTIONS) answers `423` with `code`, a `migration` object (`state`, `objects`, `bytes`, `totalObjects`, `totalBytes`, `unit`, `units`, `reason` on failure), `"change"` and `Retry-After: 30`: `storage_migrating` while it runs, `storage_migration_failed` after a failure (reasons such as `verify`, `source_changed`, `timeout`, `access_denied`, `unavailable`, `not_configured`), `storage_migrated_restart` once it is complete. Exempt: the `storage` routes, the `auth` routes and the notebook encryption and content-lock unlock/lock routes. Reads keep working.
   - The owner then restarts onto the new location (`config.Load` applies the queued change and removes `s3-migration.json`) or cancels with `DELETE` on the change route, which stops the copy and lifts the pause; what was copied stays at the destination.
@@ -762,6 +790,53 @@ The response holds no bucket, endpoint, key, URL or remote error text. See
 [architecture.md](architecture.md) §11 for retention and the key layout. Not
 done: restoring a backup from S3 (the drill can check the offsite copy, see
 above, but nothing is restored into the notebook), a status in `/readyz`, and shipping of manual backups.
+
+## Inbound webhooks
+
+The hook route (`POST` on the `/hooks/` path, slug then hook name) writes the
+request body to the hook's note (configured in `.notebook/hooks/<name>.toml`).
+It has no session or token; the HMAC-SHA256 signature, made with the hook's
+secret, is the authentication.
+
+| Header | Meaning |
+|---|---|
+| `X-Noteroot-Signature` | `sha256=<hex>` HMAC of the body, or of `<timestamp>.<body>` when `X-Noteroot-Timestamp` is sent |
+| `X-Noteroot-Timestamp` | optional, unix seconds (decimal). Enables replay protection |
+| `X-Hub-Signature-256` | GitHub-style `sha256=<hex>` HMAC of the body only. Used when `X-Noteroot-Signature` is absent; a timestamp header is ignored with it |
+| `X-Noteroot-Depth` | optional hop count of the event chain (default 0) |
+
+With a timestamp, the signed message is the timestamp exactly as sent, a dot,
+then the raw body bytes. The timestamp must be within 5 minutes of the server
+clock, and the same signature is refused as a replay for as long as it could
+still be valid (a bounded in-memory set, cleared on restart). Without a
+timestamp the body-only form works as before and a captured request can be
+replayed; that is an accepted limit for senders that cannot add a header (see
+[threat-model.md](threat-model.md)).
+
+```sh
+ts=$(date +%s)
+sig=$(printf '%s.' "$ts" | cat - note.txt \
+  | openssl dgst -sha256 -hmac "$HOOK_SECRET" -hex | sed 's/^.* //')
+curl -X POST --data-binary @note.txt \
+  -H "X-Noteroot-Timestamp: $ts" -H "X-Noteroot-Signature: sha256=$sig" \
+  "https://notes.example/hooks/work/inbox"
+```
+
+Answers: `200` written (`{"ok": true, "path": "..."}`); `401` bad or missing
+signature, timestamp outside the window, malformed timestamp or a replay (one
+answer for all of them); `404` unknown notebook, unknown hook or a hook with
+no secret yet (indistinguishable); `409` event chain depth exceeded; `413` body
+over 1 MiB; `429` with `Retry-After` after 10 bad-signature answers within a
+minute from the same client address on the same hook. The `429` check runs
+before the signature is verified, so a throttled client is refused even with a
+correct signature; successful deliveries do not count. Replays and
+out-of-window timestamps answer `401` too but do not count toward the
+throttle; only signature mismatches and unparseable timestamps do. The budget
+is shared by all clients behind one address (NAT, a proxy not configured as
+trusted, an IPv6 /64) and resets after a minute. The replay set is capped at
+4096 entries per hook: when it is full of live entries, timestamped deliveries
+get `401` until old ones expire (5 minutes). That cap is unreachable below
+about 13 deliveries per second sustained.
 
 ## Credentials at rest
 

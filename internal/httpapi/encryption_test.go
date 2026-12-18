@@ -614,3 +614,26 @@ func TestEncryption_attachmentsEndToEnd(t *testing.T) {
 		t.Fatal("attachment not restored to plaintext")
 	}
 }
+
+// An unlocked encrypted notebook's plaintext must not stay in the browser's
+// Cache Storage (#324): every read carries the offline deny header; a plain
+// notebook's reads do not.
+func TestEncryption_readsDenyOfflineCache(t *testing.T) {
+	srv := encServer(t, map[string]string{"a.md": "# a\n"})
+	get := func(target string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		return rec
+	}
+	for _, target := range []string{"/n/work/note?path=a.md", "/n/work/tree"} {
+		if rec := get(target); rec.Code != http.StatusOK || rec.Header().Get("X-Noteroot-Offline-Cache") != "" {
+			t.Fatalf("plain %s: %d, header %q", target, rec.Code, rec.Header().Get("X-Noteroot-Offline-Cache"))
+		}
+	}
+	enableEnc(t, srv)
+	for _, target := range []string{"/n/work/note?path=a.md", "/n/work/raw?path=a.md", "/n/work/tree", "/n/work/resources", "/n/work/tags", "/n/work/search?q=a"} {
+		if rec := get(target); rec.Header().Get("X-Noteroot-Offline-Cache") != "deny" {
+			t.Fatalf("encrypted %s: %d, header %q; want deny", target, rec.Code, rec.Header().Get("X-Noteroot-Offline-Cache"))
+		}
+	}
+}

@@ -23,6 +23,10 @@
  * Top bar items come from the contract: registering adds the item to the
  * top bar registry through the `topbar` adapter, unregistering removes it.
  * Nothing is logged beyond the plugin id and the reason.
+ *
+ * The host builds and removes the top bar button itself from `topbarItem`
+ * (ui-plugins.js) and passes the plugin a `host` as init's second argument:
+ * `host.onClick(fn)` and `host.setRunning(bool)`. Plugins do not touch the header.
  */
 
 export const CONTRIBUTION_TYPES = ['topbarItem', 'panel', 'floatingWidget'];
@@ -69,6 +73,8 @@ export function validateManifest(p) {
  */
 export function createRegistry({ log = console, topbar, onChange } = {}) {
   const plugins = new Map(); // id -> plugin
+  const seenItems = new Set(); // every top bar item id registered so far, kept after unregister
+  let loaded = false;
 
   function reject(p, reason) {
     log.warn('[plugin-registry] manifest rejected', { id: isObject(p) ? String(p.id) : undefined, reason });
@@ -82,6 +88,7 @@ export function createRegistry({ log = console, topbar, onChange } = {}) {
     const item = plugin.contributes.topbarItem;
     if (item && topbar && !topbar.add(item)) return reject(plugin, 'the top bar item id is already in use');
     plugins.set(plugin.id, plugin);
+    if (item) seenItems.add(item.id);
     onChange?.({ type: 'register', id: plugin.id });
     return { ok: true };
   }
@@ -102,6 +109,14 @@ export function createRegistry({ log = console, topbar, onChange } = {}) {
     unregister,
     get: (id) => plugins.get(id),
     list: () => [...plugins.values()],
+    /** The host calls this once every enabled plugin has been started. */
+    markLoaded() { loaded = true; },
+    /**
+     * True when the saved layout id `itemId` belongs to a plugin that is gone for
+     * good (#321): loading has finished and no plugin registered in this session
+     * ever contributed that id. A plugin that is merely unregistered is not gone.
+     */
+    isGone: (itemId) => loaded && !seenItems.has(itemId),
     /** The plugin that contributes the top bar item `itemId`, or undefined. */
     pluginForTopbarItem: (itemId) => [...plugins.values()].find((p) => p.contributes.topbarItem?.id === itemId),
   };

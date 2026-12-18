@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { installGlobalErrorLogging, describeError, serverReporter } from '../../lib/error-log.js';
+import { installGlobalErrorLogging, describeError, serverReporter, redactReport } from '../../lib/error-log.js';
 
 describe('describeError', () => {
   test('uses stack for Errors, message otherwise', () => {
@@ -128,7 +128,14 @@ describe('reporting to the server', () => {
     expect(init.headers['Content-Type']).toBe('application/json');
     expect(init.keepalive).toBe(true);
     const body = JSON.parse(init.body);
-    expect(body).toEqual({ kind: 'error', message: 'x'.repeat(2000), page: '/n/work/' });
+    expect(body).toEqual({ kind: 'error', message: 'x'.repeat(200), page: '/n/work/' });
+  });
+
+  test('serverReporter sends no query strings, note paths or stack lines', () => {
+    const fetchImpl = jest.fn(() => Promise.resolve({ ok: true }));
+    serverReporter(fetchImpl)('error', 'TypeError: bad (https://h/app.js?path=secret/note.md&x=1)\n    at f (https://h/n/a?path=other.md:1:2)');
+    const { message } = JSON.parse(fetchImpl.mock.calls[0][1].body);
+    expect(message).toBe('TypeError: bad (https://h/app.js');
   });
 
   test('serverReporter defaults to the current page path', () => {
@@ -161,5 +168,20 @@ describe('reporting to the server', () => {
       serverReporter()('error', 'm');
       expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     } finally { globalThis.fetch = orig; }
+  });
+});
+
+describe('redactReport', () => {
+  test('keeps the first line, drops query strings and what follows path=', () => {
+    expect(redactReport('Error: x\n  at y')).toBe('Error: x');
+    expect(redactReport('fetch /n/w/note?path=a/b.md&v=2 failed')).toBe('fetch /n/w/note');
+    expect(redactReport('GET /n/w/note?v=2 failed')).toBe('GET /n/w/note failed');
+    expect(redactReport('failed to open path=notes/private.md and more')).toBe('failed to open path=');
+    expect(redactReport('see https://h/x?token=1#frag ok')).toBe('see https://h/x#frag ok');
+  });
+  test('clips to 200 characters and tolerates non-strings', () => {
+    expect(redactReport('y'.repeat(500))).toHaveLength(200);
+    expect(redactReport(undefined)).toBe('');
+    expect(redactReport(42)).toBe('42');
   });
 });

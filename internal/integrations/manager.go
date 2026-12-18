@@ -27,6 +27,8 @@ type Manager struct {
 	log      *slog.Logger
 	newStore func(slug string) plugins.NoteStore
 
+	hookFails *failureThrottle
+
 	mu     sync.Mutex
 	nbs    map[string]*notebookRuntime
 	closed bool
@@ -57,7 +59,8 @@ func (rt *notebookRuntime) close() {
 // NewManager wires a Manager whose note capability (used by inbound
 // hooks) is provided by the caller.
 func NewManager(log *slog.Logger, newStore func(slug string) plugins.NoteStore) *Manager {
-	return &Manager{log: log, newStore: newStore, nbs: map[string]*notebookRuntime{}}
+	return &Manager{log: log, newStore: newStore, nbs: map[string]*notebookRuntime{},
+		hookFails: newFailureThrottle(HookFailuresPerMinute, HookFailureWindow)}
 }
 
 // Ensure loads a notebook's integrations once. Idempotent; call at
@@ -346,6 +349,12 @@ func (m *Manager) SetInSecret(ctx context.Context, slug, name, secret string) er
 
 // Handle verifies and applies one inbound webhook delivery.
 func (m *Manager) Handle(ctx context.Context, slug, name string, body []byte, sig string, depth int) (string, error) {
+	return m.HandleTimestamped(ctx, slug, name, body, sig, "", depth)
+}
+
+// HandleTimestamped is Handle for a delivery that carries
+// X-Noteroot-Timestamp (see Hook.HandleTimestamped).
+func (m *Manager) HandleTimestamped(ctx context.Context, slug, name string, body []byte, sig, timestamp string, depth int) (string, error) {
 	m.mu.Lock()
 	rt := m.nbs[slug]
 	m.mu.Unlock()
@@ -356,7 +365,7 @@ func (m *Manager) Handle(ctx context.Context, slug, name string, body []byte, si
 	if !ok {
 		return "", ErrHookNotFound
 	}
-	return h.Handle(ctx, body, sig, depth)
+	return h.HandleTimestamped(ctx, body, sig, timestamp, depth)
 }
 
 // Close stops every notebook's runtime. Safe to call twice.

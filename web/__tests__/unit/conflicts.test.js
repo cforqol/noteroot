@@ -147,10 +147,11 @@ describe('the resolution API', () => {
     expect(save).toHaveBeenCalledWith('nb', 'a.md', 'local', { baseSha: 'cur', force: false, queueOffline: false });
   });
 
-  test('useLocal with a remote that has no sha forces the overwrite the user confirmed', async () => {
-    const { api, save } = setup([entryOf({ remoteSha: null })], { read: async () => ({ text: 'r', sha: null }) });
-    await api.useLocal('c1', { confirmed: true });
-    expect(save).toHaveBeenCalledWith('nb', 'a.md', 'local', { baseSha: null, force: true, queueOffline: false });
+  test.each([null, '', undefined])('useLocal refuses, never forces, when an existing remote has no sha (%p)', async (sha) => {
+    const { api, save, store } = setup([entryOf({ remoteSha: null })], { read: async () => ({ text: 'r', sha }) });
+    await expect(api.useLocal('c1', { confirmed: true })).rejects.toMatchObject({ code: 'no-remote-sha' });
+    expect(save).not.toHaveBeenCalled();
+    expect(store.items.size).toBe(1);
   });
 
   test('useLocal on a remote that is gone creates the note again, create-only', async () => {
@@ -182,11 +183,11 @@ describe('the resolution API', () => {
     expect(save).toHaveBeenLastCalledWith('nb', 'a.md', 'local', { baseSha: 'r2', force: false, queueOffline: false });
   });
 
-  test('a remote that vanished after the entry was recorded clears the recorded sha; a failed re-read keeps the entry as it was', async () => {
+  test('a remote that vanished after the entry was recorded clears the recorded sha and the stale text; a failed re-read keeps the entry as it was', async () => {
     const a = setup([entryOf()], { read: async () => { throw httpError(404); } });
     a.save.mockRejectedValueOnce(httpError(412));
     await expect(a.api.useLocal('c1', { confirmed: true })).rejects.toMatchObject({ code: 'remote-changed' });
-    expect(a.store.items.get('c1')).toMatchObject({ remoteSha: null, remoteText: 'remote' });
+    expect(a.store.items.get('c1')).toMatchObject({ remoteSha: null, remoteText: undefined });
     const b = setup([entryOf()], { read: async () => { throw httpError(500); } });
     b.save.mockRejectedValueOnce(httpError(412));
     await expect(b.api.useLocal('c1', { confirmed: true })).rejects.toMatchObject({ code: 'remote-changed' });
@@ -261,11 +262,33 @@ describe('the resolution API', () => {
     b.remove.mockRejectedValueOnce(httpError(412));
     await expect(b.api.deleteAnyway('c1', { confirmed: true })).rejects.toMatchObject({ code: 'remote-changed', status: 412 });
     expect(b.store.items.get('c1')).toMatchObject({ remoteSha: 'r9', remoteText: 'changed' });
-    // Without a recorded sha the delete guards with the note's current one.
+    // Without a recorded sha the delete guards with the note's current one (#330).
     const c = setup([del({ remoteSha: null })]);
     await c.api.deleteAnyway('c1', { confirmed: true });
-    expect(c.remove).toHaveBeenCalledWith('nb', 'a.md', undefined, { queueOffline: false });
+    expect(c.remove).toHaveBeenCalledWith('nb', 'a.md', undefined, { queueOffline: false, baseSha: 'cur' });
     expect(c.store.items.size).toBe(0);
+  });
+
+  test.each([null, '', undefined])('deleteAnyway refuses, never deletes unguarded, when an existing remote has no sha (%p)', async (sha) => {
+    const { api, remove, store } = setup([entryOf({ kind: 'delete-edit', copyPath: undefined, remoteSha: null })], { read: async () => ({ text: 'r', sha }) });
+    await expect(api.deleteAnyway('c1', { confirmed: true })).rejects.toMatchObject({ code: 'no-remote-sha' });
+    expect(remove).not.toHaveBeenCalled();
+    expect(store.items.size).toBe(1);
+  });
+
+  test('deleteAnyway on an entry without a sha whose note is gone deletes nothing and clears the entry', async () => {
+    const { api, remove, store } = setup([entryOf({ kind: 'delete-edit', copyPath: undefined, remoteSha: null })], { read: async () => { throw httpError(404); } });
+    await api.deleteAnyway('c1', { confirmed: true });
+    expect(remove).not.toHaveBeenCalled();
+    expect(store.items.size).toBe(0);
+  });
+
+  test('a remote that vanished after the entry was recorded drops the stale remote text (#330)', async () => {
+    const { api, store, remove } = setup([entryOf({ kind: 'delete-edit', copyPath: undefined, remoteText: 'old' })], { read: async () => { throw httpError(404); } });
+    remove.mockRejectedValueOnce(httpError(412));
+    await expect(api.deleteAnyway('c1', { confirmed: true })).rejects.toMatchObject({ code: 'remote-changed' });
+    expect(store.items.get('c1').remoteSha).toBeNull();
+    expect(store.items.get('c1').remoteText).toBeUndefined();
   });
 
   test('dismiss clears an entry whose copy exists, and a delete conflict (keep); never an entry without its copy', async () => {

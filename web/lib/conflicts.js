@@ -120,7 +120,7 @@ export function createConflictApi({
   // A remote that is gone (404) is not an error here: the text is written as a new note.
   async function currentRemoteSha(slug, path) {
     try {
-      return (await read(slug, path, undefined, { preferLocal: false })).sha;
+      return (await read(slug, path, undefined, { preferLocal: false })).sha ?? null;
     } catch (e) {
       if (e?.status === 404) return undefined;
       throw e;
@@ -137,7 +137,8 @@ export function createConflictApi({
       fields.remoteSha = now.sha;
       fields.remoteText = now.text;
     } catch (e) {
-      if (e?.status === 404) fields.remoteSha = null;
+      // Gone: the text kept from before is stale, so it is dropped (#330).
+      if (e?.status === 404) Object.assign(fields, { remoteSha: null, remoteText: undefined });
     }
     await s.updateConflict(entry.id, fields);
     target.dispatchEvent(new CustomEvent(CONFLICTS_CHANGED_EVENT, { detail: { count: await s.countConflicts() } }));
@@ -185,7 +186,11 @@ export function createConflictApi({
       // The guard is the version the entry was recorded against, not whatever
       // is there at click time; an entry without one reads the current sha.
       const sha = entry.remoteSha || await currentRemoteSha(entry.slug, entry.path);
-      const opts = sha === undefined ? { createOnly: true } : { baseSha: sha, force: !sha };
+      // undefined = the remote is gone (404); any other missing sha is refused, never forced.
+      if (sha !== undefined && !sha) {
+        throw new ConflictError('The server note has no version to guard the overwrite. Reload and try again.', 'no-remote-sha');
+      }
+      const opts = sha === undefined ? { createOnly: true } : { baseSha: sha, force: false };
       await guarded(s, entry, () => save(entry.slug, entry.path, entry.localText, { ...opts, queueOffline: false }));
       await finish(s, entry, 'use-local');
     },
@@ -215,10 +220,18 @@ export function createConflictApi({
       const s = await store();
       const entry = await need(s, id);
       if (entry.kind !== 'delete-edit') throw new ConflictError('Only a delete conflict can delete the note.', 'not-applicable');
-      try {
-        await guarded(s, entry, () => remove(entry.slug, entry.path, undefined, { queueOffline: false, ...(entry.remoteSha ? { baseSha: entry.remoteSha } : {}) }));
-      } catch (e) {
-        if (e?.status !== 404) throw e;
+      // Guarded like useLocal: an entry without a sha reads the current one first (#330).
+      const sha = entry.remoteSha || await currentRemoteSha(entry.slug, entry.path);
+      if (sha !== undefined && !sha) {
+        throw new ConflictError('The server note has no version to guard the delete. Reload and try again.', 'no-remote-sha');
+      }
+      // undefined: the note is gone already, nothing to delete.
+      if (sha !== undefined) {
+        try {
+          await guarded(s, entry, () => remove(entry.slug, entry.path, undefined, { queueOffline: false, baseSha: sha }));
+        } catch (e) {
+          if (e?.status !== 404) throw e;
+        }
       }
       await finish(s, entry, 'delete-anyway');
     },

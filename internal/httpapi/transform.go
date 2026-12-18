@@ -155,7 +155,7 @@ func (s *Server) thumbResource(w http.ResponseWriter, r *http.Request) {
 	// (reclaimed by an older sweep, or a vault restored without its
 	// store), and a picture must keep rendering in read mode.
 	if b, ok := readTransformCache(cacheDir, cache, cacheKey); ok {
-		writeTransformed(w, b, cache, true)
+		s.writeTransformed(w, r, nb, b, cache, true)
 		return
 	}
 
@@ -242,14 +242,16 @@ func (s *Server) thumbResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeTransformed(w, out, cache, hit)
+	s.writeTransformed(w, r, nb, out, cache, hit)
 }
 
 // writeTransformed writes a cached-or-fresh JPEG transform.
-func writeTransformed(w http.ResponseWriter, body []byte, cache string, hit bool) {
+func (s *Server) writeTransformed(w http.ResponseWriter, r *http.Request, nb *notebooks.Notebook, body []byte, cache string, hit bool) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("ETag", `"`+cache+`"`)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", s.resourceCacheControl(r, nb, "private, max-age=86400"))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	if hit {
 		w.Header().Set("X-Cache", "HIT")
 	} else {

@@ -5,15 +5,15 @@ import { jest } from '@jest/globals';
 import { createSyncEngine } from '../../lib/sync-engine.js';
 import { LOCK_NAME } from '../../lib/sync-lock.js';
 import { createClock, createFakeLocks, createFakeBus, createMemStore } from '../mocks/fake-tabs.js';
-import { createSwUpdater, RELOAD_STAMP_KEY, NOTICE_TEXT, PENDING_TEXT } from '../../lib/sw-update.js';
+import { createSwUpdater, NOTICE_TEXT, PENDING_TEXT } from '../../lib/sw-update.js';
 
 function fakeWorker(state = 'installed') {
   const t = new EventTarget();
   return Object.assign(t, { state, postMessage: jest.fn() });
 }
-function fakeReg({ waiting = null } = {}) {
+function fakeReg({ waiting = null, installing = null, active = null } = {}) {
   const t = new EventTarget();
-  return Object.assign(t, { waiting, installing: null });
+  return Object.assign(t, { waiting, installing, active });
 }
 function fakeContainer(controller = {}) {
   return Object.assign(new EventTarget(), { controller });
@@ -23,10 +23,6 @@ function bannerEl() {
   el.hidden = true;
   el.innerHTML = '<span data-update-text></span><button data-update-reload>Reload</button><button data-update-dismiss>Dismiss</button>';
   return el;
-}
-function memStorage() {
-  const m = new Map();
-  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) };
 }
 
 let target;
@@ -74,11 +70,52 @@ describe('waiting worker', () => {
     expect(u.acceptUpdate()).toBe(false);
   });
 
-  test('a waiting worker with no controller (first install) is ignored', () => {
+  test('a waiting worker with no controller and no active worker (first install) is ignored', () => {
     const w = fakeWorker();
     const u = createSwUpdater({ container: fakeContainer(null), target });
     u.watch(fakeReg({ waiting: w }));
     expect(w.postMessage).not.toHaveBeenCalled();
+    expect(waitingEvents).toEqual([]);
+  });
+
+  test('a hard-reloaded page (no controller, active worker) activates the waiting worker; no notice, no reload (QA-1.5)', () => {
+    const w = fakeWorker();
+    const container = fakeContainer(null);
+    const banner = bannerEl();
+    const reload = jest.fn();
+    const u = createSwUpdater({ container, target, banner, reload });
+    u.watch(fakeReg({ waiting: w, active: fakeWorker('activated') }));
+    expect(w.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+    container.dispatchEvent(new Event('controllerchange'));
+    expect(banner.hidden).toBe(true);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  test('a hard-reloaded page still holds the waiting worker while a replay runs', () => {
+    const w = fakeWorker();
+    const u = createSwUpdater({ container: fakeContainer(null), target, isReplaying: () => true });
+    u.watch(fakeReg({ waiting: w, active: fakeWorker('activated') }));
+    expect(w.postMessage).not.toHaveBeenCalled();
+    expect(u.hasWaiting()).toBe(true);
+  });
+
+  test('a worker already installing at registration time is handled like a later updatefound (QA-1.4)', () => {
+    const installing = fakeWorker('installing');
+    const u = make({ isReplaying: () => true });
+    u.watch(fakeReg({ installing }));
+    expect(waitingEvents).toEqual([]);
+    installing.state = 'installed';
+    installing.dispatchEvent(new Event('statechange'));
+    expect(waitingEvents).toEqual([{ replaying: true }]);
+    expect(u.hasWaiting()).toBe(true);
+  });
+
+  test('an installing worker of a first install (no controller, no active worker) is ignored', () => {
+    const installing = fakeWorker('installing');
+    const u = createSwUpdater({ container: fakeContainer(null), target });
+    u.watch(fakeReg({ installing }));
+    installing.state = 'installed';
+    installing.dispatchEvent(new Event('statechange'));
     expect(waitingEvents).toEqual([]);
   });
 
@@ -128,18 +165,16 @@ describe('takeover notice', () => {
     expect(banner.hidden).toBe(true);
   });
 
-  test('Reload reloads once and stamps the session', () => {
+  test('Reload reloads once', () => {
     const container = fakeContainer();
     const banner = bannerEl();
     const reload = jest.fn();
-    const storage = memStorage();
-    make({ container, banner, reload, storage, now: () => 1000 });
+    make({ container, banner, reload });
     container.dispatchEvent(new Event('controllerchange'));
     const btn = banner.querySelector('[data-update-reload]');
     btn.click();
     btn.click();
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(storage.getItem(RELOAD_STAMP_KEY)).toBe('1000');
   });
 
   test('the first install claiming the page shows no notice', () => {
@@ -150,30 +185,20 @@ describe('takeover notice', () => {
     expect(banner.hidden).toBe(true);
   });
 
-  test('a takeover right after our own reload shows no notice (no reload loop); an old stamp does', () => {
+  test('a takeover after our own reload still shows the notice (the old stamp guard is gone, #325 QA-1.7)', () => {
     const banner = bannerEl();
     const container = fakeContainer();
-    const storage = memStorage();
-    storage.setItem(RELOAD_STAMP_KEY, '1000');
-    let t = 2000;
-    make({ container, banner, storage, now: () => t });
-    container.dispatchEvent(new Event('controllerchange'));
-    expect(banner.hidden).toBe(true);
-    t = 60000;
-    container.dispatchEvent(new Event('controllerchange'));
-    expect(banner.hidden).toBe(false);
-  });
-
-  test('a throwing or missing storage never blocks the notice or the reload', () => {
-    const container = fakeContainer();
-    const banner = bannerEl();
     const reload = jest.fn();
-    const storage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
-    make({ container, banner, reload, storage });
+    make({ container, banner, reload });
     container.dispatchEvent(new Event('controllerchange'));
-    expect(banner.hidden).toBe(false);
     banner.querySelector('[data-update-reload]').click();
-    expect(reload).toHaveBeenCalled();
+    banner.hidden = true;
+    // A page that reloaded is a new updater; one more takeover in it is a new update.
+    const banner2 = bannerEl();
+    const container2 = fakeContainer();
+    make({ container: container2, banner: banner2, reload });
+    container2.dispatchEvent(new Event('controllerchange'));
+    expect(banner2.hidden).toBe(false);
   });
 
   test('no banner element, or one without text: takeover is silent and safe; reload defaults to location.reload', () => {

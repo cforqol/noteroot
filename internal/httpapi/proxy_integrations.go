@@ -188,6 +188,7 @@ func (s *Server) uploadToSlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxSlinkBody+(1<<20))
 	if err := r.ParseMultipartForm(maxSlinkBody); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "multipart parse failed"})
 		return

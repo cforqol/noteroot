@@ -28,6 +28,10 @@ async function failure(r) {
   }
   const err = new Error(data.error || r.statusText || `request failed (${r.status})`);
   err.status = r.status;
+  // An answer that is not the API's JSON came from something in front of it (a
+  // proxy): a 404 of that kind says nothing about the note (#327 QA).
+  const type = r.headers?.get?.('Content-Type') || '';
+  if (type && !/json/i.test(type)) err.nonApi = true;
   err.currentSha = data.currentSha;
   err.code = data.code;
   const retryAfter = r.headers?.get?.('Retry-After');
@@ -50,13 +54,18 @@ export class AuthRequiredError extends Error {
 }
 
 // Whether an answer to a replayed write came from a login wall rather than
-// the API. 429 and 5xx are the server (or a proxy) failing, not signing in.
+// the API: a redirect, a 401, a 2xx login page, or a 403 page that is not the
+// API's JSON (an auth proxy in front of the server). Any other refusal (413,
+// 404, 400, 429, 5xx) is the server or a proxy answering, an HTML body or not;
+// it is a failure of that operation, not a sign-in request (#327).
 function loginWall(r) {
   if (r.type === 'opaqueredirect' || r.redirected) return 'redirect';
   if (r.status === 401) return 'unauthorized';
-  if (r.status === 429 || r.status >= 500) return null;
   const type = r.headers?.get?.('Content-Type') || '';
-  return type && !/json/i.test(type) ? 'not-json' : null;
+  const notJson = !!type && !/json/i.test(type);
+  if (r.status === 403) return notJson ? 'forbidden-page' : null;
+  if (!r.ok) return null;
+  return notJson ? 'not-json' : null;
 }
 
 /**
@@ -83,7 +92,7 @@ function loginWall(r) {
  */
 async function request(method, url, {
   body, headers = {}, offlineCache = false, replay = false, onNetworkError,
-} = {}, fetchImpl = globalThis.fetch) {
+}, fetchImpl = globalThis.fetch) {
   if (method !== 'GET' && !isOnline()) throw new OfflineError();
   const init = { method, headers: { Accept: 'application/json', ...headers } };
   if (body !== undefined) init.body = body;

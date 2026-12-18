@@ -119,8 +119,8 @@ records carry `slug`, `dirty` and `updatedAt` in clear and `path`, `content`,
 `baseSha`, `tempId` and `serverId` in the sealed payload; the outbox keeps
 `type`, `slug`, `state`, `attempts`, `nextAttemptAt` and `createdAt` in clear
 and `path`, `newPath`, `tempId`, `serverId`, `folder`, `baseSha`,
-`createOnly` and `lastError` sealed (`serverId` and `folder` arrived with
-#152). `baseContent` is not created (see Conflict handling), and `meta`
+`createOnly`, `lastError` and, since #316, `baseContent` sealed (`serverId` and `folder` arrived with
+#152). The `notes` record has no `baseContent` (see Conflict handling), and `meta`
 holds only `schemaVersion`; the wrapped key record and per-device counters
 arrive with #158.
 
@@ -143,8 +143,9 @@ Rules:
 - **Quota and unavailability.** A write to the stores is one IndexedDB
   transaction, so a `QuotaExceededError` leaves nothing partial; it surfaces
   as a typed error and the editor keeps the text in memory. Dirty copies and
-  outbox records are never evicted automatically. Clean cached copies may be
-  evicted (least recently used) and are covered by Settings → Offline →
+  outbox records are never evicted automatically. Clean cached copies are not evicted
+  automatically either (no LRU, #324); they stay until sign-out, a lock,
+  encryption, a notebook delete or Settings → Offline →
   Clear cache (the button is from #118, the size readout from #126). Today it
   only deletes the Cache Storage copy; extending it to the local store is new
   design here: it keeps unsynced changes unless the user confirms.
@@ -169,6 +170,12 @@ double delivery (a leader dying mid-request, a fallback election race) is
 harmless. Local writes from several tabs are IndexedDB transactions on the
 same records; the editor tab compares the record's `updatedAt` before
 overwriting it.
+
+Two tabs can each queue a create of the same path: the write queue is per
+connection, so neither sees the other's operation. That is accepted (#317):
+the first create to reach the server wins, the second gets a 412 on replay and
+is settled by the sync engine as a create-create conflict (a conflict copy,
+see Conflict handling), never as an overwrite.
 
 ### Sync engine rules (#153)
 
@@ -229,6 +236,24 @@ deferred to a version after the offline epic ships; when it is built, a small
 in-house diff3 (no new dependency) is preferred over a library. If the owner
 picks otherwise, only this section and the `baseContent` field change.
 
+**Update (0.5.0, #316): option 3 is built.** A queued `update` keeps
+`baseContent`, the text of its `baseSha`, in the sealed operation payload, but
+only when the local copy it replaces is clean and at exactly that version
+(otherwise there is no base). It is not stored on the `notes` record, so the
+note schema did not change. On a 412 for an edit with a base, the engine reads
+the remote text and runs the in-house line merge (`web/lib/merge3.js`, no
+dependency). When the two sides changed different parts of the base it sends
+the merged text with `If-Match` set to the remote version and the key
+`<opId>:merge`, the local copy becomes the merged text (clean), and
+`nr:note-merged` fires (the app shows a notice). Anything else, meaning changes
+that overlap or touch (a single unchanged line between them is enough), no
+base, a text too large to compare (about 4 million line pairs), a remote that
+changes again (412 or 404 on the merged send) or a remote without a version,
+takes the conflict copy path unchanged, so nothing is lost. A transient
+failure of the merged send leaves the edit queued and it is merged again on the
+retry. Later queued updates of the same note lose their `baseContent` when
+their `baseSha` moves forward.
+
 **Resolution UI (v1).** Each conflict has an entry in the pending-conflicts
 list with a read-only two-pane view (remote | local). Actions:
 
@@ -247,7 +272,7 @@ row: no text from either side is dropped without an explicit user choice):
 
 | Collision | Replay sees | Outcome (provisional) |
 | --- | --- | --- |
-| edit-edit | 412 `currentSha` on update | Remote stays. Local text saved as a conflict copy next to it. A conflict entry records both and shows in the pending list. With diff3 adopted: merge first, copy on overlap or missing base. |
+| edit-edit | 412 `currentSha` on update | Remote stays. Local text saved as a conflict copy next to it. A conflict entry records both and shows in the pending list. Since #316: merge first (`merge3.js`), copy on overlap or missing base. |
 | edit-delete (local edit, remote deleted) | 404 / note in trash | Local text recreated as a new note (conflict copy name if the path is taken); the user is told. |
 | delete-edit (local delete, remote changed) | 412 on guarded delete | The delete is **not** applied. The note stays; a conflict entry asks "delete anyway" or "keep". |
 | rename-edit (local edit, remote renamed) | 404 on the old path | Treated like edit-delete: the local text is saved as a conflict copy at the original path's name. No id-following in v1 (provisional, #175). |
@@ -344,8 +369,12 @@ decision**.
   editing reads the sealed local store, not Cache Storage. Notes opened online
   sit unsealed in the read cache, but explicit sign-out already deletes that
   cache (`caches.delete` of `noteroot-offline-v1`, `web/app.js`; the Settings
-  text says so). What is not covered: a plain-notebook delete, a session that
-  expires without a sign-out, and a user who never signs out (open question 4).
+  text says so). A plain-notebook delete purges that notebook's entries (#324), and the
+  server sends the deny header for every read from an encrypted notebook.
+  A session that expires keeps all local data (unsynced edits replay after
+  the next sign-in); another tab's explicit sign-out makes this tab drop its
+  clean copies and the read cache, keeping unsynced work. Not covered: a
+  user who never signs out (open question 4).
 
 ### Exclusions (v1)
 
@@ -365,6 +394,16 @@ decision**.
   unsynced changes first and declining stops the action. The at-rest codec
   (sealing, key) stays **proposed, pending owner decision**; the store's codec
   is still the identity.
+- **A stale "checked plain" marker (#326).** The marker `nr.offline.plain` says that an
+  online check once found the notebook neither locked nor encrypted. Offline,
+  nothing can tell that it was locked or encrypted elsewhere since: the client
+  still treats the notebook as plain and keeps edits of it (readable, as plaintext,
+  in the local store) until the next online contact learns the new state (notebook
+  list, status check, a 423 or a deny header) and clears the records. Accepted for
+  v1, without expiry: an expiry would make the marker lapse exactly when the user
+  is offline for long, i.e. refuse offline editing where it is most needed, while
+  it cannot see a remote change either. The window is the time the device is
+  offline; the copies were plain when stored.
 - **Attachments (#157)**: out of v1, deferred to a later version (owner
   decision, labelled `deferred`). A note that references an attachment can
   still be edited; uploading while offline stays unavailable and keeps
@@ -391,7 +430,22 @@ Decisions as built (static cache `noteroot-static-v7-<hash>`):
   it fires `nr:update-waiting` ({replaying}) and exposes `acceptUpdate()` for a
   "Reload now" choice. #153 supplies the real `isReplaying`.
 - After takeover the page shows a dismissible banner and never reloads by
-  itself; a sessionStorage stamp prevents a reload loop.
+  itself. (The sessionStorage reload stamp was removed in #325: nothing
+  reloads on its own except after the user's "Update now", so it guarded
+  nothing.)
+- #325 QA-1.3 dismissed: a tab loaded without a controller has no old worker
+  to replace and runs the freshest assets from the network, so a silent claim
+  changes nothing for the user.
+- #325 QA-1.4 fixed: a worker already installing at registration is tracked
+  like a later `updatefound`.
+- #325 QA-1.5 fixed: a page without a controller but with an active worker
+  (hard reload) releases a waiting worker through the same replay check; it
+  takes over silently (no notice, no reload).
+- #325 QA-1.6 fixed: `isKeepable` compares the content type case-insensitively.
+- #325 QA-1.7 fixed by removal: the reload stamp and `storage`/`now` options
+  of `createSwUpdater` are gone.
+- #325 QA-1.8 fixed: `pwa.spec.js` runs a forwarding server that serves
+  `/sw.js` with changed bytes and triggers the browser's own update check.
 - Schema upgrades must be backward compatible within a page lifetime;
   `offline-store.js` closes its connection on `versionchange` (already so,
   covered by an existing test).
@@ -494,6 +548,18 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   no longer leaves an op in state `conflict` (#154): the op is replaced by a
   `conflicts` entry (see conflict handling), and `counts.conflict` counts
   unresolved entries.
+- **Replay caveat: a save that landed before the connection dropped (#326).** The
+  request of an offline-queued save may reach the server and its answer be lost.
+  The local copy still holds the old `baseSha`, so the replay's `If-Match` no
+  longer matches and the server answers 412. The engine does not look for this
+  case: it treats it as any edit-edit conflict (`keepAsCopy`). It reads the
+  remote text, saves the local text as a conflict copy next to the note and
+  records a `conflicts` entry with both texts. When the remote text is the very
+  text that was queued, the user finds a conflict copy that equals the note and
+  resolves it by keeping either one; no data is lost and nothing is duplicated on
+  the server, but the engine does not detect the identical text and settle it
+  silently. Detecting it (equal remote and local text: complete the op, no copy)
+  is possible later and is not part of v1.
 - **In-flight recovery rule.** An op is marked `inflight` before its request. Only
   the run-lock holder replays, so an `inflight` op seen at the start of a run
   belongs to a dead or answer-less run: it is sent again with the same
@@ -598,6 +664,63 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   #152, see "Offline structure changes (#152)" below; an operation of a type
   this version does not know stays queued and holds back its note. **Not
   here:** status UI and the resolution dialog (#155). Conflict handling is #154, above.
+- **Low findings fixed (#327).** An HTML 400, 404 or 413 from a proxy is a
+  refusal of that operation (`failed`), not a login wall: only a redirect, a
+  401, a 403 page that is not the API's JSON (an auth proxy) and a 2xx that is
+  not the API's JSON pause the engine (`loginWall`, `notes-api.js`). Such an
+  answer is marked `nonApi`, and a 404 so marked is a plain `failed`, never
+  "the note is gone": a proxy's 404 page must not complete a queued delete. A 2xx answer without `sha` reads the note back once and takes
+  its sha only when the text is the one just sent; otherwise the base stays
+  unknown, with a warning (a sha of someone else's version would hide a
+  conflict). A throwing `onAccountReplaced` is logged and the claim goes on (the
+  store is the new account's by then and would answer `same` next time, so the
+  hook would never be retried). The `online` trigger forces a run (ignores
+  backoff) only in the tab that got there first: a tab that waited behind another
+  tab's run, or saw one running, honours the backoff that run stored (a
+  `sync:run-ended` message is sent before the run lock is released, `sync:finished`
+  still after it, which the service worker updater needs). Best effort: two
+  tabs asking in the very same instant can both force once. Manual replay and
+  retry still force in every tab. The integration test waits on conditions.
+- **Accepted limits (#327).**
+  - A failed or conflicted op is never retried by itself: retrying is the user's
+    call, and #154/#155 provide it (conflict resolution, "retry" and "discard" in
+    the pending-changes list), so nothing is lost silently.
+  - The owner is the session user name: after a rename the old name no longer
+    matches. The effect is a `foreign` verdict (Keep or Discard question), never a
+    send under the wrong account; an account id would need a server change.
+  - Crash-pad drafts (localStorage) carry no account: they hold text typed
+    before a crash and are never sent by the engine; the user restores them by
+    hand, so no text reaches another account's server without being looked at.
+  - Clearing the store and deleting the offline cache cannot be one atomic step
+    (two storage systems). If the tab closes between them the old account's
+    cache stays until the next sign-out or replace; the order (store first) makes
+    sure no queued text outlives its owner.
+  - `stop()` waits for a PUT in flight without a timeout: abandoning it would
+    let the write land after the clear, which is worse than a slow sign-out; the
+    browser's own request timeout ends a dead connection.
+  - `stop()` and the identity check are per tab and per run: another tab's run
+    is not stopped, and a session that changes in the middle of a run is seen at
+    the next run (the server's cookie decides the account of each request).
+  - An empty run still asks for the session. It is how a sign-in as another
+    account with nothing queued replaces the stale owner and clears the previous
+    account's read cache (QA-2.1, QA-3.1); skipping it would leave that cache.
+    Cost: one small request per run.
+  - Exclusions (locked and encrypted notebooks) are intentionally not reset on
+    an account replace (see above): they only add protection.
+- **Review of the account re-check loop (#339).** `claimAccount` claims for the
+  session user, re-reads the session and accepts a verdict other than `same`
+  only if the user is unchanged; at most `IDENTITY_CHECKS` (3) rounds, so it
+  always ends. Findings: (1) when all rounds saw a changing session the last,
+  stale verdict was returned, which could halt the engine in `account-mismatch`
+  for a user who is not signed in. Fixed: it now throws, which the run treats as
+  an unreadable session (nothing sent, backoff retry); `claimOwner` logs it. The
+  replace hook may still have run in an earlier round for a user who then signed
+  out: it only clears the read cache, and the next run claims again. (2) A throwing replace hook aborted the
+  loop after the store had changed hands: fixed, see above. (3) `same` is
+  accepted without a re-read: the window is one request, and a send always uses
+  the cookie's account; the per-run limit above covers it. (4) Races between tabs
+  are settled by the store's atomic `claimAccount`, so two tabs claiming for
+  different users end with one owner and no lost work.
 
 ### Offline structure changes (#152) — implemented
 

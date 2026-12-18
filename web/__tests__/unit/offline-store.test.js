@@ -4,7 +4,7 @@
 import { jest } from '@jest/globals';
 import { IDBFactory, IDBObjectStore, IDBDatabase } from 'fake-indexeddb';
 import {
-  openOfflineStore, tryOpenOfflineStore, MIGRATIONS, DB_NAME,
+  openOfflineStore, tryOpenOfflineStore, MIGRATIONS, DB_NAME, LIVE_PAD_MS,
   OfflineStoreError, OfflineStoreQuotaError, OfflineStoreUnavailableError, identityCodec,
 } from '../../lib/offline-store.js';
 
@@ -86,13 +86,55 @@ describe('schema', () => {
     expect(await tryOpenOfflineStore({ indexedDB: null })).toBeNull();
   });
 
-  test('tryOpenOfflineStore opens normally and rethrows other errors', async () => {
+  test('tryOpenOfflineStore opens normally and degrades to null when the crash pad cannot be imported', async () => {
     const s = await tryOpenOfflineStore({ indexedDB: idb, storage: memStorage(), log: quiet });
     expect(await s.schemaVersion()).toBe(1);
     s.close();
     const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
     const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
-    await expect(tryOpenOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toThrow('seal');
+    // A crash pad that cannot be imported is "unavailable", so the app goes on online-only (#317).
+    expect(await tryOpenOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).toBeNull();
+    await expect(openOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toMatchObject({ kind: 'import_failed', cause: expect.objectContaining({ message: 'seal' }) });
+  });
+});
+
+describe('queue edge cases (#317)', () => {
+  test('a note copy queued without a path is refused, not stored with a null path', async () => {
+    const s = await open();
+    await expect(s.enqueue({ type: 'update', slug: 'work' }, { note: { content: 'x' } })).rejects.toThrow('needs a path');
+    expect(await s.listOutbox()).toEqual([]);
+    expect(await s.listNotes('work')).toEqual([]);
+    s.close();
+  });
+
+  test('completing an operation that is gone stores no note copy and says so', async () => {
+    const s = await open();
+    expect(await s.completeOp(999, { note: { path: 'a.md', fields: { content: 'x' } } })).toBe(false);
+    expect(await s.listNotes('work')).toEqual([]);
+    const op = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    expect(await s.completeOp(op.seq, { note: { path: 'a.md', fields: { content: 'done', dirty: false } } })).toBe(true);
+    expect((await s.getNote('work', 'a.md')).content).toBe('done');
+    const op2 = await s.enqueue({ type: 'update', slug: 'work', path: 'b.md' });
+    expect(await s.completeOp(op2.seq)).toBe(true);
+    s.close();
+  });
+
+  test('a duplicate operation id is a typed error, and nothing of the second is stored', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', opId: 'same' });
+    await expect(s.enqueue({ type: 'update', slug: 'work', path: 'b.md', opId: 'same' }, { note: { path: 'b.md', fields: { content: 'x' } } }))
+      .rejects.toMatchObject({ name: 'OfflineStoreError', kind: 'duplicate_op' });
+    expect((await s.listOutbox()).map((o) => o.path)).toEqual(['a.md']);
+    expect(await s.getNote('work', 'b.md')).toBeNull();
+    await expect(s.enqueue({ type: 'update', slug: 'work', path: 'c.md', opId: 'x' }, { note: { path: 'c.md', fields: { content: 'x' } } }).then(() => s.close())).resolves.toBeUndefined();
+  });
+
+  test('an open that succeeds after it was reported blocked closes its connection', async () => {
+    const close = jest.fn();
+    const blocked = { open() { const r = { result: { close } }; setTimeout(() => { r.onblocked(); r.onsuccess(); }); return r; } };
+    await expect(open({ indexedDB: blocked })).rejects.toMatchObject({ kind: 'blocked' });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -295,6 +337,57 @@ describe('crash pad import', () => {
     expect(storage.has('nr.pad.work.a.md')).toBe(false);
   });
 
+  describe('a live tab owns its pad (#326)', () => {
+    const NOW = 1_000_000;
+    const at = (age) => NOW - age;
+
+    test('a pad of another tab written within the window stays, with its key', async () => {
+      const storage = memStorage({ 'nr.pad.work.a.md': pad({ tab: 'other', content: 'live', savedAt: at(LIVE_PAD_MS - 1) }) });
+      const s = await open({ storage, now: () => NOW, tabId: 'me' });
+      expect(await s.getNote('work', 'a.md')).toBeNull();
+      expect(storage.has('nr.pad.work.a.md')).toBe(true);
+      expect(await s.importCrashPad(storage, { tabId: 'me' })).toEqual({ imported: 0, skipped: 1 });
+    });
+
+    test('a pad of another tab older than the window, or without a usable savedAt, is imported', async () => {
+      const storage = memStorage({
+        'nr.pad.work.old.md': pad({ tab: 'other', content: 'old', savedAt: at(LIVE_PAD_MS) }),
+        'nr.pad.work.nodate.md': pad({ tab: 'other', content: 'nodate', savedAt: undefined }),
+      });
+      const s = await open({ storage, now: () => NOW, tabId: 'me' });
+      expect((await s.getNote('work', 'old.md')).content).toBe('old');
+      expect((await s.getNote('work', 'nodate.md')).content).toBe('nodate');
+      expect(storage.has('nr.pad.work.old.md')).toBe(false);
+    });
+
+    test('a fresh pad of this tab (string or getter) or without a tab field is imported', async () => {
+      const storage = memStorage({
+        'nr.pad.work.mine.md': pad({ tab: 'me', content: 'mine', savedAt: at(1) }),
+        'nr.pad.work.legacy.md': pad({ tab: undefined, content: 'legacy', savedAt: at(1) }),
+      });
+      const s = await open({ storage, now: () => NOW, tabId: () => 'me' });
+      expect((await s.getNote('work', 'mine.md')).content).toBe('mine');
+      expect((await s.getNote('work', 'legacy.md')).content).toBe('legacy');
+      expect(storage.has('nr.pad.work.mine.md')).toBe(false);
+    });
+
+    test('without a tab id every fresh pad that names a tab is kept', async () => {
+      const storage = memStorage({ 'nr.pad.work.a.md': pad({ tab: 'x', content: 'c', savedAt: at(5) }) });
+      await open({ storage, now: () => NOW });
+      expect(storage.has('nr.pad.work.a.md')).toBe(true);
+    });
+
+    test('the pad is imported once the other tab has been quiet for the window', async () => {
+      let t = NOW;
+      const storage = memStorage({ 'nr.pad.work.a.md': pad({ tab: 'other', content: 'x', savedAt: NOW }) });
+      const s = await open({ storage, now: () => t, tabId: 'me' });
+      expect(storage.has('nr.pad.work.a.md')).toBe(true);
+      t = NOW + LIVE_PAD_MS;
+      expect(await s.importCrashPad(storage, { tabId: 'me' })).toEqual({ imported: 1, skipped: 0 });
+      expect(storage.has('nr.pad.work.a.md')).toBe(false);
+    });
+  });
+
   test('the default storage is localStorage', async () => {
     localStorage.setItem('nr.pad.work.ls.md', pad({ content: 'from ls' }));
     const s = await openOfflineStore({ indexedDB: idb, log: quiet, newId: () => `i${++counter}` });
@@ -423,11 +516,11 @@ describe('concurrency and uniqueness', () => {
     expect(await s.listOutbox()).toHaveLength(1);
   });
 
-  test('a failing crash-pad import closes the connection and rethrows', async () => {
+  test('a failing crash-pad import closes the connection and is reported as unavailable', async () => {
     const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
     const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
     const close = jest.spyOn(IDBDatabase.prototype, 'close');
-    await expect(openOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toThrow('seal');
+    await expect(openOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toMatchObject({ kind: 'import_failed' });
     expect(close).toHaveBeenCalled();
     close.mockRestore();
   });
@@ -545,6 +638,49 @@ describe('completeUpdate and conflict fields (#153)', () => {
     await t.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 'stale' }, { note: { path: 'a.md', fields: { content: 'two', dirty: true } } });
     await t.completeUpdate(a.seq, { sentContent: 'one' });
     expect((await t.listOutbox())[0].baseSha).toBe('stale');
+  });
+
+  test('a merged send (#316) turns an untouched copy into the merged text, clean; later updates of a plain send lose the stale base text', async () => {
+    const s = await open();
+    const first = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0', baseContent: 'base' }, { note: { path: 'a.md', fields: { content: 'local', dirty: true, baseSha: 's0' } } });
+    expect((await s.listOutbox())[0].baseContent).toBe('base');
+    await s.updateOp(first.seq, { state: 'inflight' });
+    expect(await s.completeUpdate(first.seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: false });
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'merged', baseSha: 's2', dirty: false });
+
+    const t = await open({ name: 'merge-db' });
+    const a = await t.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0', baseContent: 'base' }, { note: { path: 'a.md', fields: { content: 'one', dirty: true } } });
+    await t.enqueue({ type: 'update', slug: 'work', path: 'b.md', baseSha: 's0', baseContent: 'x' });
+    await t.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0', baseContent: 'stale' });
+    await t.completeUpdate(a.seq, { sha: 's2', sentContent: 'one' });
+    const ops = await t.listOutbox();
+    expect(ops.find((o) => o.path === 'a.md')).toMatchObject({ baseSha: 's2' });
+    expect(ops.find((o) => o.path === 'a.md').baseContent).toBeUndefined();
+    expect(ops.find((o) => o.path === 'b.md').baseContent).toBe('x');
+  });
+
+  test('a merged send keeps text typed after the merge began, dirty, with a successor update', async () => {
+    const s = await open();
+    const { seq } = await queue(s, 'a.md', 'local');
+    await s.putNote('work', 'a.md', { content: 'typed meanwhile', dirty: true });
+    expect(await s.completeUpdate(seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: true });
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'typed meanwhile', dirty: true, baseSha: 's0' });
+  });
+
+  test('text typed during a merged send keeps the old base so it cannot overwrite the merged remote lines', async () => {
+    const s = await open();
+    const first = await queue(s, 'a.md', 'local');
+    await s.updateOp(first.seq, { state: 'inflight' });
+    const queued = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0' }, { note: { path: 'a.md', fields: { content: 'typed', dirty: true } } });
+    expect(await s.completeUpdate(first.seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: false });
+    expect((await s.listOutbox()).find((o) => o.seq === queued.seq).baseSha).toBe('s0');
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'typed', dirty: true, baseSha: 's0' });
+
+    const t = await open({ name: 'merge-db-2' });
+    const a = await queue(t, 'a.md', 'local');
+    await t.putNote('work', 'a.md', { content: 'typed', dirty: true });
+    expect(await t.completeUpdate(a.seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: true });
+    expect((await t.listOutbox())[0]).toMatchObject({ baseSha: 's0' });
   });
 
   test('an operation that is gone (the store was cleared) resolves to null and writes nothing', async () => {
@@ -715,6 +851,17 @@ describe('conflicts store (#154)', () => {
     s.close();
   });
 
+  test('updateConflict with an undefined field drops it from the stored entry (#330)', async () => {
+    const s = await open();
+    const id = await s.addConflict(entry({ remoteText: 'stale' }));
+    await s.updateConflict(id, { remoteSha: null, remoteText: undefined });
+    const got = await s.getConflict(id);
+    expect(got.remoteSha).toBeNull();
+    expect(got.remoteText).toBeUndefined();
+    expect(got.localText).toBe('local');
+    s.close();
+  });
+
   test('updateConflict changes fields of an entry and keeps the rest sealed; a gone entry resolves null', async () => {
     const s = await open();
     const id = await s.addConflict(entry());
@@ -877,6 +1024,24 @@ describe('structure operations (#152)', () => {
     expect(res).toBeNull();
     const ops = await s.listOutbox();
     expect(ops.map((o) => [o.type, o.state])).toEqual([['create', 'inflight']]);
+    s.close();
+    s2.close();
+  });
+
+  test('a patch keeps the attempts and backoff another tab set after the snapshot, unless it names them (#333)', async () => {
+    let other = null;
+    let armed = false;
+    const codec = { ...identityCodec, seal: async (p) => { if (armed) { armed = false; await other(); } return p; } };
+    const s = await open({ codec });
+    const s2 = await openOfflineStore({ indexedDB: idb, log: quiet, storage: memStorage(), codec });
+    const a = await s.enqueue({ type: 'rename', slug: 'work', path: 'a.md', newPath: 'b.md', baseSha: 's' });
+    other = () => s2.updateOp(a.seq, { attempts: 4, nextAttemptAt: 99999 });
+    armed = true;
+    await s.commit({ slug: 'work', patchOps: [{ seq: a.seq, fields: { newPath: 'c.md' } }] });
+    expect((await s.listOutbox())[0]).toMatchObject({ newPath: 'c.md', attempts: 4, nextAttemptAt: 99999 });
+    armed = true;
+    await s.commit({ slug: 'work', patchOps: [{ seq: a.seq, fields: { newPath: 'd.md', attempts: 0, nextAttemptAt: 0 } }] });
+    expect((await s.listOutbox())[0]).toMatchObject({ newPath: 'd.md', attempts: 0, nextAttemptAt: 0 });
     s.close();
     s2.close();
   });
@@ -1050,10 +1215,65 @@ describe('discardOp dependents and holdOp (#155 QA)', () => {
     const s = await open();
     const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
     await s.updateOp(u.seq, { state: 'failed' });
-    expect(await s.holdOp(u.seq)).toEqual({ previous: 'failed' });
+    expect(await s.holdOp(u.seq)).toEqual({ previous: 'failed', heldAt: expect.any(Number) });
     expect((await s.listOutbox())[0]).toMatchObject({ state: 'paused', path: 'a.md', baseSha: 's' });
     expect(await s.discardOp(u.seq)).toEqual({ removed: 1 });
     expect(await s.holdOp(u.seq)).toBeNull();
+    s.close();
+  });
+
+  test('a second hold of the same operation is refused: two tabs keeping one text make one note (#337)', async () => {
+    const s = await open();
+    const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
+    const hold = await s.holdOp(u.seq);
+    expect(hold).toEqual({ previous: 'pending', heldAt: expect.any(Number) });
+    expect(await s.holdOp(u.seq)).toBe('busy');
+    // Other changes to a held operation keep the hold.
+    await s.updateOp(u.seq, { attempts: 1 });
+    expect((await s.listOutbox())[0]).toMatchObject({ attempts: 1, held: 'pending' });
+    // Taking it back (the keep failed) clears the hold, so it can be held again.
+    expect(await s.releaseHold(u.seq, hold.heldAt)).toBe(true);
+    expect((await s.listOutbox())[0]).toMatchObject({ state: 'pending' });
+    expect((await s.listOutbox())[0]).not.toHaveProperty('held');
+    expect(await s.holdOp(u.seq)).toMatchObject({ previous: 'pending' });
+    s.close();
+  });
+
+  test('releaseHold gives back only its own hold: one undone as stale and taken again, or an operation gone, is left alone (#336 QA)', async () => {
+    let t = 1000;
+    const s = await open({ now: () => t });
+    const u = await s.enqueue(update('a.md'), { note: { content: 'x', dirty: true } });
+    const first = await s.holdOp(u.seq);
+    t = 900_000;
+    expect(await s.releaseStaleHolds(600_000)).toBe(1); // the first tab is slow: its hold was undone
+    const second = await s.holdOp(u.seq);              // another tab holds it now
+    expect(await s.releaseHold(u.seq, first.heldAt)).toBe(false);
+    expect((await s.listOutbox())[0]).toMatchObject({ state: 'paused', held: 'pending', heldAt: second.heldAt });
+    expect(await s.releaseHold(u.seq, second.heldAt)).toBe(true);
+    expect(await s.releaseHold(u.seq, second.heldAt)).toBe(false); // not held any more
+    expect(await s.releaseHold(9999, 1)).toBe(false); // gone
+    s.close();
+  });
+
+  test('releaseStaleHolds undoes only the holds older than the limit and gives the operation its old state back (#336)', async () => {
+    let t = 1000;
+    const s = await open({ now: () => t });
+    const old = await s.enqueue(update('a.md'), { note: { content: 'a', dirty: true } });
+    const fresh = await s.enqueue(update('b.md'), { note: { content: 'b', dirty: true } });
+    const plain = await s.enqueue(update('c.md'), { note: { content: 'c', dirty: true } });
+    await s.updateOp(old.seq, { state: 'failed' });
+    await s.holdOp(old.seq);
+    t = 100_000;
+    await s.holdOp(fresh.seq);
+    t = 150_000;
+    expect(await s.releaseStaleHolds(100_000)).toBe(1);
+    const byPath = Object.fromEntries((await s.listOutbox()).map((o) => [o.path, o]));
+    expect(byPath['a.md']).toMatchObject({ state: 'failed' });
+    expect(byPath['a.md']).not.toHaveProperty('held');
+    expect(byPath['b.md']).toMatchObject({ state: 'paused', held: 'pending' });
+    expect(byPath['c.md']).toMatchObject({ state: 'pending' });
+    expect(plain.seq).toBeDefined();
+    expect(await s.releaseStaleHolds(100_000)).toBe(0);
     s.close();
   });
 
@@ -1068,6 +1288,24 @@ describe('discardOp dependents and holdOp (#155 QA)', () => {
 });
 
 describe('tree data, usage and clearClean (#156)', () => {
+  test('updateTreeData changes the kept data in one step: not called without data, null leaves it, a write queued behind it is never overwritten (#338)', async () => {
+    const s = await open();
+    const change = jest.fn(() => null);
+    await s.updateTreeData('work', change);
+    expect(change).not.toHaveBeenCalled();
+    await s.putTreeData('work', { tree: { name: 'old' }, tags: { a: ['x.md'] } });
+    await s.updateTreeData('work', change);
+    expect(change).toHaveBeenCalledWith(expect.objectContaining({ tree: { name: 'old' } }));
+    expect((await s.getTreeData('work')).tree).toEqual({ name: 'old' });
+
+    const trimmed = s.updateTreeData('work', (kept) => ({ tree: { name: `${kept.tree.name}-trimmed` } }));
+    const newer = s.putTreeData('work', { tree: { name: 'newer' } });
+    await Promise.all([trimmed, newer]);
+    expect((await s.getTreeData('work')).tree).toEqual({ name: 'newer' });
+    expect((await s.getTreeData('work')).tags).toEqual({ a: ['x.md'] });
+    s.close();
+  });
+
   test('tree and tags are kept per notebook and merged field by field', async () => {
     const s = await open();
     expect(await s.getTreeData('work')).toBeNull();

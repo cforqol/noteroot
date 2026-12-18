@@ -414,6 +414,18 @@ export function clearDrafts(storage = defaultStorage()) {
   return drafts.length;
 }
 
+/**
+ * Delete the drafts of a notebook, or of a folder or note in it ('' is the
+ * whole notebook); returns how many went. Used when a scope turns locked,
+ * encrypted or excluded: its pads must not keep the plaintext.
+ */
+export function clearDraftsIn(slug, path = '', storage = defaultStorage()) {
+  const hit = listDrafts(storage).filter((d) => d.slug === slug
+    && (path === '' || d.path === path || d.path.startsWith(`${path}/`)));
+  for (const d of hit) removeKey(d.key, storage);
+  return hit.length;
+}
+
 // --- bookmarks (pinned notes) ------------------------------------------
 
 const K_TAGS_COLLAPSED = 'nr.tagsCollapsed';
@@ -671,6 +683,33 @@ function withUnregistered(clean, storage) {
     if (typeof id === 'string' && !known.has(id) && !hidden.includes(id)) hidden.push(id);
   }
   return { order, hidden };
+}
+
+/**
+ * Drop saved layout ids that `isGone(id)` reports as gone for good (#321).
+ * Ids of registered top bar items are never touched. Returns the removed ids.
+ */
+export function pruneTopbarLayout(isGone, storage = defaultStorage()) {
+  let prev = null;
+  try {
+    const v = storage?.getItem(K_TOPBAR_LAYOUT);
+    prev = v ? JSON.parse(v) : null;
+  } catch {
+    return [];
+  }
+  if (!prev || typeof prev !== 'object') return [];
+  const known = new Set(TOPBAR_ITEMS.map((i) => i.id));
+  const gone = (id) => typeof id === 'string' && !known.has(id) && isGone(id);
+  const order = Array.isArray(prev.order) ? prev.order : [];
+  const hidden = Array.isArray(prev.hidden) ? prev.hidden : [];
+  const removed = [...new Set([...order, ...hidden].filter(gone))];
+  if (!removed.length) return [];
+  writeJSON(K_TOPBAR_LAYOUT, {
+    ...prev,
+    order: order.filter((id) => !removed.includes(id)),
+    hidden: hidden.filter((id) => !removed.includes(id)),
+  }, storage);
+  return removed;
 }
 
 /** Forget the saved layout, restoring the default order and visibility. */

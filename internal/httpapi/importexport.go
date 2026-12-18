@@ -411,6 +411,14 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 // importNoteArchive handles POST /n/{slug}/note/import — accepts a .tar.gz
 // produced by exportNoteArchive and writes the note and its attachments.
 // Supports dry_run=true. Returns the same importEntry slice as importNotebook.
+// Caps on a direct (single-request) import. Variables so tests can lower
+// them; the archive is spooled to disk, so these bound disk, not RAM.
+var (
+	maxImportUpload       int64 = 2 << 30 // request body
+	maxNoteArchiveEntries       = 10000   // tar entries read
+	maxNoteArchiveBytes   int64 = 1 << 30 // sum of declared entry sizes
+)
+
 func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 	nb, ok := s.reg.Get(r.PathValue("slug"))
 	if !ok {
@@ -420,6 +428,7 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 	dryRun := r.URL.Query().Get("dry_run") == "true"
 
 	var archiveReader io.Reader
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportUpload)
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad multipart"})
@@ -453,6 +462,8 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	var validNote *staged
 	var results []importEntry
+	var archiveEntries int
+	var archiveBytes int64
 
 	var (
 		resStore   resources.Store
@@ -492,6 +503,12 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != 0 {
 			continue
+		}
+		archiveEntries++
+		archiveBytes += hdr.Size
+		if archiveEntries > maxNoteArchiveEntries || archiveBytes > maxNoteArchiveBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "archive too large"})
+			return
 		}
 		rel := filepath.ToSlash(filepath.Clean(hdr.Name))
 		if rel == resourceManifestName {
@@ -747,6 +764,7 @@ func (s *Server) importNotebook(w http.ResponseWriter, r *http.Request) {
 	dryRun := r.URL.Query().Get("dry_run") == "true"
 
 	var archiveReader io.Reader
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportUpload)
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad multipart"})

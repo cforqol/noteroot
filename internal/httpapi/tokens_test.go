@@ -254,6 +254,35 @@ func TestTokens_listAndValidation(t *testing.T) {
 	}
 }
 
+// The note archive export is authorized as export:read with the raw
+// ?path= as qualifier; it must be canonicalized like note paths or
+// "projects/../secret.md" satisfies "projects/*" and exports secret.md.
+func TestTokens_exportArchiveQualifierCannotBeEscaped(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, notesFixture(t, map[string]string{
+		"secret.md":     "top secret",
+		"projects/x.md": "in projects",
+	}))
+	tok := issueToken(t, srv, `{"name":"exp","scopes":"export:read:projects/*"}`)
+	h := map[string]string{"Authorization": "Bearer " + tok.Token}
+	const base = "/api/v1/n/work/note/export/archive?path="
+
+	for _, p := range []string{
+		"projects/../secret.md",
+		"projects/..%5Csecret.md",
+		"projects/./../secret.md",
+		"projects//../secret.md",
+		"projects/../../secret.md",
+	} {
+		got := doReq(t, srv, http.MethodGet, base+p, "", h)
+		if got.Code != http.StatusForbidden {
+			t.Errorf("export ?path=%s = %d, want 403", p, got.Code)
+		}
+	}
+	if ok := doReq(t, srv, http.MethodGet, base+"projects/x.md", "", h); ok.Code != http.StatusOK {
+		t.Errorf("in-scope export = %d, want 200", ok.Code)
+	}
+}
+
 func TestTokens_duplicateName409(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, notesFixture(t, map[string]string{"a.md": "hello"}))
 	issueToken(t, srv, `{"name":"ci","scopes":"note:read"}`)

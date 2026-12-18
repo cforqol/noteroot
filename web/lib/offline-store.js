@@ -29,6 +29,9 @@ import { listDrafts } from './prefs.js';
 export const DB_NAME = 'noteroot-offline';
 export const DB_VERSION = 1;
 
+/** A crash pad of another tab written this recently belongs to a live tab and is not imported (#326). */
+export const LIVE_PAD_MS = 30000;
+
 export const OP_TYPES = ['create', 'update', 'rename', 'move', 'delete'];
 export const OP_STATES = ['pending', 'inflight', 'paused', 'conflict', 'failed'];
 
@@ -76,7 +79,10 @@ export const MIGRATIONS = {
     db.createObjectStore('tree', { keyPath: 'slug' });
     const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true });
     outbox.createIndex('state', 'state');
-    outbox.createIndex('opId', 'opId', { unique: true }); // the Idempotency-Key must be unique
+    // The Idempotency-Key must be unique. This index was part of v1 from the start
+    // (no build with a v1 schema without it shipped), so there is no migration step
+    // for it; an index added later needs its own version.
+    outbox.createIndex('opId', 'opId', { unique: true });
     db.createObjectStore('conflicts', { keyPath: 'id' });
     const meta = db.createObjectStore('meta', { keyPath: 'name' });
     meta.put({ name: 'schemaVersion', value: 1 });
@@ -145,8 +151,16 @@ function openDb(idb, name, schema) {
         reject(new OfflineStoreUnavailableError('upgrade_failed', e));
       }
     };
-    r.onsuccess = () => resolve(r.result);
-    r.onblocked = () => reject(new OfflineStoreUnavailableError('blocked'));
+    let failed = false;
+    r.onsuccess = () => {
+      // The open succeeded after it was reported blocked (#317): nobody holds this connection.
+      if (failed) r.result.close();
+      else resolve(r.result);
+    };
+    r.onblocked = () => {
+      failed = true;
+      reject(new OfflineStoreUnavailableError('blocked'));
+    };
     r.onerror = () => {
       const e = r.error;
       reject(new OfflineStoreUnavailableError(e?.name === 'VersionError' ? 'newer_schema' : 'open_failed', e));
@@ -155,7 +169,9 @@ function openDb(idb, name, schema) {
 }
 
 /**
- * Open (creating or upgrading) the store. Rejects with
+ * Open (creating or upgrading) the store. `tabId` (a string or a function
+ * returning it) names this tab: the crash-pad import leaves the live draft
+ * of another tab alone (#326). Rejects with
  * {@link OfflineStoreUnavailableError} when IndexedDB cannot be used.
  */
 export async function openOfflineStore({
@@ -167,6 +183,7 @@ export async function openOfflineStore({
   newId = randomId,
   storage,
   accept,
+  tabId,
   log = defaultLog(),
 } = {}) {
   if (!indexedDB) throw new OfflineStoreUnavailableError('no_indexeddb');
@@ -175,10 +192,10 @@ export async function openOfflineStore({
   const store = makeStore({ db, codec, now, newId, log });
   const pads = storage === undefined ? defaultStorage() : storage;
   try {
-    if (pads) await store.importCrashPad(pads, { accept });
+    if (pads) await store.importCrashPad(pads, { accept, tabId });
   } catch (e) {
     store.close();
-    throw e;
+    throw new OfflineStoreUnavailableError('import_failed', e);
   }
   return store;
 }
@@ -199,7 +216,6 @@ export async function tryOpenOfflineStore(opts = {}) {
   try {
     return await openOfflineStore(opts);
   } catch (e) {
-    if (!(e instanceof OfflineStoreUnavailableError)) throw e;
     (opts.log || defaultLog()).warn('offline storage unavailable', { reason: e.kind });
     opts.onUnavailable?.(e.kind);
     return null;
@@ -251,7 +267,8 @@ function makeStore({ db, codec, now, newId, log }) {
     const p = await codec.open(rec.sealed);
     return {
       seq: rec.seq, opId: rec.opId, type: rec.type, slug: rec.slug, state: rec.state,
-      attempts: rec.attempts, nextAttemptAt: rec.nextAttemptAt, createdAt: rec.createdAt, ...p,
+      attempts: rec.attempts, nextAttemptAt: rec.nextAttemptAt, createdAt: rec.createdAt,
+      ...(rec.held ? { held: rec.held, heldAt: rec.heldAt } : {}), ...p,
     };
   }
 
@@ -259,8 +276,9 @@ function makeStore({ db, codec, now, newId, log }) {
   const TREE_PAYLOAD = ['tree', 'tags'];
   const CONFLICT_PAYLOAD = ['path', 'copyPath', 'kind', 'remoteSha', 'localText', 'remoteText'];
   // `currentSha`: the server's sha a 412 reported (operations parked before #154).
+  // `baseContent`: the text of an update's `baseSha`, for the three-way merge (#316).
   // `folder`: the operation is on a folder; `serverId`: the ULID that replaced `tempId` (#152).
-  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'serverId', 'folder', 'baseSha', 'createOnly', 'lastError', 'currentSha'];
+  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'serverId', 'folder', 'baseSha', 'createOnly', 'lastError', 'currentSha', 'baseContent'];
 
   function pick(obj, keys) {
     const out = {};
@@ -290,6 +308,8 @@ function makeStore({ db, codec, now, newId, log }) {
       attempts: o.attempts, nextAttemptAt: o.nextAttemptAt, createdAt: o.createdAt,
       sealed: await codec.seal(pick(o, OP_PAYLOAD)),
     };
+    // A discard that holds the operation while its text is kept (#336, #337).
+    if (o.held) Object.assign(rec, { held: o.held, heldAt: o.heldAt });
     if (o.seq !== undefined) rec.seq = o.seq;
     return rec;
   }
@@ -347,15 +367,23 @@ function makeStore({ db, codec, now, newId, log }) {
   async function enqueueLocked(op, { note } = {}) {
     if (!OP_TYPES.includes(op?.type)) throw new TypeError(`unknown outbox operation type: ${op?.type}`);
     if (!op.slug) throw new TypeError('an outbox operation needs a notebook slug');
+    if (note && !(note.path ?? op.path)) throw new TypeError('a note copy queued with an operation needs a path');
     const rec = await sealOp({
       ...op, opId: op.opId || newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
     });
     let noteRec = null;
     if (note) noteRec = (await noteRecord(op.slug, note.path ?? op.path, note.fields ?? note)).rec;
-    const seq = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
-      if (noteRec) await req(notes.put(noteRec));
-      return req(outbox.add(rec));
-    });
+    let seq;
+    try {
+      seq = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+        if (noteRec) await req(notes.put(noteRec));
+        return req(outbox.add(rec));
+      });
+    } catch (e) {
+      // The unique opId index refused it: say so with a type, not a raw DOM error (#317).
+      if (e?.name === 'ConstraintError') throw new OfflineStoreError('An operation with that id is queued already.', 'duplicate_op', e);
+      throw e;
+    }
     log.debug('operation queued', { opId: rec.opId, type: rec.type, seq });
     return { seq, opId: rec.opId };
   }
@@ -396,17 +424,22 @@ function makeStore({ db, codec, now, newId, log }) {
 
   async function completeOpLocked(seq, { note } = {}) {
     let noteRec = null;
-    let slug;
     if (note) {
       const cur = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
-      slug = cur?.slug;
-      if (slug) noteRec = (await noteRecord(slug, note.path, note.fields ?? note)).rec;
+      // A completion that names a note copy for an operation that is gone (another
+      // tab finished it) stores nothing: it says so instead of dropping the note quietly (#317).
+      if (!cur) {
+        log.debug('operation to complete is gone, its note copy was not stored', { seq });
+        return false;
+      }
+      noteRec = (await noteRecord(cur.slug, note.path, note.fields ?? note)).rec;
     }
     await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
       if (noteRec) await req(notes.put(noteRec));
       await req(outbox.delete(seq));
     });
     log.debug('operation completed', { seq });
+    return true;
   }
 
   /**
@@ -419,14 +452,17 @@ function makeStore({ db, codec, now, newId, log }) {
    * ULID (`id`) replaces the temporary identity on the copy and on those later
    * updates, and `withId(text)` gives the copy's text that id (a text the
    * server minted an id for must not get another one on the next update).
+   * `replaces` (a merged send, #316): the text the copy held when the merge
+   * began; a copy that still holds it takes `sentContent` (the merged text)
+   * and is clean, any other text is newer and stays dirty.
    * Resolves to `{requeued}`, or to null when the operation is gone (the store
    * was cleared meanwhile).
    */
-  function completeUpdate(seq, { sha, sentContent, id, withId }) {
-    return serial(() => completeUpdateLocked(seq, { sha, sentContent, id, withId }));
+  function completeUpdate(seq, { sha, sentContent, id, withId, replaces }) {
+    return serial(() => completeUpdateLocked(seq, { sha, sentContent, id, withId, replaces }));
   }
 
-  async function completeUpdateLocked(seq, { sha, sentContent, id, withId }) {
+  async function completeUpdateLocked(seq, { sha, sentContent, id, withId, replaces }) {
     const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
     if (!raw) return null;
     const op = await decodeOp(raw);
@@ -434,18 +470,24 @@ function makeStore({ db, codec, now, newId, log }) {
     const later = (await listOutbox())
       .filter((o) => o.seq !== seq && o.type === 'update' && o.slug === op.slug && o.path === op.path);
     const note = await findNote(op.slug, op.path);
-    const newer = !!note && note.content !== sentContent;
+    const was = replaces ?? sentContent;
+    const newer = !!note && note.content !== was;
     const requeue = newer && later.length === 0;
     const adopt = created ? { serverId: id, tempId: undefined } : {};
+    if (replaces !== undefined && note && !newer) adopt.content = sentContent;
     if (created && note && withId) adopt.content = withId(note.content);
+    // Text typed or queued while a merge was sent was built without the remote's
+    // lines: it must not take the merged version as its base, or it would
+    // overwrite them. With the old base it meets a 412 and a conflict copy.
+    const unmerged = replaces !== undefined && (newer || later.length > 0);
     const noteRec = note
-      ? (await noteRecord(op.slug, op.path, { baseSha: sha ?? null, dirty: newer || later.length > 0, ...adopt })).rec
+      ? (await noteRecord(op.slug, op.path, { ...(unmerged ? {} : { baseSha: sha ?? null }), dirty: newer || later.length > 0, ...adopt })).rec
       : null;
-    const follow = (o) => ({ ...o, ...(sha ? { baseSha: sha } : {}), ...(created ? { tempId: undefined, serverId: id } : {}) });
-    const laterRecs = sha || created ? await Promise.all(later.map((o) => sealOp(follow(o)))) : [];
+    const follow = (o) => ({ ...o, ...(sha && !unmerged ? { baseSha: sha, baseContent: undefined } : {}), ...(created ? { tempId: undefined, serverId: id } : {}) });
+    const laterRecs = (sha || created) && !unmerged ? await Promise.all(later.map((o) => sealOp(follow(o)))) : [];
     const requeueRec = requeue
       ? await sealOp({
-        type: 'update', slug: op.slug, path: op.path, baseSha: sha ?? op.baseSha,
+        type: 'update', slug: op.slug, path: op.path, baseSha: unmerged ? op.baseSha : sha ?? op.baseSha,
         opId: newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
       })
       : null;
@@ -507,11 +549,23 @@ function makeStore({ db, codec, now, newId, log }) {
     // Another tab's engine may have sent an operation since the check above:
     // it is checked again inside the write, and nothing is changed if it moved.
     const applied = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+      const fresh = new Map();
       for (const seq of raws.keys()) {
         const cur = await req(outbox.get(seq));
         if (!cur || cur.state !== 'pending') return false;
+        fresh.set(seq, cur);
       }
-      for (const rec of patched) await req(outbox.put(rec));
+      // What another tab changed since the snapshot (a failed replay's attempts
+      // and backoff) stays unless the patch names it (#333).
+      for (const [i, rec] of patched.entries()) {
+        const { seq, fields } = patchOps[i];
+        const cur = fresh.get(seq);
+        await req(outbox.put({
+          ...rec,
+          attempts: 'attempts' in fields ? rec.attempts : cur.attempts,
+          nextAttemptAt: 'nextAttemptAt' in fields ? rec.nextAttemptAt : cur.nextAttemptAt,
+        }));
+      }
       for (const seq of removeOps) await req(outbox.delete(seq));
       for (const rec of added) seqs.push(await req(outbox.add(rec)));
       for (const id of gone) await req(notes.delete(id));
@@ -527,19 +581,58 @@ function makeStore({ db, codec, now, newId, log }) {
    * Take an operation out of the replay's reach before it is discarded
    * (#155): it becomes `paused`, which the engine never sends, so keeping its
    * text elsewhere cannot race a send. Resolves to `{previous}` (its state
-   * before), `'busy'` when it is in flight, or null when it is gone.
+   * before), `'busy'` when it is in flight or already held by a discard (a
+   * second tab keeping the same text, #337), or null when it is gone. A hold
+   * records the state it replaced and when, so a discard that never finished
+   * (a crash, #336) can be undone by `releaseStaleHolds`.
    */
   function holdOp(seq) {
     return serial(async () => {
       const outcome = await run(['outbox'], 'readwrite', async ({ outbox }) => {
         const cur = await req(outbox.get(seq));
         if (!cur) return null;
-        if (cur.state === 'inflight') return 'busy';
-        await req(outbox.put({ ...cur, state: 'paused' }));
-        return { previous: cur.state };
+        if (cur.state === 'inflight' || cur.held) return 'busy';
+        const heldAt = now();
+        await req(outbox.put({ ...cur, state: 'paused', held: cur.state, heldAt }));
+        return { previous: cur.state, heldAt };
       });
       return outcome;
     });
+  }
+
+  /**
+   * Give an operation back to the state a hold replaced, but only while the
+   * hold is still the one set at `heldAt`: a hold that was undone meanwhile
+   * (a stale one, #336) and taken again, or an operation sent since, is left
+   * alone. Resolves to whether it was restored.
+   */
+  function releaseHold(seq, heldAt) {
+    return serial(() => run(['outbox'], 'readwrite', async ({ outbox }) => {
+      const cur = await req(outbox.get(seq));
+      if (!cur?.held || cur.heldAt !== heldAt) return false;
+      const { held, heldAt: _at, ...rest } = cur;
+      await req(outbox.put({ ...rest, state: held }));
+      return true;
+    }));
+  }
+
+  /**
+   * Undo the holds older than `maxAgeMs` (#336): the tab that set them is
+   * gone, so the operation goes back to the state it had and replays again.
+   * The text it was keeping stays in the operation. Resolves to how many.
+   */
+  function releaseStaleHolds(maxAgeMs) {
+    return serial(() => run(['outbox'], 'readwrite', async ({ outbox }) => {
+      const cutoff = now() - maxAgeMs;
+      let n = 0;
+      for (const cur of await req(outbox.getAll())) {
+        if (!cur.held || cur.heldAt > cutoff) continue;
+        const { held, heldAt: _at, ...rest } = cur;
+        await req(outbox.put({ ...rest, state: held }));
+        n += 1;
+      }
+      return n;
+    }));
   }
 
   /**
@@ -688,9 +781,13 @@ function makeStore({ db, codec, now, newId, log }) {
    * store as dirty local copies. A key is removed only after the copy is
    * read back equal. A draft whose note already has a dirty local copy, an
    * unreadable draft and one `accept(slug, path)` refuses (a locked or
-   * encrypted notebook, #158) are left where they are.
+   * encrypted notebook, #158) are left where they are. So is the pad of a
+   * live tab: one written by another tab (`tab` differs from `tabId`) less
+   * than LIVE_PAD_MS ago. A tab refreshes `savedAt` only while its user
+   * types, so a tab idle for longer counts as gone and its pad is taken.
    */
-  async function importCrashPad(pads, { accept } = {}) {
+  async function importCrashPad(pads, { accept, tabId } = {}) {
+    const me = typeof tabId === 'function' ? tabId() : tabId;
     const out = { imported: 0, skipped: 0 };
     for (const d of listDrafts(pads)) {
       let pad;
@@ -700,6 +797,10 @@ function makeStore({ db, codec, now, newId, log }) {
         pad = null;
       }
       if (!pad || typeof pad.content !== 'string' || !d.path || (accept && !accept(d.slug, d.path))) {
+        out.skipped++;
+        continue;
+      }
+      if (pad.tab && pad.tab !== me && now() - (Number(pad.savedAt) || 0) < LIVE_PAD_MS) {
         out.skipped++;
         continue;
       }
@@ -834,6 +935,20 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   /**
+   * Change what is kept of a notebook's tree and tags in one serialized step
+   * (#338): `change(kept)` gets the kept data and returns the fields to store,
+   * or null to leave it. Nothing kept: `change` is not called. A write that
+   * lands between a separate read and write cannot be overwritten with it.
+   */
+  function updateTreeData(slug, change) {
+    return serial(async () => {
+      const kept = await getTreeData(slug);
+      const fields = kept && change(kept);
+      if (fields) await putTreeDataLocked(slug, fields);
+    });
+  }
+
+  /**
    * How much the local note and tree records take, in bytes (an estimate:
    * the size of what is stored, #156). Nothing is decoded.
    */
@@ -864,9 +979,9 @@ function makeStore({ db, codec, now, newId, log }) {
 
   return {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
-    enqueue, listOutbox, updateOp, holdOp, discardOp, completeOp, completeUpdate, commit,
+    enqueue, listOutbox, updateOp, holdOp, releaseHold, releaseStaleHolds, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
-    getTreeData, putTreeData, usage, clearClean,
+    getTreeData, putTreeData, updateTreeData, usage, clearClean,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
     close: () => db.close(),
   };

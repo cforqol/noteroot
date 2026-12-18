@@ -19,6 +19,7 @@ import { crc32, deflateSync } from 'node:zlib';
 const PORT = 18800;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SLUG = 'offlinenb';
+const DOOMED = 'doomednb';
 const ROOT = join(import.meta.dirname, '..', '..');
 const BIN = join(ROOT, 'bin/noteroot');
 let serverProc = null;
@@ -69,6 +70,7 @@ async function uploadImage(name, rgb) {
 test.beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'nr-e2e-offline-'));
   execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${SLUG}`, { cwd: ROOT });
+  execSync(`NOTEROOT_DATA_DIR=${dataDir} ${join(ROOT, 'scripts/new-notebook.sh')} ${DOOMED}`, { cwd: ROOT });
   serverProc = spawn(BIN, [], {
     env: {
       ...process.env,
@@ -90,6 +92,9 @@ test.beforeAll(async () => {
       } catch { /* not ready */ }
     }, 200);
   });
+  await fetch(`${BASE}/n/${DOOMED}/note?path=doomed.md`, {
+    method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8' }, body: '# Doomed\n\nThis notebook is deleted later.\n',
+  });
   await put('cached.md', '# Cached\n\nThis note was opened while online.\n');
   await put('never-opened.md', '# Never opened\n\nThis one never was.\n');
   await put('secret.md', '# Secret\n\nThis is for my eyes only.\n');
@@ -110,6 +115,34 @@ test.beforeEach(async ({ page }) => {
     localStorage.setItem('nr.helpSeen', '1');
   });
 });
+
+// Condition waits for what the service worker and the app write in the background (#326).
+// The offline cache holds a response whose URL contains `fragment` (and, when given, whose body contains `text`).
+async function waitCached(page, fragment, text = '') {
+  await expect.poll(() => page.evaluate(async ([f, t]) => {
+    const cache = await caches.open('noteroot-offline-v1');
+    for (const r of await cache.keys()) {
+      if (!r.url.includes(f)) continue;
+      if (!t || (await (await cache.match(r)).clone().text()).includes(t)) return true;
+    }
+    return false;
+  }, [fragment, text])).toBe(true);
+}
+
+// The local store holds a copy of the note.
+async function waitLocalCopy(page, path) {
+  await expect.poll(() => page.evaluate((p) => new Promise((resolve) => {
+    const r = indexedDB.open('noteroot-offline');
+    r.onerror = () => resolve(false);
+    r.onsuccess = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('notes')) { db.close(); resolve(false); return; }
+      const q = db.transaction('notes').objectStore('notes').getAll();
+      q.onsuccess = () => { db.close(); resolve(q.result.some((n) => n.sealed?.path === p)); };
+      q.onerror = () => { db.close(); resolve(false); };
+    };
+  }), path)).toBe(true);
+}
 
 async function selectNotebookAndWaitForTree(page) {
   await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
@@ -135,13 +168,32 @@ async function openApp(page) {
 
 test.describe.configure({ mode: 'serial' });
 
+test('deleting a notebook removes its notes from the offline cache and leaves the others (#324)', async ({ page }) => {
+  await openApp(page);
+  await page.locator('#tree [data-path="cached.md"]').click();
+  await expect(page.locator('#note')).toContainText('opened while online');
+  await waitCached(page, 'cached.md');
+  await page.selectOption('#notebooks', DOOMED);
+  await page.locator('#tree [data-path="doomed.md"]').click();
+  await expect(page.locator('#note')).toContainText('deleted later');
+  await waitCached(page, 'doomed.md');
+
+  await page.selectOption('#notebooks', '__delete__');
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect.poll(() => page.evaluate(async () => {
+    const cache = await caches.open('noteroot-offline-v1');
+    return (await cache.keys()).filter((r) => r.url.includes('/n/doomednb/')).length;
+  })).toBe(0);
+  await waitCached(page, 'cached.md');
+});
+
 test('a note opened while online still opens, read-only, after going offline and reloading', async ({ page, context }) => {
   await openApp(page);
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
-  // Give the service worker's fetch handler a moment to finish writing
-  // the response into its offline cache before the network goes away.
-  await page.waitForTimeout(300);
+  // The service worker's fetch handler must have written the response into
+  // its offline cache before the network goes away.
+  await waitCached(page, 'cached.md');
 
   await context.setOffline(true);
   await page.reload();
@@ -187,7 +239,7 @@ test('Settings > Offline > Clear cache empties the offline copy, and the cached-
   await openApp(page);
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
-  await page.waitForTimeout(300);
+  await waitCached(page, 'cached.md');
 
   const keysBefore = await page.evaluate(async () => (await caches.open('noteroot-offline-v1')).keys());
   expect(keysBefore.length).toBeGreaterThan(0);
@@ -235,6 +287,7 @@ test('a note behind a content lock is never kept for offline reading', async ({ 
   await selectNotebookAndWaitForTree(page);
   await openSecret();
   await expect(page.locator('#note')).toContainText('for my eyes only');
+  // About the absence of a cache write: nothing to wait for, so a short pause gives a wrong write time to show.
   await page.waitForTimeout(300);
   expect(await cachedSecret()).toBe(0);
 
@@ -260,7 +313,7 @@ test('Reload fetches the open note again and refreshes its offline copy', async 
   await page.click('#notereloadbtn');
   await expect(page.locator('#note')).toContainText('Second version.');
   await expect(page.locator('#notereloadbtn')).toBeEnabled();
-  await page.waitForTimeout(300);
+  await waitCached(page, 'reload.md', 'Second version.');
 
   await context.setOffline(true);
   await page.reload();
@@ -274,7 +327,7 @@ test('offline, the E shortcut opens the editor for a note kept on this device (#
   await openApp(page);
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
-  await page.waitForTimeout(300);
+  await waitCached(page, 'cached.md');
 
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
@@ -290,7 +343,8 @@ test('a note edited offline is saved on this device and queued, reopens with the
   await openApp(page);
   await page.locator('#tree [data-path="offline-edit.md"]').click();
   await expect(page.locator('#note')).toContainText('Server text.');
-  await page.waitForTimeout(500); // the service worker and the local copy settle
+  await waitCached(page, 'offline-edit.md');
+  await waitLocalCopy(page, 'offline-edit.md');
 
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
@@ -380,7 +434,7 @@ test('offline, a picture seen before opens from its saved thumbnail and an unsee
     await fetch(`/n/${slug}/note?path=pic-unseen.md`);
     await fetch(`/n/${slug}/raw?path=pic-unseen.md`);
   }, SLUG);
-  await page.waitForTimeout(300);
+  await waitCached(page, 'pic-unseen.md');
 
   await context.setOffline(true);
   await page.reload();
@@ -572,7 +626,8 @@ test('the sync indicator counts an offline edit, the list fits a phone without s
   await openApp(page);
   await page.locator('#tree [data-path="offline-ui.md"]').click();
   await expect(page.locator('#note')).toContainText('Server text.');
-  await page.waitForTimeout(500);
+  await waitCached(page, 'offline-ui.md');
+  await waitLocalCopy(page, 'offline-ui.md');
   await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'idle');
 
   await context.setOffline(true);
@@ -617,7 +672,8 @@ test('offline, search looks through the notes kept on this device and says so (#
   await openApp(page);
   await page.locator('#tree [data-path="zebra.md"]').click();
   await expect(page.locator('#note')).toContainText('unique zebra');
-  await page.waitForTimeout(500); // the local copy is written in the background
+  await waitCached(page, 'zebra.md');
+  await waitLocalCopy(page, 'zebra.md');
 
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));

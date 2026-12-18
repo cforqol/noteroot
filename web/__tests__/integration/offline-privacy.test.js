@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { IDBFactory } from 'fake-indexeddb';
 import { openOfflineStore } from '../../lib/offline-store.js';
-import { isOfflineEligible } from '../../lib/offline-policy.js';
+import { isOfflineEligible, excludeScope, releaseScope } from '../../lib/offline-policy.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, '..', '..', 'index.html'), 'utf8');
@@ -106,6 +106,16 @@ test('a notebook the list shows as locked is refused for offline editing; others
   expect(isOfflineEligible('nb', 'x.md')).toBe(true);
 });
 
+test('a scope turning excluded drops its crash pads and leaves other pads alone', () => {
+  localStorage.setItem('nr.pad.nb.dir/a.md', '{}');
+  localStorage.setItem('nr.pad.nb.b.md', '{}');
+  excludeScope('nb', 'dir', 'lock');
+  expect(localStorage.getItem('nr.pad.nb.dir/a.md')).toBeNull();
+  expect(localStorage.getItem('nr.pad.nb.b.md')).not.toBeNull();
+  releaseScope('nb', 'dir', 'lock');
+  localStorage.removeItem('nr.pad.nb.b.md');
+});
+
 describe('sign-out', () => {
   test('with unsynced changes it asks first, and declining signs nobody out or clears anything', async () => {
     await seed();
@@ -121,6 +131,7 @@ describe('sign-out', () => {
   test('confirming signs out and empties the local note store and outbox', async () => {
     const err = jest.spyOn(console, 'error').mockImplementation(() => {}); // jsdom: reload is not implemented
     localStorage.setItem('nr.offline.plain', '["nb"]');
+    localStorage.setItem('nr.pad.nb.a.md', JSON.stringify({ content: 'secret', savedAt: 1 }));
     $('signout').click();
     await answer(true, 'confirmation');
     await until(() => requests.includes('POST /api/v1/auth/logout'), 'logout request');
@@ -128,6 +139,8 @@ describe('sign-out', () => {
     expect(await counts()).toEqual({ nb: 0, other: 0 });
     // the "checked, not protected" marker goes too (#158): proven again online
     expect(localStorage.getItem('nr.offline.plain')).toBeNull();
+    // crash pads hold unsaved plaintext: sign-out clears them
+    expect(localStorage.getItem('nr.pad.nb.a.md')).toBeNull();
     err.mockRestore();
   });
 
