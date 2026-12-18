@@ -662,8 +662,9 @@ on `whenOnline()` instead of spending its retries, and carries on from the
 server's offset when the connection returns. Settings → Offline → *Clear
 cache* is `caches.delete('noteroot-offline-v1')` from the page — Cache
 Storage is shared with the worker, so no message round-trip is needed.
-Cross-origin requests (the CDN-loaded highlight.js and Mermaid) are not
-handled by the worker at all. The service worker cache is a read cache, not a replica.
+Cross-origin requests are not handled by the worker at all (highlight.js and
+Mermaid are vendored under `web/lib/vendor/` and precached like any other
+module, #345). The service worker cache is a read cache, not a replica.
 
 **Offline editing and sync** — [ADR 0009](adr/0009-offline-editing-and-sync.md)
 (epic #148; a ticket text that says "ADR 0005" means this record: 0005 is the
@@ -950,7 +951,8 @@ pass or fail with a reason code and its timing:
 Failure reason codes: `file_missing`, `manifest_incomplete` (also a manifest
 path that leaves the backup directory), `hash_mismatch`, `needs_key`,
 `decrypt_failed`, `bundle_invalid`, `clone_failed`, `fsck_failed`,
-`names_unrecoverable`, `state_invalid`, `signature_mismatch`. A failed bundle
+`names_unrecoverable`, `state_invalid`, `signature_mismatch`,
+`signature_missing` (a key is configured but the manifest carries no HMAC, #346). A failed bundle
 check does not hide a state failure: the state checks still run. A
 `signature_mismatch` is the exception: the drill fails at once, runs no
 further checks and reveals nothing else. A forged hash in the manifest is a
@@ -960,8 +962,11 @@ further checks and reveals nothing else. A forged hash in the manifest is a
 The report states how far the manifest can be trusted, one of:
 
 - `signed`: the HMAC verifies.
-- `unauthenticated`: no HMAC (an old backup, or one taken without a key). Only
-  the sha256 hashes were checked. Reported, not a failure.
+- `unauthenticated`: no HMAC (an old backup, or one taken without a key) and no
+  key is configured. Only the sha256 hashes were checked. Reported, not a
+  failure. With a key configured the same manifest fails the drill as
+  `signature_missing`, so backups taken before the key was set fail the drill
+  until a newer signed backup exists.
 - `unverified`: signed, but no key is configured. Reported, not a failure; a
   warning is logged.
 - `mismatch`: the HMAC does not verify (the manifest changed, the HMAC

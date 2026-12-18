@@ -791,9 +791,8 @@ those changes are queued the same way and sent in order.
   list, exports or backups: those need a connection. While the server is
   reachable a saved copy is never shown in place of the live note; it is only
   the fallback once the network fails. Code highlighting and Mermaid
-  diagrams load from a CDN and are not saved by the app: offline they appear
-  only if the browser itself still has them cached, otherwise the blocks
-  stay plain. This includes the very first note you ever open in a fresh
+  diagrams are served by noteroot itself (vendored, no CDN) and are part of the
+  saved app, so they work offline after one online visit. This includes the very first note you ever open in a fresh
   browser (#125, reopened): that first page load can't yet be handled by the
   service worker it just registered, so the app saves that one itself
   instead of relying on the worker — you don't need to reload or reopen a
@@ -1048,7 +1047,7 @@ keys in the current browser.
 
 The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v8-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v14-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 

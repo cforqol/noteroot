@@ -33,8 +33,9 @@ Offline today is read-only (#118):
 - Notes are saved through `saveNote(slug, path, content, {baseSha, createOnly,
   force})`, which sends `If-Match: "<sha256>"` (or `If-None-Match: *`). The
   server's ETag is the sha256 of the exact bytes served; a mismatch answers
-  412 with `currentSha`. There is no merge and no diff3 anywhere; the editor
-  shows a conflict banner with force overwrite.
+  412 with `currentSha`. Before 0.5.0 there was no merge and no diff3 anywhere (the offline
+  three-way merge came with #316, see the update under Conflict handling); the
+  editor shows a conflict banner with force overwrite.
 - The only local write buffer is the localStorage crash pad
   (`nr.pad.<slug>.<path>`, `web/lib/prefs.js`).
 
@@ -225,7 +226,7 @@ available, and the owner may overturn it. Options considered in #175:
 3. **Both.** Try diff3; fall back to a conflict copy when the base is missing
    or the merge is not clean.
 
-**Decision (provisional): v1 is option 1, the conflict copy.** On a conflict
+**Decision (provisional, v1; extended in 0.5.0 by the update below): v1 is option 1, the conflict copy.** On a conflict
 the remote version is kept and the local text is saved as
 `<name> (conflict <YYYY-MM-DD>).md` next to it, plus a `conflicts` store entry
 holding both versions until the user resolves or dismisses it. No base content
@@ -942,7 +943,7 @@ What #151/#152 already kept (a clean copy of every opened note through
 | #160 | Service worker upgrade safety |
 | #161 | Tested end to end across all sections (Playwright); depends on #160 |
 | #162 | Documentation (README, architecture, api, ui-guide, threat-model) of all sections |
-| #175 | Conflict handling: decided provisionally (conflict copy in v1, diff3 later; owner may overturn) |
+| #175 | Conflict handling: decided provisionally (conflict copy in v1, diff3 later; owner may overturn); diff3 built in 0.5.0 (#316) |
 
 Scope changes forced on tickets: #154 follows the provisional decision in
 #175 (conflict copy in v1; the three-way-merge criteria apply only when diff3
@@ -956,7 +957,7 @@ behaviour; #157 is deferred.
 
 1. **Conflict strategy (#175): answered provisionally.** Conflict copy in v1;
    diff3 deferred to a version after the offline epic, in-house and without a
-   new dependency; resolution UI as described above. Autopilot decision, the
+   new dependency (built in 0.5.0, #316); resolution UI as described above. Autopilot decision, the
    owner may overturn it.
 2. **At-rest mechanism (#158):** is the proposed non-extractable AES-GCM key
    in IndexedDB, wiped on sign-out, acceptable given that it does not stop a
@@ -967,8 +968,10 @@ behaviour; #157 is deferred.
 3. **Rename-edit: answered provisionally.** Treated as edit-delete in v1, no
    id-following (autopilot decision in #175, the owner may overturn it).
 4. **Service-worker cache at rest:** sign-out already wipes the read cache.
-   Should a plain-notebook delete and a session expiry without sign-out wipe
-   it as well, or is that accepted as server-served content?
+   Answered: a plain-notebook delete wipes it (#324) and, since 0.6.0, so does
+   a session the server reports as expired (#346, owner decision). Open: a
+   browser that stays offline after the session ended, and a user who never
+   signs out.
 5. **Idempotency retention:** 7 days proposed; configurable? Maximum body
    size stored with the first result?
 6. **Quota policy numbers:** eviction threshold for clean cached copies, and

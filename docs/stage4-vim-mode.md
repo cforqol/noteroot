@@ -252,9 +252,9 @@ default-src 'none';
 
 > **As shipped** there is no iframe document, so no separate policy: Vim
 > runs under the app's one CSP (`internal/httpapi/middleware.go`), whose
-> script directive is `script-src 'self' 'wasm-unsafe-eval'
-> https://cdn.jsdelivr.net` with `style-src 'self'` (no `'unsafe-inline'`).
-> (Superseded by #345: since 0.6.0 the CDN origin is gone and Mermaid is vendored.)
+> script directive is `script-src 'self' 'wasm-unsafe-eval'`
+> with `style-src 'self'` (no `'unsafe-inline'`). Until 0.5.0 it also listed
+> `https://cdn.jsdelivr.net`; #345 removed that origin in 0.6.0 and vendored Mermaid.
 > `'wasm-unsafe-eval'` is what lets the browser compile `vim.wasm`; without
 > it the editor hangs on "Starting Vim…". It allows WebAssembly compilation
 > only — JavaScript `eval` and inline scripts stay blocked.
@@ -623,7 +623,7 @@ Failure scenarios:
 ### 11.2 Mitigations
 
 1. **Message origin validation**: Every `postMessage` handler checks `event.origin`
-2. **Strict CSP**: `script-src 'self' 'wasm-unsafe-eval'` (no `unsafe-inline`, no CDN) — as shipped, the app-wide header is `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`: still no `unsafe-inline` or `unsafe-eval`, but the jsDelivr CDN is allowed (see §4.1)
+2. **Strict CSP**: `script-src 'self' 'wasm-unsafe-eval'` (no `unsafe-inline`, no CDN) — as shipped (since 0.6.0, #345) the app-wide header is `script-src 'self' 'wasm-unsafe-eval'`: no `unsafe-inline`, no `unsafe-eval`, no CDN (see §4.1)
 3. **Input sanitization**: Content loaded into Vim never interpreted as HTML (rendered as plain text in terminal)
 4. **Iframe sandbox**: Minimal permissions (`allow-scripts allow-same-origin` only)
 5. **WASM integrity**: Sub-resource integrity (SRI) hash on wasi-vim.wasm

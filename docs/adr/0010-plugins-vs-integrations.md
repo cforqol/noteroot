@@ -206,8 +206,9 @@ question below, not a decision.
 
 ### Isolation and security
 
-- **CSP (#130).** The server sets `script-src 'self' 'wasm-unsafe-eval'
-  https://cdn.jsdelivr.net`, `style-src 'self'`, no `unsafe-inline`
+- **CSP (#130).** The server sets `script-src 'self' 'wasm-unsafe-eval'`
+  (the jsDelivr origin it listed in 0.4.0 and 0.5.0 was removed by #345),
+  `style-src 'self'`, no `unsafe-inline`
   (`internal/httpapi/middleware.go`). Plugin code therefore ships as
   same-origin module files under `web/plugins/<id>/`; no inline script, no
   `eval`, no remote code is needed or allowed.
@@ -316,8 +317,8 @@ by the owner, not assumed here.
 - Which saved top bar layout ids are "gone for good" (#321): decided as ids that
   no plugin registered in the session contributed, once loading has finished,
   pruned when the layout is saved from Settings → Top bar.
-- The `script-src` of the CSP allowed `https://cdn.jsdelivr.net` (removed by #345 in 0.6.0);
-  whether plugin code may ever rely on it (assumed no) is not decided.
+- The `script-src` of the CSP allowed `https://cdn.jsdelivr.net` until #345 removed it in
+  0.6.0; plugin code must not rely on any third-party script origin (settled: none exists).
 - User-installed plugins and the isolation they would need (deferred, no
   target version).
 - Whether a front-end plugin may call a server-side (Lua) plugin command.

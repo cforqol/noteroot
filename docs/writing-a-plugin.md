@@ -144,7 +144,7 @@ existing `/api/v1/integrations/*` route and the server configuration.
    - the block between the `generated:plugins` markers in `web/sw.js`:
      `PLUGIN_ASSETS` (the plugin files to precache) and `PLUGIN_VERSION`, an
      8-hex hash of the plugin file contents. `STATIC_CACHE` is
-     `noteroot-static-v8-${PLUGIN_VERSION}`, so a changed plugin file gets a new
+     `noteroot-static-v14-${PLUGIN_VERSION}`, so a changed plugin file gets a new
      cache name and the old caches are deleted when the new service worker
      activates.
 
@@ -187,8 +187,8 @@ So a plugin:
 
 - ships as same-origin module files under `web/plugins/<id>/`;
 - uses no inline `<script>`, no inline event handler attributes (`onclick=`),
-  no `eval` / `new Function`, and no remote script. Do not rely on the CDN
-  allowance;
+  no `eval` / `new Function`, and no remote script (the CSP allows no third-party
+  script origin; the old CDN allowance was removed in 0.6.0, #345);
 - uses no inline `style` attributes or `<style>` elements for look and feel:
   put its CSS in `web/style.css` and toggle classes. Setting individual
   properties through the DOM (`el.style.left = ...`) is allowed, as the Calendar

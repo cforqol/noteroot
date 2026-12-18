@@ -7,3 +7,7 @@
 2026-12-17T00:00Z release: 0.5.0 merged (PR #349), tagged, GitHub release published, branch deleted, milestone closed; release health ticket #350; 0.6.0 branch started.
 2026-12-18T00:00Z ci: backfilled the 0.4.0 image via workflow_dispatch ref input (#352); partial subagent audit work was found in the tree, completed, tested and committed (#346).
 2026-12-18T00:00Z owner decision: AI assistant series #237-#244 deferred from 0.6.0 to milestone 0.7.0.
+2026-12-18T00:00Z security: mermaid 11.17.2 vendored under web/lib/vendor/mermaid and precached; the CSP no longer lists https://cdn.jsdelivr.net (#345).
+2026-12-18T00:00Z security: plugin sandbox limits (string.rep, patterns, format, memory watchdog, table depth), goroutine dump without arguments, signed backups need a signature when a key is configured (signature_missing), drill hashes the copy it uses, atomic unlock throttle, vim refuses JS eval, 0600 backup files (#346).
+2026-12-18T00:00Z owner decision: a session the server reports as expired removes the offline read copies (read cache, clean notes, checked-plain markers) and keeps unsynced work and crash pads; ADR 0009 updated (#346).
+2026-12-18T00:00Z docs: README and docs reviewed against the code for 0.5.0 and 0.6.0 changes; stale CDN, cache-version, diff3 and test-count statements fixed.
