@@ -113,6 +113,7 @@ import {
 } from '/lib/trash.js';
 import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/lib/auth.js';
 import { createExpiryCleanup } from '/lib/expiry.js';
+import { createAutoscroll } from '/lib/autoscroll.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -2160,6 +2161,7 @@ async function openHomepage() {
   showNoSelection();
 }
 
+let autoscroll = null; // the reader's auto-scroll (#299), created with the note actions below
 /**
  * The one place that decides what the content pane shows and which
  * buttons go with it. Every transition — opening a note, opening or
@@ -2188,6 +2190,8 @@ function setView(next) {
   $("editbtn").hidden = !inline;
   $("historybtn").hidden = !inline;
   $("copybtn").hidden = !inline;
+  $("autoscrollbtn").hidden = !inline;
+  autoscroll?.stop("view");
   $("noteactionsbtn").hidden = !(next === "read" && isPhone());
   $("notereloadbtn").hidden = next !== "read";
   $("note-bar").hidden = next !== "read";
@@ -2201,6 +2205,7 @@ function setView(next) {
 
 async function openNote(path, btn) {
   if (!slug) return;
+  autoscroll?.stop("note");
   // Picking the note you are editing keeps you in the editor.
   if (editing && editing.path === path) return;
   if (editing?.scratch && !(await flushEditor(true))) return; // Save cancelled: stay
@@ -7797,9 +7802,29 @@ $("noteactionsbtn")?.addEventListener("click", () => {
   showMenu(r.left, r.bottom + 4, noteActionItems({
     copy: () => $("copybtn").click(),
     history: () => $("historybtn").click(),
+    autoscroll: { running: autoscroll.running(), toggle: toggleAutoscroll },
     edit: () => $("editbtn").click(),
   }));
 });
+
+// Auto-scroll while reading (#299): the Scroll button (a menu item on a phone)
+// moves the note down at the speed chosen in Settings; see lib/autoscroll.js.
+autoscroll = createAutoscroll({
+  el: $("note"),
+  getSpeed: () => getSettings().autoScrollSpeed,
+  onChange: (running) => {
+    const btn = $("autoscrollbtn");
+    btn.textContent = running ? "⏸ Stop" : "▶ Scroll";
+    btn.setAttribute("aria-pressed", String(running));
+  },
+});
+// Nothing happens on a note that fits the screen or is already at its end: say so.
+const toggleAutoscroll = () => {
+  const was = autoscroll.running();
+  autoscroll.toggle();
+  if (!was && !autoscroll.running()) toast("Nothing to scroll: the note fits on the screen or is at its end.");
+};
+$("autoscrollbtn")?.addEventListener("click", toggleAutoscroll);
 
 qa('input[name="theme"]').forEach((r) => r.addEventListener("change", () => chooseTheme(r.value)));
 qa('input[name="tree-placement"]').forEach((r) => r.addEventListener("change", () => {

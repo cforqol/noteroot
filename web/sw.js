@@ -55,6 +55,7 @@ const STATIC_ASSETS = [
   "/lib/dialog.js",
   "/lib/duplicates.js",
   "/lib/encryption.js",
+  "/lib/autoscroll.js",
   "/lib/blocked-images.js",
   "/lib/error-log.js",
   "/lib/expiry.js",

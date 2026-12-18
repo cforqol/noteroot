@@ -213,6 +213,8 @@ export function setHomepage(slug, path, storage = defaultStorage()) {
 export const SETTINGS = {
   fontSize: { key: 'nr.fontSize', choices: ['small', 'medium', 'large'], fallback: 'medium' },
   readingWidth: { key: 'nr.readingWidth', choices: ['narrow', 'normal', 'wide'], fallback: 'normal' },
+  // pixels per second of the reader's auto-scroll (#299)
+  autoScrollSpeed: { key: 'nr.autoScrollSpeed', choices: ['15', '30', '60', '120'], fallback: '30' },
   headingArrowSize: { key: 'nr.headingArrowSize', choices: ['small', 'medium', 'large'], fallback: 'medium' },
   autosave: { key: 'nr.autosave', choices: ['1000', '2000', '5000', '10000', '0'], fallback: '2000' },
   scratchMinWords: { key: 'nr.scratchMinWords', choices: ['0', '25', '50', '100', '200', '500'], fallback: '0' },

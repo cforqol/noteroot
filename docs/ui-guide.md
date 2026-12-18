@@ -753,9 +753,9 @@ Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-on
     token, `--dropdown-size` (#298): at least 44×44 px on phones and touch
     (coarse pointer) devices, at least 28 px high on desktop.
   - The in-app help states that split view is desktop-only (#147).
-  - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
-    dropdown (`#noteactionsbtn`). On wider windows they are separate buttons
-    (Edit now carries the ✎ icon).
+  - **Copy**, **History**, **Scroll** and **Edit** in the note bar collapse into
+    one **⋯** dropdown (`#noteactionsbtn`). On wider windows they are separate
+    buttons (Edit now carries the ✎ icon).
   - **One view at a time** ([ADR 0011](adr/0011-phone-sheet-dock.md)). The
     drawer and the note panel each show a single view and switch between
     them on a bottom tab bar (the dock: 56 px tabs with icon and label, an
@@ -1138,3 +1138,16 @@ Encryption page has a **Conversion** sub-heading for the actions that rewrite
 every file. Every page is a labelled region (`aria-labelledby` its heading) and
 each danger zone is a labelled group. No setting was removed or renamed; ids,
 `data-setting` attributes and persistence are unchanged.
+
+## Auto-scroll while reading (#299)
+
+The **▶ Scroll** button in the note bar (an item of the **⋯** menu on a phone)
+makes the note scroll down by itself, for reading without touching the screen.
+The button turns into **⏸ Stop** while it runs. Settings → Appearance → Reading →
+**Auto-scroll speed** sets the pace (Slow 15, Medium 30, Fast 60, Very fast 120
+pixels per second); a change applies at once. It stops by itself when you take
+over (touching or scrolling the note, a scrolling key such as the arrows, Page
+Up/Down, Home, End or Space, dragging the scrollbar), at the end of the note,
+when the page is hidden, when you open another note and when you start editing.
+It does nothing on a note that fits on the screen. The speed is a per-browser
+preference and is part of the preferences export.

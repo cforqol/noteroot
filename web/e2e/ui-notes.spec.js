@@ -770,6 +770,36 @@ test('heading arrow size is a Settings choice, applies live and persists (#97)',
   await expect(page.locator('[data-setting="headingArrowSize"]')).toHaveValue('large');
 });
 
+test('desktop: the Scroll button moves the note by itself and a touch of the wheel stops it (#299)', async ({ page }) => {
+  const body = Array.from({ length: 120 }, (_, i) => `Paragraph ${i + 1} of a long note.\n`).join('\n');
+  await put('auto-scroll.md', `# Auto scroll\n\n${body}`);
+  await page.addInitScript(() => localStorage.setItem('nr.autoScrollSpeed', '120'));
+  await openApp(page);
+  await row(page, 'auto-scroll.md').click();
+  await expect(page.locator('#note')).toContainText('Paragraph 120');
+  const button = page.locator('#autoscrollbtn');
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(button).toHaveText('⏸ Stop');
+  await expect.poll(() => page.evaluate(() => document.getElementById('note').scrollTop)).toBeGreaterThan(40);
+
+  await page.locator('#note').hover();
+  await page.mouse.wheel(0, 10);
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await expect(button).toHaveText('▶ Scroll');
+  const stopped = await page.evaluate(() => document.getElementById('note').scrollTop);
+  await page.waitForTimeout(400);
+  expect(Math.abs((await page.evaluate(() => document.getElementById('note').scrollTop)) - stopped)).toBeLessThan(3);
+
+  // With the keyboard: Space on the focused button starts it and Space stops it again.
+  await button.focus();
+  await page.keyboard.press('Space');
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Space');
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+});
+
 test('desktop: left-click and hold on a note toggles multi-select without opening it (#84)', async ({ page }) => {
   await put('press-hold.md', '# Press hold\n\nBody.\n');
   await put('press-hold-2.md', '# Press hold 2\n\nOther body.\n');

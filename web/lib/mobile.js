@@ -2,10 +2,11 @@
 // the single note-actions dropdown that replaces Copy / History / Edit.
 
 /** Menu items for the note-actions dropdown, in display order. */
-export function noteActionItems({ copy, history, edit }) {
+export function noteActionItems({ copy, history, edit, autoscroll }) {
   return [
     { label: "⧉ Copy", onSelect: copy },
     { label: "🕐 History", onSelect: history },
+    ...(autoscroll ? [{ label: autoscroll.running ? "⏸ Stop scrolling" : "▶ Scroll", onSelect: autoscroll.toggle }] : []),
     { label: "✎ Edit", onSelect: edit },
   ];
 }
