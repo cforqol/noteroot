@@ -248,6 +248,12 @@ func TestSecurityHeaders_cspAllowsWasmButNotEval(t *testing.T) {
 				t.Errorf("%s: script-src = %v, must not contain %s", name, srcs, banned)
 			}
 		}
+		// no third-party script origin (#345): mermaid is vendored
+		for _, src := range srcs {
+			if strings.Contains(src, "://") || strings.Contains(src, ".") {
+				t.Errorf("%s: script-src = %v, must not allow the origin %s", name, srcs, src)
+			}
+		}
 	}
 }
 

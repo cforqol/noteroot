@@ -46,7 +46,7 @@ func SecurityHeadersFor(extraConnectOrigins string) func(http.Handler) http.Hand
 
 func securityHeadersMW(connectSrc string, next http.Handler) http.Handler {
 	csp := "default-src 'none'; " +
-		"script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; " +
+		"script-src 'self' 'wasm-unsafe-eval'; " +
 		"style-src 'self'; " +
 		"img-src 'self' data: https: blob:; " +
 		"media-src 'self' blob:; " +

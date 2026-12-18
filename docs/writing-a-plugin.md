@@ -181,7 +181,7 @@ existing `/api/v1/integrations/*` route and the server configuration.
 
 ## Content-Security-Policy
 
-The server sends `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`
+The server sends `script-src 'self' 'wasm-unsafe-eval'`
 and `style-src 'self'`, with no `unsafe-inline` (`internal/httpapi/middleware.go`).
 So a plugin:
 

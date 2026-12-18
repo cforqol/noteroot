@@ -340,7 +340,7 @@ decision**.
     and sync tools that copy the profile are in the same position.
   - **Does not protect against XSS.** Any script running in the origin can use
     the key to decrypt. The CSP (#130) is only a partial mitigation:
-    `script-src` allows `https://cdn.jsdelivr.net` and `'wasm-unsafe-eval'`
+    `script-src` allows `https://cdn.jsdelivr.net` (removed by #345 in 0.6.0) and `'wasm-unsafe-eval'`
     and `img-src` allows `https:` (`internal/httpapi/middleware.go`), so it
     does not close this gap; the sanitising rules in #158's threat-model section
     are the other control.

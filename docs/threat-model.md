@@ -182,7 +182,7 @@ consequences for design decisions elsewhere.
   that cannot be normalized matches no qualified grant, so a qualified token
   stays inside its subtree.
 - Every response carries a Content-Security-Policy (`default-src 'none'`,
-  `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`,
+  `script-src 'self' 'wasm-unsafe-eval'`,
   `style-src 'self'`, `frame-ancestors 'self'`; full header in
   [architecture.md](architecture.md) §13–15). `'wasm-unsafe-eval'` is a
   deliberate, narrow allowance: the browser cannot compile vim.wasm without
@@ -313,11 +313,9 @@ normally also a dirty copy in the store, which is counted). A crash pad of a tab
 - **XSS and CSP.** Script running in the page's origin can read the store, the
   caches and any key held by the page. The sanitising of rendered notes and the
   CSP (#130) are the controls, and the CSP is only a partial one:
-  `script-src` allows `https://cdn.jsdelivr.net` (still needed for Mermaid only:
-  highlight.js is served from `/lib/vendor/hljs/`, pinned at 11.13.0, and Mermaid
-  is pinned to the exact `11.17.2`; a dynamic `import()` cannot carry SRI, so
-  vendoring Mermaid, about 30 KB entry plus lazy chunks of several MB, is the
-  remaining step to drop the CDN origin) and `'wasm-unsafe-eval'`, and
+  `script-src` allows no third-party origin (highlight.js and Mermaid are served
+  from `/lib/vendor/`, pinned at 11.13.0 and 11.17.2, #345) but allows
+  `'wasm-unsafe-eval'`, and
   `img-src` allows `https:`, so a successful injection is not contained by it.
   The same-origin policy keeps other sites out; nothing here defends against
   an extension or malware with access to the profile.

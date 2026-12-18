@@ -490,14 +490,14 @@ let mermaidReady = null; // Promise<mermaid module> | null
 
 async function loadMermaid() {
   if (mermaidReady) return mermaidReady;
-  mermaidReady = import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")
+  mermaidReady = import("/lib/vendor/mermaid/mermaid.esm.min.mjs")
     .then((mod) => {
       const m = mod.default || mod;
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
       return m;
     })
     .catch((e) => {
-      console.warn("[mermaid] could not load mermaid from the CDN; diagrams will render as plain code", e);
+      console.warn("[mermaid] could not load mermaid; diagrams will render as plain code", e);
       return null;
     });
   return mermaidReady;

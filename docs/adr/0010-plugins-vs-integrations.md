@@ -316,7 +316,7 @@ by the owner, not assumed here.
 - Which saved top bar layout ids are "gone for good" (#321): decided as ids that
   no plugin registered in the session contributed, once loading has finished,
   pruned when the layout is saved from Settings → Top bar.
-- The `script-src` of the CSP currently allows `https://cdn.jsdelivr.net`;
+- The `script-src` of the CSP allowed `https://cdn.jsdelivr.net` (removed by #345 in 0.6.0);
   whether plugin code may ever rely on it (assumed no) is not decided.
 - User-installed plugins and the isolation they would need (deferred, no
   target version).

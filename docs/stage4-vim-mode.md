@@ -254,6 +254,7 @@ default-src 'none';
 > runs under the app's one CSP (`internal/httpapi/middleware.go`), whose
 > script directive is `script-src 'self' 'wasm-unsafe-eval'
 > https://cdn.jsdelivr.net` with `style-src 'self'` (no `'unsafe-inline'`).
+> (Superseded by #345: since 0.6.0 the CDN origin is gone and Mermaid is vendored.)
 > `'wasm-unsafe-eval'` is what lets the browser compile `vim.wasm`; without
 > it the editor hangs on "Starting Vim…". It allows WebAssembly compilation
 > only — JavaScript `eval` and inline scripts stay blocked.
