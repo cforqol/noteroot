@@ -67,6 +67,7 @@ func newSandbox(p *Plugin) (*lua.LState, error) {
 	} {
 		L.SetGlobal(name, lua.LNil)
 	}
+	hardenStrings(L)
 	p.installAPI(L)
 	return L, nil
 }

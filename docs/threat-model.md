@@ -412,3 +412,22 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
   a hook with no secret answer the same `404`, so only a hook that exists and
   has a secret can be told apart (`401`/`429`), by someone who holds no
   secret and gets ten guesses a minute.
+
+## Plugin sandbox limits and diagnostics (#346)
+
+The VM context stops Lua instructions, but one call into a Go string function is
+opaque to it. `internal/plugins/limits.go` therefore closes the ways a plugin
+could still take the host down: `string.rep` refuses a result over 8 MiB,
+patterns longer than 256 bytes or whose worst case (subject length to the power
+of the number of unbounded quantifiers) exceeds 10^10 steps are refused by
+`find`, `match`, `gmatch` and `gsub` (a plain `find` is exempt), `string.format`
+refuses widths and precisions over four digits, and `string.dump` is removed. A
+watchdog cancels an invocation whose heap growth exceeds 512 MiB (the heap is
+process-wide, so this is a backstop, not an accounting); the plugin is torn down
+and rebuilt like after a timeout and the call fails with "plugin memory limit
+exceeded". Tables crossing the plugin boundary are limited to 64 levels, so a
+self-referencing table is an error, not a stack overflow of the host. The
+diagnostics bundle writes the goroutine dump with `debug=1`, which prints no call
+arguments (`debug=2` would put the first bytes of values such as a notebook key
+into the bundle). Not covered: a plugin can still use CPU up to its timeout, and
+the circuit breaker is the only control against repeated abuse.

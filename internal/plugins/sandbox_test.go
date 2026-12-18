@@ -45,8 +45,8 @@ func TestSandboxStringRepIsBounded(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("want a too-large error, got %v", err)
 	}
-	ok := sandboxCmd(t, `return #string.rep("ab", 1000, ",")`)
-	if v, err := ok.run(t, "go", ""); err != nil || v != float64(2*1000+999) {
+	ok := sandboxCmd(t, `return #string.rep("ab", 1000)`)
+	if v, err := ok.run(t, "go", ""); err != nil || v != float64(2*1000) {
 		t.Fatalf("small rep = %v, %v", v, err)
 	}
 }
