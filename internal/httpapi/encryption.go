@@ -757,13 +757,15 @@ func (s *Server) wipeTransient(nb *notebooks.Notebook) {
 	if err := os.RemoveAll(transformCacheDir(nb)); err != nil {
 		s.log.Warn("could not remove cached transforms", "notebook", slug, "err", err)
 	}
-	ents, err := os.ReadDir(nb.Layout.Transfers())
-	if err != nil {
-		return
-	}
-	for _, e := range ents {
-		if err := os.RemoveAll(filepath.Join(nb.Layout.Transfers(), e.Name())); err != nil {
-			s.log.Warn("could not remove staged transfers", "notebook", slug, "err", err)
+	for _, dir := range []string{nb.Layout.Transfers(), nb.Layout.Import()} {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range ents {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				s.log.Warn("could not remove staged transfers", "notebook", slug, "err", err)
+			}
 		}
 	}
 	s.log.Debug("transient plaintext removed", "notebook", slug)

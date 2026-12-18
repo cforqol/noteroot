@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"noteroot/internal/archiveimport"
 	"noteroot/internal/frontmatter"
@@ -75,7 +76,12 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("import archive: start", "notebook", slug, "dest", dest, "dry_run", dryRun, "request_id", reqID)
 
-	scratch, err := os.MkdirTemp("", "noteroot-archive-import-*")
+	scratch, err := s.importStaging(nb)
+	if errors.Is(err, errNoSecureTemp) {
+		s.log.Warn("import archive: no memory-backed temp dir for an encrypted notebook", "notebook", slug, "request_id", reqID)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "importing into an encrypted notebook needs a memory-backed temporary directory on the server"})
+		return
+	}
 	if err != nil {
 		s.log.Error("import archive: scratch dir failed", "notebook", slug, "err", err, "request_id", reqID)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "import unavailable"})
@@ -159,6 +165,41 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dryRun": dryRun, "format": format, "notes": results, "summary": sum,
 	})
+}
+
+// errNoSecureTemp: an encrypted notebook's plaintext may only be staged in
+// RAM and the host has no such directory.
+var errNoSecureTemp = errors.New("no memory-backed temporary directory")
+
+// staleImportAge is how old a staging directory must be before the next
+// import removes it as the leftover of a killed request.
+const staleImportAge = 24 * time.Hour
+
+// importStaging makes the scratch directory of one archive import (#303). A
+// plain notebook stages in its `.notebook/.import` folder, outside the vault
+// and on the same disk as the data; an encrypted notebook only in the
+// memory-backed directory of transforms (secureTempDir), so its plaintext
+// never reaches disk. The caller removes the returned directory.
+func (s *Server) importStaging(nb *notebooks.Notebook) (string, error) {
+	base, ok := secureTempDir(nb)
+	if !ok {
+		return "", errNoSecureTemp
+	}
+	if base != "" {
+		return os.MkdirTemp(base, "noteroot-archive-import-*")
+	}
+	base = nb.Layout.Import()
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	if left, err := os.ReadDir(base); err == nil {
+		for _, e := range left {
+			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > staleImportAge {
+				_ = os.RemoveAll(filepath.Join(base, e.Name()))
+			}
+		}
+	}
+	return os.MkdirTemp(base, "import-*")
 }
 
 // spoolArchive copies the upload (multipart "file" or raw body) to dst and
@@ -294,6 +335,11 @@ func (f *foreignImport) note(member, dest string) archiveNoteResult {
 		return fail("read failed")
 	}
 	text := archiveimport.ToMarkdown(member, raw)
+	if archiveimport.IsMarkdown(member) {
+		// the other application's tags become noteroot tags (#303); the
+		// attachment links below only change the body
+		text = archiveimport.ConvertFrontmatter(text)
+	}
 
 	text = archiveimport.RewriteRefs(text, func(target string) (string, bool) {
 		att, ok := f.index.Resolve(member, target)

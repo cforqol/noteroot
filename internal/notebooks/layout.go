@@ -16,6 +16,7 @@ const (
 	IntegrationsDir = "integrations"
 	HooksDir        = "hooks"
 	TransfersDir    = "transfers"
+	ImportDir       = ".import"
 	StateDB         = "state.db"
 	IndexDB         = "index.db"
 	PlatformDB      = "platform.db"
@@ -63,6 +64,12 @@ func (l Layout) Collections() string { return filepath.Join(l.root, AppDir, Coll
 // and safe to delete at any time, same as the rest of AppDir's disposable
 // state.
 func (l Layout) Transfers() string { return filepath.Join(l.root, AppDir, TransfersDir) }
+
+// Import is the staging folder of the archive import (#303): an uploaded
+// archive is extracted into a fresh directory here, outside the vault, and
+// the directory is removed when the request ends. It is not created with the
+// notebook; leftovers of a killed request are removed by the next import.
+func (l Layout) Import() string { return filepath.Join(l.root, AppDir, ImportDir) }
 
 // Integrations holds outbound webhook configs (<name>.toml); Hooks
 // holds inbound webhook configs (<name>.toml). Both are git-friendly

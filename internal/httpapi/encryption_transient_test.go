@@ -152,14 +152,16 @@ func TestEnableWipesTransformCacheAndTransfers(t *testing.T) {
 	nb, _ := srv.reg.Get("work")
 	cache := transformCacheDir(nb)
 	staged := filepath.Join(nb.Layout.Transfers(), "upload", "u1")
-	for _, d := range []string{cache, staged} {
+	imported := filepath.Join(nb.Layout.Import(), "import-killed")
+	for _, d := range []string{cache, staged, imported} {
 		_ = os.MkdirAll(d, 0o755)
 	}
 	_ = os.WriteFile(filepath.Join(cache, "old.jpg"), []byte("PLAIN-THUMB"), 0o644)
 	_ = os.WriteFile(filepath.Join(staged, "data"), []byte("PLAIN-STAGED"), 0o644)
+	_ = os.WriteFile(filepath.Join(imported, "x.md"), []byte("PLAIN-IMPORT"), 0o644)
 
 	enableEnc(t, srv)
-	for _, p := range []string{filepath.Join(cache, "old.jpg"), filepath.Join(staged, "data")} {
+	for _, p := range []string{filepath.Join(cache, "old.jpg"), filepath.Join(staged, "data"), filepath.Join(imported, "x.md")} {
 		if _, err := os.Stat(p); err == nil {
 			t.Fatalf("plaintext leftover survived enable: %s", p)
 		}
@@ -171,11 +173,16 @@ func TestLockWipesStagedTransfers(t *testing.T) {
 	enableEnc(t, srv)
 	nb, _ := srv.reg.Get("work")
 	staged := filepath.Join(nb.Layout.Transfers(), "import", "j1")
+	imported := filepath.Join(nb.Layout.Import(), "import-killed")
 	_ = os.MkdirAll(staged, 0o755)
+	_ = os.MkdirAll(imported, 0o755)
 	_ = os.WriteFile(filepath.Join(staged, "data"), []byte("STAGED"), 0o644)
+	_ = os.WriteFile(filepath.Join(imported, "x.md"), []byte("STAGED"), 0o644)
 	postJSON(t, srv, "/n/work/encryption/lock", ``)
-	if _, err := os.Stat(staged); err == nil {
-		t.Fatal("staged transfer data survived lock")
+	for _, p := range []string{staged, imported} {
+		if _, err := os.Stat(p); err == nil {
+			t.Fatalf("staged data survived lock: %s", p)
+		}
 	}
 }
 

@@ -220,6 +220,24 @@ archive or a multipart `file` field.
   journal) and the reference is rewritten to the resource link. A reference
   that cannot be resolved is left as written and counted in `skippedRefs`.
 - An existing note is never overwritten: the new note's name gets ` (2)`.
+- Tags of the other application become noteroot tags (#303). For Markdown
+  notes (`.md`, `.markdown`) the frontmatter keys `tags`, `tag`, `keywords`
+  and `labels` (a list, or a text split at commas and white space; a leading
+  `#` is dropped) and the `#hashtags` of the body (not in fenced code or code
+  spans; headings, link anchors and numbers such as `#123` are not tags) are
+  merged, without duplicates (case-insensitive, the first spelling wins, at
+  most 100), into one `tags` list; the alias keys are removed. The rest of the
+  frontmatter keeps its order and comments and the body is not changed. A
+  note whose frontmatter is not valid YAML or not a mapping, and a note
+  without tags, is written as it is. Notes converted from `.txt` or HTML get
+  no tags.
+- Staging (#303): the archive is extracted into a fresh directory of the
+  notebook's `.notebook/.import` folder (outside the vault, mode 0700), which
+  is removed when the request ends; a directory older than a day (a killed
+  request) is removed by the next import. An encrypted notebook stages only
+  in the memory-backed directory used for transforms (`/dev/shm`), so its
+  plaintext never reaches disk; a host without one answers `503` and imports
+  nothing.
 - Attachment name and type (#191): if the archive contains noteroot's
   `resources.json` manifest (written by the zip download below), each
   attachment keeps its original filename and MIME type. Without it the
@@ -235,7 +253,8 @@ archive or a multipart `file` field.
   OS metadata (`__MACOSX`, `.DS_Store`) are ignored; password-protected
   archives are rejected. A bad archive writes nothing.
 - Errors: `400` corrupt, unsafe, encrypted or no notes found; `413` too
-  large; `415` unsupported type; plus `423`/`507` as elsewhere.
+  large; `415` unsupported type; `503` an encrypted notebook on a host without
+  a memory-backed temporary directory; plus `423`/`507` as elsewhere.
 
 ## Zip download of notes (browser API)
 
