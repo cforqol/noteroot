@@ -53,3 +53,38 @@ describe('settings structure (#145)', () => {
     }
   });
 });
+
+describe('settings sub-sections and danger zones (#311)', () => {
+  test('every section is a region labelled by its own heading', () => {
+    for (const s of doc.querySelectorAll('#settings-body > .settings-section')) {
+      const h = doc.getElementById(s.getAttribute('aria-labelledby'));
+      expect(h).not.toBeNull();
+      expect(h.tagName).toBe('H3');
+      expect(s.contains(h)).toBe(true);
+    }
+  });
+
+  test('long pages are split under sub-headings, each followed by settings', () => {
+    for (const id of ['set-appearance', 'set-tree', 'set-editor', 'set-data']) {
+      expect(doc.querySelectorAll(`#${id} > .settings-subheading`).length).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test('destructive buttons sit in a labelled danger zone', () => {
+    for (const [btn, zone] of [['clear-drafts', 'data-danger-title'], ['reset-prefs', 'data-danger-title'], ['trash-empty', 'trash-danger-title'], ['clear-offline-cache', 'offline-danger-title']]) {
+      const group = doc.getElementById(btn).closest('.settings-danger');
+      expect(group).not.toBeNull();
+      expect(group.getAttribute('role')).toBe('group');
+      expect(group.getAttribute('aria-labelledby')).toBe(zone);
+      expect(doc.getElementById(zone).textContent).toBe('Danger zone');
+    }
+  });
+
+  test('ids and data-setting attributes are unique and nothing was dropped', () => {
+    const ids = [...doc.querySelectorAll('[id]')].map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ['export-notebook', 'import-notes', 'dup-open', 'create-backup', 'export-prefs', 'import-prefs', 'trash-retention', 'install-app', 'encryption-enable']) {
+      expect(doc.getElementById(id)).not.toBeNull();
+    }
+  });
+});

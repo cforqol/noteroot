@@ -1125,3 +1125,16 @@ Notebook CRUD also lives in the notebook selector as pseudo-options (**＋ New n
 - **Modified note re-edit**: When a note is modified and the user navigates to another note and back, the note cannot be edited again until the page is refreshed. This is a state management issue that needs fixing.
 - **Calendar reminders**: The calendar is display-only. Integration with a reminder or alarm system (e.g. a Lua hook that fires before an event) is deferred.
 - **Pomodoro session count**: Phase lengths are saved in your plugin preferences and survive a restart; the session completed count still resets on page reload. A server-side or localStorage-backed counter would preserve it across sessions.
+
+## Settings layout (#311)
+
+The Settings nav is grouped under six headings (Interface, Writing, Notebook,
+Security, Extensions, System). Inside a page, related controls sit under
+sub-headings with a short description (for example Appearance: Theme and text,
+Reading, Side panel; Data: Notes, Backup, This browser). Actions that remove
+data (Clear drafts, Reset preferences, Clean up trash, Clear offline copies)
+sit in a red-bordered **Danger zone** box at the end of their page; the
+Encryption page has a **Conversion** sub-heading for the actions that rewrite
+every file. Every page is a labelled region (`aria-labelledby` its heading) and
+each danger zone is a labelled group. No setting was removed or renamed; ids,
+`data-setting` attributes and persistence are unchanged.
