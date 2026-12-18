@@ -24,14 +24,18 @@
  * - 429 / 5xx: back off (`Retry-After` honoured), other notes continue.
  * - login redirect, HTML answer, 401: the engine stops in `needs-sign-in`,
  *   the operation stays as it was; `resume()` continues from it.
- * - 412 on an update (edit-edit) and 404 (the note was deleted or renamed
- *   remotely): the remote stays and the local text is saved as a conflict copy
- *   (`conflicts.js`), a `conflicts` store entry holds both versions and the
- *   note's queued updates are dropped in the same transaction. Nothing is
- *   forced and no text is dropped; the user decides later (#154, ADR 0009
- *   "Conflict handling"). `counts.conflict` counts these entries too, and
- *   `nr:conflicts-changed` fires when they change. Should the copy itself
- *   fail, the operation is handled like any other failure of that kind.
+ * - 412 on an update (edit-edit): when the queued edit kept the text it
+ *   started from (`baseContent`) and the remote changed other lines, the
+ *   three-way merge (`merge3.js`) is sent on top of the remote version and
+ *   `nr:note-merged` fires (#316). Otherwise, and for 404 (the note was
+ *   deleted or renamed remotely): the remote stays and the local text is
+ *   saved as a conflict copy (`conflicts.js`), a `conflicts` store entry
+ *   holds both versions and the note's queued updates are dropped in the same
+ *   transaction. Nothing is forced and no text is dropped; the user decides
+ *   later (#154, ADR 0009 "Conflict handling"). `counts.conflict` counts
+ *   these entries too, and `nr:conflicts-changed` fires when they change.
+ *   Should the copy itself fail, the operation is handled like any other
+ *   failure of that kind.
  * - 422 "Idempotency-Key was already used for a different request": the first
  *   send of that key may have landed with other text. The op takes a new
  *   key once and goes again (its unchanged baseSha then yields 412 if it
@@ -72,6 +76,7 @@
 import { isOnline as defaultIsOnline, whenOnline as defaultWhenOnline, onOfflineChange as defaultOnOfflineChange } from './offline.js';
 import { replayUpdate, replayCreate, replayStructure, getSource } from './notes-api.js';
 import { saveConflictCopy, conflictDate, CONFLICTS_CHANGED_EVENT } from './conflicts.js';
+import { merge3 } from './merge3.js';
 import { OUTBOX_CHANGED_EVENT } from './offline-writes.js';
 import { createRunLock } from './sync-lock.js';
 import { isValidId, readFrontmatter, normalizeNote } from './frontmatter.js';
@@ -86,6 +91,9 @@ export const STATES = ['idle', 'running', 'paused', 'needs-sign-in', 'account-mi
 const IDENTITY_CHECKS = 3; // claims of the account while the session user keeps changing
 const HOLD_MAX_AGE_MS = 600_000; // a discard that keeps text takes seconds; a hold this old is a crashed one (#336)
 const SUPPORTED_TYPES = new Set(['create', 'update', 'rename', 'move', 'delete']);
+/** Fired on the engine's target when an edit was merged into a newer remote text (#316). */
+export const NOTE_MERGED_EVENT = 'nr:note-merged';
+
 const COUNT_KEYS = ['total', 'pending', 'inflight', 'conflict', 'failed', 'paused'];
 
 /** Delay before attempt number `attempts + 1`, `attempts >= 1` already made. */
@@ -367,6 +375,10 @@ export function createSyncEngine({
         else log.debug('the remote text could not be read for a conflict entry', { run, opId: op.opId });
       }
     }
+    if (reason === 'edit-edit' && remote && typeof op.baseContent === 'string') {
+      const merged = await mergeEdit(store, op, remote, content, run);
+      if (merged) return merged;
+    }
     let copy;
     try {
       copy = await saveConflictCopy({
@@ -395,6 +407,32 @@ export function createSyncEngine({
     }
     log.warn('operation conflicted, the local text was kept as a conflict copy', { run, opId: op.opId, type: op.type, kind: reason });
     return announceConflict();
+  }
+
+  /**
+   * An edit that met a newer remote text (#316): when it and the remote text
+   * changed different parts of the text the edit started from, the two
+   * edits merge and the result is sent on top of the remote version. Resolves like
+   * `replayOne`, or to null when a conflict copy must be kept instead
+   * (overlapping changes, a remote that changed again meanwhile).
+   */
+  async function mergeEdit(store, op, remote, content, run) {
+    if (!remote.sha || typeof remote.text !== 'string') return null;
+    const m = merge3(op.baseContent, content, remote.text);
+    if (!m.ok) return null;
+    let res;
+    try {
+      res = await send({ ...op, baseSha: remote.sha, opId: `${op.opId}:merge` }, m.text);
+    } catch (err) {
+      const kind = classifyFailure(err);
+      if (kind === 'conflict' || kind === 'missing') return null;
+      return handleFailure(store, op, err, run, content, true);
+    }
+    const sha = res?.sha || await shaOfSent(op, m.text, run);
+    if (!(await store.completeUpdate(op.seq, { sha, sentContent: m.text, replaces: content }))) return 'cleared';
+    log.info('an edit was merged with a newer remote text', { run, opId: op.opId });
+    target.dispatchEvent(new CustomEvent(NOTE_MERGED_EVENT, { detail: { slug: op.slug, path: op.path } }));
+    return 'sent';
   }
 
   async function announceConflict() {

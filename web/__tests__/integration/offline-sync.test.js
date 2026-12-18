@@ -22,7 +22,9 @@ const taken = new Set(); // paths the server already has: a create-only write th
 let deleteStale = false; // a guarded delete finds the note changed elsewhere
 const syncLog = []; // the engine's info lines: a run is over when as many finished as started
 let down = false;
-let putMode = 'ok'; // ok | html | conflict
+let putMode = 'ok'; // ok | html | conflict | stale (412 unless the write is guarded by the newer version)
+let remoteRaw = RAW; // what the raw source route answers
+let remoteEtag = 's1';
 let sessionUser = null; // the signed-in account the session endpoint reports
 const respond = (status, body, headers = {}) => ({
   ok: status >= 200 && status < 300,
@@ -57,13 +59,14 @@ async function fakeFetch(url, init = {}) {
     case 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }] });
     case 'GET /n/nb/tree': return respond(200, { name: '', path: '', isDir: true, children: [{ name: 'a.md', path: 'a.md', isDir: false, size: 1 }] });
     case 'GET /n/nb/note': return respond(200, { path: 'a.md', html: '<p>server copy</p>', sha: 's1', title: 'plain' });
-    case 'GET /n/nb/raw': return respond(200, RAW, { ETag: '"s1"' });
+    case 'GET /n/nb/raw': return respond(200, remoteRaw, { ETag: `"${remoteEtag}"` });
     case 'GET /n/nb/encryption': return respond(200, { enabled: false });
     case 'PUT /n/nb/note': {
       puts.push({ path: u.searchParams.get('path'), body: init.body, headers: init.headers, redirect: init.redirect });
       if (putMode === 'html') {
         return { ...respond(200, '<html>login</html>', { 'Content-Type': 'text/html' }), json: async () => { throw new SyntaxError('html'); } };
       }
+      if (putMode === 'stale' && init.headers['If-Match'] !== `"${remoteEtag}"`) return respond(412, { error: 'changed', currentSha: remoteEtag }, { 'Content-Type': 'application/json' });
       if (putMode === 'conflict' && u.searchParams.get('path') === 'a.md') return respond(412, { error: 'changed', currentSha: 'remote9' }, { 'Content-Type': 'application/json' });
       if (taken.has(u.searchParams.get('path')) && init.headers['If-None-Match'] === '*') return respond(412, { error: 'exists', currentSha: 'remote1' }, { 'Content-Type': 'application/json' });
       return respond(200, { sha: `new-${puts.length}`, id: `ULID-${puts.length}` }, { 'Content-Type': 'application/json' });
@@ -209,6 +212,35 @@ test('a 412 on replay keeps the remote, saves the local text as a conflict copy 
   expect(await withStore((s) => s.getNote('nb', 'a.md'))).toMatchObject({ content: RAW, dirty: false, baseSha: 's1' });
   expect(changed).toContain(1);
   putMode = 'ok';
+});
+
+test('an offline edit of other lines than the remote one is merged, not kept as a conflict copy (#316)', async () => {
+  const base = 'one\ntwo\nthree\nfour\nfive\n';
+  await withStore((s) => s.putNote('nb', 'a.md', { content: base, baseSha: 's1', dirty: false }));
+  await goOffline();
+  await saveNote('nb', 'a.md', 'ONE\ntwo\nthree\nfour\nfive\n', { baseSha: 's1' });
+  expect((await withStore((s) => s.listOutbox()))[0].baseContent).toBe(base);
+  const conflictsBefore = (await withStore((s) => s.listConflicts())).length;
+  puts.length = 0;
+  putMode = 'stale';
+  remoteRaw = 'one\ntwo\nthree\nfour\nFIVE\n';
+  remoteEtag = 's2';
+  const finished = [];
+  window.addEventListener('nr:replay-finished', (e) => finished.push(e.detail));
+  const merged = [];
+  window.addEventListener('nr:note-merged', (e) => merged.push(e.detail));
+  down = false;
+  setOnline(true);
+  await until(() => finished.some((d) => d.outcome === 'drained'), 'run finished');
+  expect(puts.map((p) => p.headers['If-Match'])).toEqual(['"s1"', '"s2"']);
+  expect(puts[1].body).toBe('ONE\ntwo\nthree\nfour\nFIVE\n');
+  expect(await withStore((s) => s.listOutbox())).toEqual([]);
+  expect(await withStore((s) => s.listConflicts())).toHaveLength(conflictsBefore);
+  expect(await withStore((s) => s.getNote('nb', 'a.md'))).toMatchObject({ content: 'ONE\ntwo\nthree\nfour\nFIVE\n', dirty: false });
+  expect(merged).toEqual([{ slug: 'nb', path: 'a.md' }]);
+  putMode = 'ok';
+  remoteRaw = RAW;
+  remoteEtag = 's1';
 });
 
 const pressButton = async (label) => {

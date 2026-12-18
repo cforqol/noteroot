@@ -7,7 +7,7 @@
 import { jest } from '@jest/globals';
 import {
   createSyncEngine, backoffDelay, parseRetryAfter, classifyFailure, countOps,
-  BACKOFF_BASE_MS, BACKOFF_CAP_MS, RETRY_AFTER_MAX_MS, REPLAY_FINISHED_EVENT,
+  BACKOFF_BASE_MS, BACKOFF_CAP_MS, RETRY_AFTER_MAX_MS, REPLAY_FINISHED_EVENT, NOTE_MERGED_EVENT,
 } from '../../lib/sync-engine.js';
 import { LOCK_NAME } from '../../lib/sync-lock.js';
 import { OUTBOX_CHANGED_EVENT } from '../../lib/offline-writes.js';
@@ -2378,5 +2378,131 @@ describe('the low findings of the sync engine (#327)', () => {
       await b.engine.replayNow();
       expect(a.sends.length + b.sends.length).toBe(2);
     });
+  });
+});
+
+describe('a three-way merge before a conflict copy (#316)', () => {
+  const base = 'one\ntwo\nthree\nfour\nfive';
+  const local = 'ONE\ntwo\nthree\nfour\nfive';
+  const remote = 'one\ntwo\nthree\nfour\nFIVE';
+  const merged = 'ONE\ntwo\nthree\nfour\nFIVE';
+  const first412 = (second) => {
+    let n = 0;
+    return async (o, content) => {
+      n += 1;
+      if (n === 1) throw httpError(412);
+      return second(o, content);
+    };
+  };
+  const run = (opExtra, over = {}) => setup({
+    ops: [op('a.md', { baseContent: base, ...opExtra })],
+    notes: { 'nb/a.md': { content: local, baseSha: 's0', dirty: true } },
+    send: first412(async () => ({ sha: 'merged-sha' })),
+    fetchRemote: async () => ({ text: remote, sha: 'remote-sha' }),
+    ...over,
+  });
+
+  test('edits of different lines merge, are sent on the remote version and no copy is made', async () => {
+    const { engine, store, sends, copies, target, log: lg } = run();
+    const seen = [];
+    target.addEventListener(NOTE_MERGED_EVENT, (e) => seen.push(e.detail));
+    await engine.start();
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({ path: 'a.md', baseSha: 'remote-sha', content: merged });
+    expect(sends[1].opId).toBe(`${sends[0].opId}:merge`);
+    expect(copies).toEqual([]);
+    expect(store.conflicts).toEqual([]);
+    expect(store.outbox).toEqual([]);
+    expect(store.completed).toMatchObject({ sha: 'merged-sha', sentContent: merged, replaces: local });
+    expect(store.copies.get('nb/a.md')).toMatchObject({ content: merged, baseSha: 'merged-sha', dirty: false });
+    expect(seen).toEqual([{ slug: 'nb', path: 'a.md' }]);
+    expect(engine.getState().counts).toMatchObject({ conflict: 0, total: 0 });
+    expect(JSON.stringify(lg.info.mock.calls)).not.toContain('FIVE');
+  });
+
+  test('a send that answers without a version reads it back; text that is not the merge gives none', async () => {
+    const { engine, store } = run({}, { send: first412(async () => ({})) });
+    await engine.start();
+    expect(store.completed).toMatchObject({ sha: undefined, sentContent: merged });
+  });
+
+  test('overlapping changes keep a conflict copy as before', async () => {
+    const { engine, store, copies } = run({}, { fetchRemote: async () => ({ text: 'uno\ntwo\nthree\nfour\nfive', sha: 'remote-sha' }) });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(copies[0].content).toBe(local);
+    expect(store.conflicts[0]).toMatchObject({ kind: 'edit-edit' });
+  });
+
+  test('an edit without its base text keeps a conflict copy', async () => {
+    const { engine, store, copies } = run({ baseContent: undefined });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(store.conflicts).toHaveLength(1);
+  });
+
+  test('a remote answer without a version or a text keeps a conflict copy', async () => {
+    for (const r of [{ text: remote, sha: '' }, { text: undefined, sha: 'x' }]) {
+      const { engine, copies } = run({}, { fetchRemote: async () => r });
+      await engine.start();
+      expect(copies).toHaveLength(1);
+    }
+  });
+
+  test('a remote that changed again (412 on the merged send) keeps a conflict copy', async () => {
+    const { engine, store, copies } = run({}, { send: async () => { throw httpError(412); } });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(copies[0].content).toBe(local);
+    expect(store.conflicts).toHaveLength(1);
+  });
+
+  test('a note deleted meanwhile (404 on the merged send) keeps a conflict copy', async () => {
+    const { engine, copies } = run({}, { send: first412(async () => { throw httpError(404); }) });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+  });
+
+  test('a transient failure of the merged send leaves the edit queued for a retry', async () => {
+    const { engine, store, copies } = run({}, { send: first412(async () => { throw httpError(503); }) });
+    await engine.start();
+    expect(copies).toEqual([]);
+    expect(store.conflicts).toEqual([]);
+    expect(store.outbox).toHaveLength(1);
+    expect(store.outbox[0]).toMatchObject({ state: 'pending', attempts: 1, baseContent: base, baseSha: 's0' });
+  });
+
+  test('a merged send whose answer was lost converges on a retry under the same key', async () => {
+    let remoteNow = { text: remote, sha: 'remote-sha' };
+    let n = 0;
+    const ctx = run({}, {
+      fetchRemote: async () => remoteNow,
+      send: async (o, content) => {
+        n += 1;
+        if (n === 1 || n === 3) throw httpError(412);
+        if (n === 2) { remoteNow = { text: content, sha: 'merged-sha' }; throw httpError(503); } // landed, answer lost
+        return { sha: 'merged-sha-2' };
+      },
+    });
+    await ctx.engine.start();
+    await ctx.clock.advance(120000);
+    await ctx.engine.replayNow();
+    expect(ctx.sends.map((x) => x.opId)).toEqual([ctx.sends[0].opId, `${ctx.sends[0].opId}:merge`, ctx.sends[0].opId, `${ctx.sends[0].opId}:merge`]);
+    expect(ctx.sends[3]).toMatchObject({ baseSha: 'merged-sha', content: merged });
+    expect(ctx.copies).toEqual([]);
+    expect(ctx.store.outbox).toEqual([]);
+  });
+
+  test('an operation that went while merging is reported as cleared', async () => {
+    let store;
+    const ctx = run({}, {
+      send: first412(async () => { store.outbox.length = 0; return { sha: 'merged-sha' }; }),
+    });
+    store = ctx.store;
+    const seen = [];
+    ctx.target.addEventListener(NOTE_MERGED_EVENT, () => seen.push(1));
+    await ctx.engine.start();
+    expect(ctx.engine.getState().counts.total).toBe(0);
+    expect(seen).toEqual([]);
   });
 });

@@ -63,6 +63,7 @@ const STATIC_ASSETS = [
   "/lib/install.js",
   "/lib/local-search.js",
   "/lib/lua-plugins.js",
+  "/lib/merge3.js",
   "/lib/mobile.js",
   "/lib/notes-api.js",
   "/lib/offline-cache.js",

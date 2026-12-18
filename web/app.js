@@ -395,6 +395,11 @@ window.addEventListener("nr:replay-finished", (e) => {
   }
 });
 
+// An offline edit met a newer remote text and was merged with it (#316).
+window.addEventListener("nr:note-merged", (e) => {
+  toast(`Your offline edit of ${e.detail?.path ?? "a note"} was merged with a newer version. Reopen it to see the result.`);
+});
+
 // Ask before local data with unsynced changes is dropped; true to go ahead.
 // A store that cannot be read never blocks the action it guards.
 async function confirmLocalDiscard(scopeSlug, path, action) {

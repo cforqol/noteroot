@@ -63,6 +63,22 @@ describe('queueing an update', () => {
     expect(ops[0]).toMatchObject({ type: 'update', slug: 'work', path: 'a.md', baseSha: 'sha0', state: 'pending' });
   });
 
+  test('keeps the text of the base version for a three-way merge, only when the clean copy is that version (#316)', async () => {
+    await store.putNote('work', 'a.md', { content: 'base text', baseSha: 'sha0', dirty: false });
+    await queueUpdate('work', 'a.md', 'edit 1', 'sha0');
+    await queueUpdate('work', 'a.md', 'edit 2', 'sha0');
+    expect((await store.listOutbox())[0].baseContent).toBe('base text');
+
+    await store.putNote('work', 'b.md', { content: 'other version', baseSha: 'shaX', dirty: false });
+    await queueUpdate('work', 'b.md', 'edit', 'sha0');
+    await store.putNote('work', 'c.md', { content: 'unsynced', baseSha: 'sha0', dirty: true });
+    await queueUpdate('work', 'c.md', 'edit', 'sha0');
+    await queueUpdate('work', 'd.md', 'edit', 'sha0');
+    await queueUpdate('work', 'e.md', 'new', null);
+    const ops = await store.listOutbox();
+    for (const p of ['b.md', 'c.md', 'd.md', 'e.md']) expect(ops.find((o) => o.path === p).baseContent).toBeUndefined();
+  });
+
   test('later saves of the same note keep one update with the latest text and the first base sha', async () => {
     await queueUpdate('work', 'a.md', 'v1', 'sha0');
     await queueUpdate('work', 'a.md', 'v2', 'sha0');

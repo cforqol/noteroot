@@ -399,7 +399,7 @@ noteroot is an installable web app; it must be served over HTTPS or `localhost`.
   - Locked and encrypted notebooks (and notes or folders behind a content lock) are never kept on the device and cannot be edited offline.
   - Offline search looks only through the notes kept on this device ("offline: cached notes only"), without ranking.
   - Attachments cannot be uploaded offline (#157 is not in v1); the upload waits for a connection.
-  - A note changed elsewhere in the meantime is never overwritten: your version is kept as a conflict copy until you resolve it.
+  - A note changed elsewhere in the meantime is never overwritten. When your offline edit and the newer version changed different lines (with at least one untouched line between them), the two are merged and a notice says so (#316); otherwise your version is kept as a conflict copy until you resolve it.
   - The local store's at-rest codec is still the identity: records are readable by anyone with the browser profile, and signing out is the way to clear a shared browser. The mechanism is pending owner decision #158 ([threat model](docs/threat-model.md#browser-data-at-rest-158)).
   - Details: [Offline mode](docs/ui-guide.md#offline-mode), [API](docs/api.md#idempotent-writes-idempotency-key-159), [architecture](docs/architecture.md).
 

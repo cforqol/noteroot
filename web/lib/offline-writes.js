@@ -332,6 +332,10 @@ export async function queueUpdate(slug, path, content, baseSha) {
   const store = await prepareQueue(slug, path);
   const sha = baseSha ? { baseSha } : {};
   const ops = await store.listOutbox();
+  // The text this edit starts from, kept for a three-way merge (#316): only
+  // the clean local copy of exactly that version is it.
+  const was = baseSha ? await store.getNote(slug, path) : null;
+  const baseContent = was && !was.dirty && was.baseSha === baseSha && typeof was.content === 'string' ? { baseContent: was.content } : {};
   const at = (o, type) => o.type === type && o.slug === slug && o.path === path && o.state === 'pending' && !o.folder;
   // An edit of a note that is still to be created changes that create (#152).
   let pending = ops.find((o) => at(o, 'create')) || ops.find((o) => at(o, 'update'));
@@ -348,7 +352,7 @@ export async function queueUpdate(slug, path, content, baseSha) {
     cfg.log.debug('update coalesced', { opId: rotated ?? pending.opId, rotated: !!rotated });
   } else {
     const { opId } = await store.enqueue(
-      { type: 'update', slug, path, ...sha },
+      { type: 'update', slug, path, ...sha, ...baseContent },
       { note: { path, fields: { content, dirty: true, ...sha } } },
     );
     cfg.log.debug('update queued', { opId });

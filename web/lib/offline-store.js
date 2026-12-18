@@ -276,8 +276,9 @@ function makeStore({ db, codec, now, newId, log }) {
   const TREE_PAYLOAD = ['tree', 'tags'];
   const CONFLICT_PAYLOAD = ['path', 'copyPath', 'kind', 'remoteSha', 'localText', 'remoteText'];
   // `currentSha`: the server's sha a 412 reported (operations parked before #154).
+  // `baseContent`: the text of an update's `baseSha`, for the three-way merge (#316).
   // `folder`: the operation is on a folder; `serverId`: the ULID that replaced `tempId` (#152).
-  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'serverId', 'folder', 'baseSha', 'createOnly', 'lastError', 'currentSha'];
+  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'serverId', 'folder', 'baseSha', 'createOnly', 'lastError', 'currentSha', 'baseContent'];
 
   function pick(obj, keys) {
     const out = {};
@@ -451,14 +452,17 @@ function makeStore({ db, codec, now, newId, log }) {
    * ULID (`id`) replaces the temporary identity on the copy and on those later
    * updates, and `withId(text)` gives the copy's text that id (a text the
    * server minted an id for must not get another one on the next update).
+   * `replaces` (a merged send, #316): the text the copy held when the merge
+   * began; a copy that still holds it takes `sentContent` (the merged text)
+   * and is clean, any other text is newer and stays dirty.
    * Resolves to `{requeued}`, or to null when the operation is gone (the store
    * was cleared meanwhile).
    */
-  function completeUpdate(seq, { sha, sentContent, id, withId }) {
-    return serial(() => completeUpdateLocked(seq, { sha, sentContent, id, withId }));
+  function completeUpdate(seq, { sha, sentContent, id, withId, replaces }) {
+    return serial(() => completeUpdateLocked(seq, { sha, sentContent, id, withId, replaces }));
   }
 
-  async function completeUpdateLocked(seq, { sha, sentContent, id, withId }) {
+  async function completeUpdateLocked(seq, { sha, sentContent, id, withId, replaces }) {
     const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
     if (!raw) return null;
     const op = await decodeOp(raw);
@@ -466,18 +470,24 @@ function makeStore({ db, codec, now, newId, log }) {
     const later = (await listOutbox())
       .filter((o) => o.seq !== seq && o.type === 'update' && o.slug === op.slug && o.path === op.path);
     const note = await findNote(op.slug, op.path);
-    const newer = !!note && note.content !== sentContent;
+    const was = replaces ?? sentContent;
+    const newer = !!note && note.content !== was;
     const requeue = newer && later.length === 0;
     const adopt = created ? { serverId: id, tempId: undefined } : {};
+    if (replaces !== undefined && note && !newer) adopt.content = sentContent;
     if (created && note && withId) adopt.content = withId(note.content);
+    // Text typed or queued while a merge was sent was built without the remote's
+    // lines: it must not take the merged version as its base, or it would
+    // overwrite them. With the old base it meets a 412 and a conflict copy.
+    const unmerged = replaces !== undefined && (newer || later.length > 0);
     const noteRec = note
-      ? (await noteRecord(op.slug, op.path, { baseSha: sha ?? null, dirty: newer || later.length > 0, ...adopt })).rec
+      ? (await noteRecord(op.slug, op.path, { ...(unmerged ? {} : { baseSha: sha ?? null }), dirty: newer || later.length > 0, ...adopt })).rec
       : null;
-    const follow = (o) => ({ ...o, ...(sha ? { baseSha: sha } : {}), ...(created ? { tempId: undefined, serverId: id } : {}) });
-    const laterRecs = sha || created ? await Promise.all(later.map((o) => sealOp(follow(o)))) : [];
+    const follow = (o) => ({ ...o, ...(sha && !unmerged ? { baseSha: sha, baseContent: undefined } : {}), ...(created ? { tempId: undefined, serverId: id } : {}) });
+    const laterRecs = (sha || created) && !unmerged ? await Promise.all(later.map((o) => sealOp(follow(o)))) : [];
     const requeueRec = requeue
       ? await sealOp({
-        type: 'update', slug: op.slug, path: op.path, baseSha: sha ?? op.baseSha,
+        type: 'update', slug: op.slug, path: op.path, baseSha: unmerged ? op.baseSha : sha ?? op.baseSha,
         opId: newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
       })
       : null;

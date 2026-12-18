@@ -119,8 +119,8 @@ records carry `slug`, `dirty` and `updatedAt` in clear and `path`, `content`,
 `baseSha`, `tempId` and `serverId` in the sealed payload; the outbox keeps
 `type`, `slug`, `state`, `attempts`, `nextAttemptAt` and `createdAt` in clear
 and `path`, `newPath`, `tempId`, `serverId`, `folder`, `baseSha`,
-`createOnly` and `lastError` sealed (`serverId` and `folder` arrived with
-#152). `baseContent` is not created (see Conflict handling), and `meta`
+`createOnly`, `lastError` and, since #316, `baseContent` sealed (`serverId` and `folder` arrived with
+#152). The `notes` record has no `baseContent` (see Conflict handling), and `meta`
 holds only `schemaVersion`; the wrapped key record and per-device counters
 arrive with #158.
 
@@ -236,6 +236,24 @@ deferred to a version after the offline epic ships; when it is built, a small
 in-house diff3 (no new dependency) is preferred over a library. If the owner
 picks otherwise, only this section and the `baseContent` field change.
 
+**Update (0.5.0, #316): option 3 is built.** A queued `update` keeps
+`baseContent`, the text of its `baseSha`, in the sealed operation payload, but
+only when the local copy it replaces is clean and at exactly that version
+(otherwise there is no base). It is not stored on the `notes` record, so the
+note schema did not change. On a 412 for an edit with a base, the engine reads
+the remote text and runs the in-house line merge (`web/lib/merge3.js`, no
+dependency). When the two sides changed different parts of the base it sends
+the merged text with `If-Match` set to the remote version and the key
+`<opId>:merge`, the local copy becomes the merged text (clean), and
+`nr:note-merged` fires (the app shows a notice). Anything else, meaning changes
+that overlap or touch (a single unchanged line between them is enough), no
+base, a text too large to compare (about 4 million line pairs), a remote that
+changes again (412 or 404 on the merged send) or a remote without a version,
+takes the conflict copy path unchanged, so nothing is lost. A transient
+failure of the merged send leaves the edit queued and it is merged again on the
+retry. Later queued updates of the same note lose their `baseContent` when
+their `baseSha` moves forward.
+
 **Resolution UI (v1).** Each conflict has an entry in the pending-conflicts
 list with a read-only two-pane view (remote | local). Actions:
 
@@ -254,7 +272,7 @@ row: no text from either side is dropped without an explicit user choice):
 
 | Collision | Replay sees | Outcome (provisional) |
 | --- | --- | --- |
-| edit-edit | 412 `currentSha` on update | Remote stays. Local text saved as a conflict copy next to it. A conflict entry records both and shows in the pending list. With diff3 adopted: merge first, copy on overlap or missing base. |
+| edit-edit | 412 `currentSha` on update | Remote stays. Local text saved as a conflict copy next to it. A conflict entry records both and shows in the pending list. Since #316: merge first (`merge3.js`), copy on overlap or missing base. |
 | edit-delete (local edit, remote deleted) | 404 / note in trash | Local text recreated as a new note (conflict copy name if the path is taken); the user is told. |
 | delete-edit (local delete, remote changed) | 412 on guarded delete | The delete is **not** applied. The note stays; a conflict entry asks "delete anyway" or "keep". |
 | rename-edit (local edit, remote renamed) | 404 on the old path | Treated like edit-delete: the local text is saved as a conflict copy at the original path's name. No id-following in v1 (provisional, #175). |

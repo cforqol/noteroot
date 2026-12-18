@@ -640,6 +640,49 @@ describe('completeUpdate and conflict fields (#153)', () => {
     expect((await t.listOutbox())[0].baseSha).toBe('stale');
   });
 
+  test('a merged send (#316) turns an untouched copy into the merged text, clean; later updates of a plain send lose the stale base text', async () => {
+    const s = await open();
+    const first = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0', baseContent: 'base' }, { note: { path: 'a.md', fields: { content: 'local', dirty: true, baseSha: 's0' } } });
+    expect((await s.listOutbox())[0].baseContent).toBe('base');
+    await s.updateOp(first.seq, { state: 'inflight' });
+    expect(await s.completeUpdate(first.seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: false });
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'merged', baseSha: 's2', dirty: false });
+
+    const t = await open({ name: 'merge-db' });
+    const a = await t.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0', baseContent: 'base' }, { note: { path: 'a.md', fields: { content: 'one', dirty: true } } });
+    await t.enqueue({ type: 'update', slug: 'work', path: 'b.md', baseSha: 's0', baseContent: 'x' });
+    await t.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0', baseContent: 'stale' });
+    await t.completeUpdate(a.seq, { sha: 's2', sentContent: 'one' });
+    const ops = await t.listOutbox();
+    expect(ops.find((o) => o.path === 'a.md')).toMatchObject({ baseSha: 's2' });
+    expect(ops.find((o) => o.path === 'a.md').baseContent).toBeUndefined();
+    expect(ops.find((o) => o.path === 'b.md').baseContent).toBe('x');
+  });
+
+  test('a merged send keeps text typed after the merge began, dirty, with a successor update', async () => {
+    const s = await open();
+    const { seq } = await queue(s, 'a.md', 'local');
+    await s.putNote('work', 'a.md', { content: 'typed meanwhile', dirty: true });
+    expect(await s.completeUpdate(seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: true });
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'typed meanwhile', dirty: true, baseSha: 's0' });
+  });
+
+  test('text typed during a merged send keeps the old base so it cannot overwrite the merged remote lines', async () => {
+    const s = await open();
+    const first = await queue(s, 'a.md', 'local');
+    await s.updateOp(first.seq, { state: 'inflight' });
+    const queued = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0' }, { note: { path: 'a.md', fields: { content: 'typed', dirty: true } } });
+    expect(await s.completeUpdate(first.seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: false });
+    expect((await s.listOutbox()).find((o) => o.seq === queued.seq).baseSha).toBe('s0');
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'typed', dirty: true, baseSha: 's0' });
+
+    const t = await open({ name: 'merge-db-2' });
+    const a = await queue(t, 'a.md', 'local');
+    await t.putNote('work', 'a.md', { content: 'typed', dirty: true });
+    expect(await t.completeUpdate(a.seq, { sha: 's2', sentContent: 'merged', replaces: 'local' })).toEqual({ requeued: true });
+    expect((await t.listOutbox())[0]).toMatchObject({ baseSha: 's0' });
+  });
+
   test('an operation that is gone (the store was cleared) resolves to null and writes nothing', async () => {
     const s = await open();
     const { seq } = await queue(s, 'a.md', 'text');

@@ -149,12 +149,13 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
     async getNote(slug, path) {
       return copies.get(`${slug}/${path}`) || null;
     },
-    async completeUpdate(s, { sha, sentContent, id, withId }) {
+    async completeUpdate(s, { sha, sentContent, id, withId, replaces }) {
       const i = outbox.findIndex((x) => x.seq === s);
       if (i < 0) return null;
       const [o] = outbox.splice(i, 1);
-      store.completed = { seq: s, sha, sentContent, id, withId };
+      store.completed = { seq: s, sha, sentContent, id, withId, replaces };
       const copy = copies.get(`${o.slug}/${o.path}`);
+      if (replaces !== undefined && copy && copy.content === replaces) copies.set(`${o.slug}/${o.path}`, { ...copy, content: sentContent, baseSha: sha, dirty: false });
       if (o.type === 'create' && copy) copies.set(`${o.slug}/${o.path}`, { ...copy, content: withId ? withId(copy.content) : copy.content, baseSha: sha, dirty: false });
       calls.push('completeUpdate');
       return { requeued: false };
