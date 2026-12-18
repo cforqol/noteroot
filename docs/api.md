@@ -106,6 +106,7 @@ value the scope's qualifier is matched against.
 | `GET` | `/api/v1/n/{slug}/resources/{sha}/poster` | `resources:read` | `{sha}` |
 | `GET` | `/api/v1/n/{slug}/resources/{sha}/refs` | `resources:read` | `{sha}` |
 | `GET` | `/api/v1/n/{slug}/resources/{sha}/verify` | `resources:read` | `{sha}` |
+| `POST` | `/api/v1/n/{slug}/resources` | `resources:write` | — |
 | `DELETE` | `/api/v1/n/{slug}/resources/{sha}` | `resources:write` | `{sha}` |
 | `GET` | `/api/v1/n/{slug}/export` | `export:read` | — |
 | `GET` | `/api/v1/n/{slug}/note/export/archive` | `export:read` | `path` |

@@ -14,3 +14,4 @@
 2026-12-18T00:00Z owner decision (#346 item 1): remote images blocked by default; NOTEROOT_IMAGE_HOSTS allowlist (* restores old behaviour); Slink host always allowed; a web clipper should upload images instead of linking them (see #174).
 2026-12-18T00:00Z owner decision (#346 item 2): automated proxy-chain test (internal/httpapi/proxy_chain_test.go) plus a manual live checklist in docs/traefik-auth.md; image hosts may be IP addresses.
 2026-12-18T00:00Z owner clarification (#299): 'auto scroll' = hands-free scrolling while reading; implemented.
+2026-12-18T00:00Z owner decision (#174): the web clipper lives in a separate companion repo; this repo adds the bearer image upload route (resources:write) and docs/web-clipper-api.md.
