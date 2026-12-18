@@ -371,8 +371,15 @@ decision**.
   cache (`caches.delete` of `noteroot-offline-v1`, `web/app.js`; the Settings
   text says so). A plain-notebook delete purges that notebook's entries (#324), and the
   server sends the deny header for every read from an encrypted notebook.
-  A session that expires keeps all local data (unsynced edits replay after
-  the next sign-in); another tab's explicit sign-out makes this tab drop its
+  **Changed in 0.6.0 (#346, owner decision):** a session that the server reports as
+  expired (a login redirect or 401 in login mode, confirmed by the session
+  endpoint) now removes the read copies, as a sign-out does: the service worker's
+  read cache, the clean notes of the local store and the "checked plain" markers.
+  Unsynced work (dirty notes, queued operations, conflicts) and crash pads stay and
+  replay after the next sign-in of the same account. Offline the check never runs,
+  so a user without a connection keeps reading offline until the server answers.
+  Before this change an expired session kept everything. Another tab's explicit
+  sign-out makes this tab drop its
   clean copies and the read cache, keeping unsynced work. Not covered: a
   user who never signs out (open question 4).
 

@@ -831,8 +831,9 @@ those changes are queued the same way and sent in order.
   copies, queued changes, unresolved conflicts); **Cancel** stops the action,
   **Discard them** goes ahead. The copies are removed only after the server
   accepted the action, so a refused lock or a failed sign-out keeps them.
-  Signing out is the way to clear a shared browser; an expired session does
-  not wipe local data. See the [threat model](threat-model.md).
+  Signing out clears a shared browser at once; an expired session (seen online,
+  in login mode) removes the read copies of the notes too, but keeps what you
+  wrote and has not synced yet. See the [threat model](threat-model.md).
 - **While offline** the top bar shows an offline notice: **Offline: changes
   will sync** in a notebook whose changes are kept on this device, **Offline:
   read-only** in one that is locked, encrypted or not checked yet (#155). 📅 *Today's note* and the

@@ -190,6 +190,39 @@ test('signing out in one tab drops the offline copies of the other and asks it t
   await b.close();
 });
 
+test('an expired session removes the read copies but keeps what was typed and not synced (#346)', async ({ page, context }) => {
+  await page.goto(BASE);
+  await signInThroughForm(page);
+  await openNotebook(page);
+  await page.locator('#tree [data-path="essay.md"]').click();
+  await expect(page.locator('#note')).toContainText('essay');
+  const readCache = () => page.evaluate(async () => {
+    const keys = await caches.keys();
+    if (!keys.includes('noteroot-offline-v1')) return 0;
+    return (await (await caches.open('noteroot-offline-v1')).keys()).length;
+  });
+  await expect.poll(readCache).toBeGreaterThan(0);
+  const storedNotes = () => page.evaluate(() => new Promise((resolve) => {
+    const r = indexedDB.open('noteroot-offline');
+    r.onsuccess = () => {
+      const g = r.result.transaction('notes').objectStore('notes').count();
+      g.onsuccess = () => { r.result.close(); resolve(g.result); };
+    };
+  }));
+  await expect.poll(storedNotes).toBeGreaterThan(0);
+
+  await page.click('#editbtn');
+  const ta = page.locator('#editbody');
+  await ta.fill('typed before the session ended');
+  await context.clearCookies(); // the session is gone
+  await page.click('#savebtn');
+  await expect(page.locator('#login-modal')).toBeVisible();
+
+  await expect.poll(readCache).toBe(0);
+  await expect.poll(storedNotes).toBe(0);
+  await expect(ta).toHaveValue(/typed before the session ended\s*$/);
+});
+
 test('guessing the password is throttled, and the throttle holds against the right password', async () => {
   let last;
   for (let i = 0; i < 6; i += 1) last = await login(USER, `wrong guess number ${i}`);

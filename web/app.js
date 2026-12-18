@@ -110,6 +110,7 @@ import {
   RETENTION_NEVER, normalizeRetention, describeRetention, retentionChoices, daysLeft, sortTrashEntries, trashedNoticeText,
 } from '/lib/trash.js';
 import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/lib/auth.js';
+import { createExpiryCleanup } from '/lib/expiry.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -177,7 +178,38 @@ function showLoginForm() {
   });
 }
 
-const loginGate = makeLoginGate(showLoginForm);
+const rawLoginGate = makeLoginGate(showLoginForm);
+// A session that has expired no longer entitles this browser to the server's
+// text: the read copies go before the sign-in form shows, as at a sign-out
+// (a request already in flight can still add one entry back, as at a sign-out).
+// What the user wrote and never synced stays for the next sign-in of the same
+// account (ADR 0009). Offline the gate never fires, so offline reading is kept.
+// Removes the clean copies without waiting for the notebook list, which needs
+// the sign-in being asked for. An open store does it itself (its in-memory
+// lookups stay right); otherwise a short-lived connection that imports no
+// crash pads does.
+async function clearCleanCopiesNow() {
+  if (localStoreHandle) {
+    await localStoreHandle.clearClean();
+    return;
+  }
+  const m = await import("/lib/offline-store.js");
+  const store = await m.tryOpenOfflineStore({ storage: null, log: { debug() {}, warn: (...a) => console.info("[offline-store]", ...a) } });
+  if (!store) return;
+  try {
+    await store.clearClean();
+  } finally {
+    store.close();
+  }
+}
+const dropReadCopiesOfExpiredSession = createExpiryCleanup({
+  fetchSession,
+  forgetPlain: () => forgetPlain(null),
+  deleteOfflineCache: () => deleteOfflineCache(),
+  clearClean: clearCleanCopiesNow,
+  resetTimestamps: () => { noteCacheTimestamps = new Map(); },
+});
+const loginGate = () => dropReadCopiesOfExpiredSession().then(() => rawLoginGate());
 // The wrapper watches every request until the server says which auth mode
 // it is in; outside login mode it steps aside and fetch is untouched.
 let authWatch = true;
@@ -219,6 +251,7 @@ refreshAccount().then((s) => {
 // imports the localStorage crash-pad drafts (#151), and a draft of a
 // locked, encrypted or never-checked notebook must stay where it is.
 let localStorePromise = null;
+let localStoreHandle = null; // the opened store, once there is one
 let exclusionsKnown = () => {};
 const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
 function localStore() {
@@ -237,6 +270,7 @@ function localStore() {
       // A failed open is not kept for good: it is forgotten after
       // STORE_RETRY_MS and the next call opens the store again (#326).
       if (!store) setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
+      else localStoreHandle = store;
       return store;
     });
   return localStorePromise;
@@ -448,7 +482,7 @@ async function dropLocalCopies(scopeSlug, path = "") {
 
 // Another tab signed out (#324): this tab drops what the server has again and
 // asks for a sign-in. Unsynced work stays, held for the next sign-in of the
-// same account; a session that merely expires never clears anything (ADR 0009).
+// same account; a session that expires removes the read copies too (#346).
 const sessionSync = startSessionSync(async () => {
   // Only a session that has really ended counts: a stray message changes nothing.
   const s = await fetchSession();
@@ -463,7 +497,7 @@ const sessionSync = startSessionSync(async () => {
     console.warn("[offline] could not clear clean copies after a sign-out elsewhere", e);
   }
   noteCacheTimestamps = new Map();
-  if (authWatch) loginGate();
+  if (authWatch) rawLoginGate();
 });
 
 $("signout")?.addEventListener("click", async () => {

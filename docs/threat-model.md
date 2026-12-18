@@ -300,9 +300,12 @@ normally also a dirty copy in the store, which is counted). A crash pad of a tab
   a refused lock or a failed sign-out keeps the data. A store that cannot be
   opened or read never blocks the action it guards.
 - **Shared devices.** Sign-out is the control: it removes the local store,
-  the outbox and the read cache. A session that merely expires does not wipe
-  local data (it would strand queued edits, ADR 0009), and a user who never
-  signs out leaves the data on the device, as with any logged-in web app. On a
+  the outbox and the read cache. A session that the server reports as expired
+  removes the read cache and the clean copies (#346) but keeps unsynced edits, which
+  would otherwise be lost (ADR 0009); it is only noticed online, so a browser that
+  stays offline after the session ended still holds its copies, and a user who never
+  signs out and never reconnects leaves the data on the device, as with any logged-in
+  web app. On a
   shared or borrowed browser, sign out, or use a private window.
 - **Protection of the stored records today.** The store's codec seam exists but
   the encrypting codec of ADR 0009 ("Local data at rest") is not built and its
