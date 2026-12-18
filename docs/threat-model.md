@@ -319,7 +319,11 @@ normally also a dirty copy in the store, which is counted). A crash pad of a tab
   `script-src` allows no third-party origin (highlight.js and Mermaid are served
   from `/lib/vendor/`, pinned at 11.13.0 and 11.17.2, #345) but allows
   `'wasm-unsafe-eval'`, and
-  `img-src` allows `https:`, so a successful injection is not contained by it.
+  `img-src` allows only this server, `data:`, `blob:`, the Slink origin and the
+  hosts in `NOTEROOT_IMAGE_HOSTS` (#346; before 0.6.0 any `https:` host was allowed,
+  so a note could make the browser contact another host; `*` restores that). An
+  injected script is still not contained by the CSP's other limits alone, and an
+  image URL on an allowed host can still carry data in its query string.
   The same-origin policy keeps other sites out; nothing here defends against
   an extension or malware with access to the profile.
 

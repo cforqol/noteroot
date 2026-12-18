@@ -437,7 +437,13 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	if o := connectOriginFor(cfg.SlinkURL); o != "" {
 		extraConnect = append(extraConnect, o)
 	}
-	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
+	// Images: this server, data: and blob:, the Slink host (uploaded images
+	// are served from there) and the NOTEROOT_IMAGE_HOSTS entries (#346).
+	imgSources, _ := config.ImageSources(cfg.ImageHosts) // validated by Load; library users get what is valid
+	if o := connectOriginFor(cfg.SlinkURL); o != "" {
+		imgSources = append(imgSources, o)
+	}
+	secHdrs := SecurityHeadersWith(strings.Join(extraConnect, " "), strings.Join(imgSources, " "))
 	mws := []func(http.Handler) http.Handler{RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log)}
 	if cfg.HostCheck {
 		mws = append(mws, hostGuard(cfg.ListenAddr, cfg.AllowedHosts))

@@ -1570,8 +1570,8 @@ COOP/COEP headers for SharedArrayBuffer isolation (ship). Every mutation is reco
 trail (actor, action, resource, detail) — HTTP writes say who, plugin and
 hook writes say which extension. A Content-Security-Policy ships on every
 response (`SecurityHeaders`, `internal/httpapi/middleware.go`):
-`default-src 'none'`; `script-src 'self' 'wasm-unsafe-eval'`; `style-src 'self'`; `img-src 'self' data: https:
-blob:`; `media-src 'self' blob:`; `connect-src 'self'` plus the configured
+`default-src 'none'`; `script-src 'self' 'wasm-unsafe-eval'`; `style-src 'self'`; `img-src 'self' data: blob:` plus the Slink origin and
+the `NOTEROOT_IMAGE_HOSTS` entries (#346); `media-src 'self' blob:`; `connect-src 'self'` plus the configured
 S3/Slink origins; `font-src 'self'`; `worker-src`, `object-src` and
 `frame-src` `'self' blob:`; `frame-ancestors 'self'`; `base-uri 'self'`;
 `form-action 'self'` — alongside `X-Content-Type-Options: nosniff`,

@@ -482,3 +482,43 @@ func TestLog_non5xxHasNoResponseExcerpt(t *testing.T) {
 		t.Error("4xx should not carry a response excerpt")
 	}
 }
+
+func imgSrc(t *testing.T, csp string) []string {
+	t.Helper()
+	for _, d := range strings.Split(csp, ";") {
+		f := strings.Fields(d)
+		if len(f) > 0 && f[0] == "img-src" {
+			return f[1:]
+		}
+	}
+	t.Fatalf("no img-src in %q", csp)
+	return nil
+}
+
+// A note must not make the browser contact another host (#346): remote images
+// are refused unless the operator lists the host.
+func TestSecurityHeaders_imgSrcAllowsNoRemoteHostByDefault(t *testing.T) {
+	noop := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	for name, h := range map[string]http.Handler{
+		"SecurityHeaders":    SecurityHeaders(noop),
+		"SecurityHeadersFor": SecurityHeadersFor("https://s3.example.com")(noop),
+		"With empty":         SecurityHeadersWith("", "")(noop),
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		got := strings.Join(imgSrc(t, rec.Header().Get("Content-Security-Policy")), " ")
+		if got != "'self' data: blob:" {
+			t.Errorf("%s: img-src = %q", name, got)
+		}
+	}
+}
+
+func TestSecurityHeadersWith_listsTheAllowedImageHosts(t *testing.T) {
+	h := SecurityHeadersWith("", "https://img.example.com https://*.cdn.example.org")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	got := strings.Join(imgSrc(t, rec.Header().Get("Content-Security-Policy")), " ")
+	if got != "'self' data: blob: https://img.example.com https://*.cdn.example.org" {
+		t.Fatalf("img-src = %q", got)
+	}
+}

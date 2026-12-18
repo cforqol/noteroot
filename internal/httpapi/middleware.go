@@ -28,27 +28,39 @@ import (
 // directly (presigned PUTs, Slink uploads); those origins are added to
 // connect-src via extraConnectOrigins.
 func SecurityHeaders(next http.Handler) http.Handler {
-	return securityHeadersMW("'self'", next)
+	return securityHeadersMW("'self'", "", next)
 }
 
 // SecurityHeadersFor returns a SecurityHeaders middleware that also allows
 // the given extra origins in connect-src (space-separated list appended
 // after 'self'). Origins that are empty or equal to 'self' are skipped.
 func SecurityHeadersFor(extraConnectOrigins string) func(http.Handler) http.Handler {
+	return SecurityHeadersWith(extraConnectOrigins, "")
+}
+
+// SecurityHeadersWith is SecurityHeadersFor that also allows the given
+// space-separated sources in img-src (see config.ImageSources). Without
+// any, a page loads images only from this server, data: and blob: URLs, so a
+// note cannot make the browser contact another host (#346).
+func SecurityHeadersWith(extraConnectOrigins, extraImageSources string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		connectSrc := "'self'"
 		if extraConnectOrigins != "" {
 			connectSrc += " " + extraConnectOrigins
 		}
-		return securityHeadersMW(connectSrc, next)
+		return securityHeadersMW(connectSrc, extraImageSources, next)
 	}
 }
 
-func securityHeadersMW(connectSrc string, next http.Handler) http.Handler {
+func securityHeadersMW(connectSrc, extraImageSources string, next http.Handler) http.Handler {
+	imgSrc := "'self' data: blob:"
+	if extraImageSources != "" {
+		imgSrc += " " + extraImageSources
+	}
 	csp := "default-src 'none'; " +
 		"script-src 'self' 'wasm-unsafe-eval'; " +
 		"style-src 'self'; " +
-		"img-src 'self' data: https: blob:; " +
+		"img-src " + imgSrc + "; " +
 		"media-src 'self' blob:; " +
 		"connect-src " + connectSrc + "; " +
 		"font-src 'self'; " +

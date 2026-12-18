@@ -43,7 +43,9 @@ import {
 import { formatPipeTables } from '/lib/tables.js';
 import { coalesceFrame } from '/lib/frame.js';
 import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
+import { installBlockedImageMarker } from '/lib/blocked-images.js';
 installGlobalErrorLogging(window, { send: serverReporter() });
+installBlockedImageMarker(document);
 import { indentEdit } from '/lib/textedit.js';
 import { trimTrailingSpaces, splitLineForWhitespace, softTabBackspaceRange } from '/lib/whitespace.js';
 import {
