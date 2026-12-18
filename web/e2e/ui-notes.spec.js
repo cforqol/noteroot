@@ -775,8 +775,18 @@ test('desktop: left-click and hold on a note toggles multi-select without openin
   await put('press-hold-2.md', '# Press hold 2\n\nOther body.\n');
   await openApp(page);
   const note = row(page, 'press-hold.md');
-  await note.scrollIntoViewIfNeeded(); // the tree grows over the run; keep the row on screen
-  const box = await note.boundingBox();
+  // The tree grows over the run and re-renders after load: keep the row on
+  // screen and measure it once it stays attached (#351).
+  let box = null;
+  await expect.poll(async () => {
+    try {
+      await note.scrollIntoViewIfNeeded({ timeout: 1000 });
+      box = await note.boundingBox({ timeout: 1000 });
+      return !!box;
+    } catch {
+      return false;
+    }
+  }).toBe(true);
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
 
