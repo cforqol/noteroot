@@ -17,3 +17,4 @@
 2026-12-18T00:00Z owner decision (#174): the web clipper lives in a separate companion repo; this repo adds the bearer image upload route (resources:write) and docs/web-clipper-api.md.
 2026-12-19T00:00Z owner decision (#139): D2 for diagram-as-code (#353, 0.6.0), freehand drawing PNG only in 0.7.0 (#354); mermaid unchanged.
 2026-12-19T00:00Z owner decision (#158): offline store encrypted at rest with a device key (option A); passphrase lock (#356) and read cache/crash pads (#357) deferred to 0.7.0; integrity (no AAD) accepted and documented.
+2026-12-19T00:00Z owner decision (#157): offline attachment uploads moved to 0.7.0, first scope images only.
