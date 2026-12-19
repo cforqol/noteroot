@@ -87,7 +87,9 @@ func UnbundleChain(ctx context.Context, dir, branch string, paths []string) erro
 	}
 	defer func() { _ = gitRun(context.WithoutCancel(ctx), dir, "update-ref", "-d", importRef) }()
 	for _, p := range paths {
-		if err := gitRun(ctx, dir, "fetch", "-q", p, "+HEAD:"+importRef); err != nil {
+		// No automatic gc after the fetch: it would detach and keep writing in the
+		// repository after this call returned (a restore must be finished when it says so).
+		if err := gitRun(ctx, dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", p, "+HEAD:"+importRef); err != nil {
 			return fmt.Errorf("git fetch bundle: %w", err)
 		}
 	}
