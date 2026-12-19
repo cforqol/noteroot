@@ -20,3 +20,4 @@
 2026-12-19T00:00Z owner decision (#157): offline attachment uploads moved to 0.7.0, first scope images only.
 2026-12-19T00:00Z owner decision (#105): split into 0.7.0 tickets (local to S3, S3 to local, per-notebook); S3 to S3 already built.
 2026-12-19T00:00Z owner decision (#94): voice recording without transcription, 0.7.0; transcription #361.
+2026-12-19T00:00Z owner decision (#89): highlights first (inline ==text==), comments second, both 0.7.0.
