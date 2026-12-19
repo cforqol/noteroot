@@ -19,8 +19,9 @@ import (
 )
 
 // SecurityHeaders sets conservative security response headers on every reply.
-// CSP is intentionally permissive enough to support the CDN-loaded highlight.js
-// and blob: URLs produced by the PDF/epub viewer and vim.wasm worker.
+// The CSP allows no third-party script or image host (highlight.js, Mermaid and
+// D2 are vendored; remote images only from NOTEROOT_IMAGE_HOSTS), and blob: URLs
+// produced by the PDF/epub viewer and the vim.wasm and D2 workers.
 // 'wasm-unsafe-eval' lets the browser compile vim.wasm — without it the
 // Vim editor never starts — and nothing else: JavaScript eval and inline
 // scripts stay blocked.
