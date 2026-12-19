@@ -19,3 +19,4 @@
 2026-12-19T00:00Z owner decision (#158): offline store encrypted at rest with a device key (option A); passphrase lock (#356) and read cache/crash pads (#357) deferred to 0.7.0; integrity (no AAD) accepted and documented.
 2026-12-19T00:00Z owner decision (#157): offline attachment uploads moved to 0.7.0, first scope images only.
 2026-12-19T00:00Z owner decision (#105): split into 0.7.0 tickets (local to S3, S3 to local, per-notebook); S3 to S3 already built.
+2026-12-19T00:00Z owner decision (#94): voice recording without transcription, 0.7.0; transcription #361.
