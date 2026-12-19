@@ -1139,6 +1139,16 @@ every file. Every page is a labelled region (`aria-labelledby` its heading) and
 each danger zone is a labelled group. No setting was removed or renamed; ids,
 `data-setting` attributes and persistence are unchanged.
 
+## Offline data on this device (#158)
+
+Settings → Offline shows **Notes kept for editing offline**: "Encrypted with a key
+kept by this browser" when the browser offers encryption (an https page or
+localhost), otherwise "Not encrypted" with the reason. The notes and the edits
+waiting to sync are stored as ciphertext; the key stays in the browser and is
+not exportable. Opening the app after an update seals what an older version
+had stored. The service worker's cache of notes you opened and the unsaved-text
+drafts are not encrypted yet.
+
 ## Auto-scroll while reading (#299)
 
 The **▶ Scroll** button in the note bar (an item of the **⋯** menu on a phone)

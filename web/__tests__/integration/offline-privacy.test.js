@@ -11,6 +11,9 @@ import { dirname, join } from 'node:path';
 import { IDBFactory } from 'fake-indexeddb';
 import { openOfflineStore } from '../../lib/offline-store.js';
 import { isOfflineEligible, excludeScope, releaseScope } from '../../lib/offline-policy.js';
+import { withoutWebCrypto, restoreWebCrypto } from '../mocks/no-webcrypto.js';
+
+afterAll(restoreWebCrypto);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, '..', '..', 'index.html'), 'utf8');
@@ -95,6 +98,7 @@ beforeAll(async () => {
   window.fetch = fakeFetch;
   window.caches = { delete: async () => true };
   localStorage.setItem('nr.editorPref', 'textarea');
+  withoutWebCrypto();
   await import('../../app.js');
   await until(() => [...$('notebooks').options].some((o) => o.value === 'lk'), 'notebook list');
 });

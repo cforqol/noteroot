@@ -36,18 +36,18 @@ beforeEach(() => {
 describe('schema', () => {
   test('an empty database gets the current schema and readable stores', async () => {
     const s = await open();
-    expect(await s.schemaVersion()).toBe(1);
+    expect(await s.schemaVersion()).toBe(2);
     expect(await s.listOutbox()).toEqual([]);
     expect(await s.listNotes('work')).toEqual([]);
     s.close();
   });
 
   test('an older database upgrades in place and keeps its records', async () => {
-    const v2 = { ...MIGRATIONS, 2(db, tx) { tx.objectStore('notes').createIndex('extra', 'updatedAt'); } };
+    const v3 = { ...MIGRATIONS, 3(db, tx) { tx.objectStore('notes').createIndex('extra', 'updatedAt'); } };
     const a = await open();
     await a.putNote('work', 'a.md', { content: 'one', dirty: true });
     a.close();
-    const b = await open({ schema: { version: 2, migrations: v2 } });
+    const b = await open({ schema: { version: 3, migrations: v3 } });
     expect((await b.getNote('work', 'a.md')).content).toBe('one');
     b.close();
   });
@@ -58,8 +58,8 @@ describe('schema', () => {
   });
 
   test('an older code version against a newer schema is unavailable', async () => {
-    const v2 = { ...MIGRATIONS, 2() {} };
-    (await open({ schema: { version: 2, migrations: v2 } })).close();
+    const v3 = { ...MIGRATIONS, 3() {} };
+    (await open({ schema: { version: 3, migrations: v3 } })).close();
     await expect(open()).rejects.toMatchObject({ kind: 'newer_schema' });
   });
 
@@ -88,7 +88,7 @@ describe('schema', () => {
 
   test('tryOpenOfflineStore opens normally and degrades to null when the crash pad cannot be imported', async () => {
     const s = await tryOpenOfflineStore({ indexedDB: idb, storage: memStorage(), log: quiet });
-    expect(await s.schemaVersion()).toBe(1);
+    expect(await s.schemaVersion()).toBe(2);
     s.close();
     const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
     const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
@@ -450,8 +450,8 @@ describe('defaults', () => {
 
   test('the version change of another tab closes this connection', async () => {
     const s = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet });
-    const v2 = { ...MIGRATIONS, 2() {} };
-    const t = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 2, migrations: v2 } });
+    const v3 = { ...MIGRATIONS, 3() {} };
+    const t = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 3, migrations: v3 } });
     await expect(s.listOutbox()).rejects.toBeInstanceOf(OfflineStoreUnavailableError);
     t.close();
   });
@@ -577,7 +577,7 @@ describe('countUnsynced and clear (#158)', () => {
     await s.clear();
     expect(await s.countUnsynced()).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0 });
     expect(await s.listNotes('home')).toEqual([]);
-    expect(await s.schemaVersion()).toBe(1);
+    expect(await s.schemaVersion()).toBe(2);
   });
 
   test('clearing an empty notebook is a no-op', async () => {
@@ -730,7 +730,7 @@ describe('owner of the local data (#153)', () => {
     expect(await s.getOwner()).toBe('alice');
     await s.clear();
     expect(await s.getOwner()).toBeNull();
-    expect(await s.schemaVersion()).toBe(1);
+    expect(await s.schemaVersion()).toBe(2);
   });
 
   test('a rotated operation id is stored (the unique index sees the new one only)', async () => {
@@ -763,7 +763,7 @@ describe('claimAccount (#153 QA-2.1)', () => {
     expect(await s.claimAccount('bob')).toBe('replaced');
     expect(await s.getOwner()).toBe('bob');
     expect(await s.listNotes('work')).toEqual([]);
-    expect(await s.schemaVersion()).toBe(1);
+    expect(await s.schemaVersion()).toBe(2);
   });
 
   test('a dirty copy or a conflict also counts as unsynced work', async () => {
@@ -1362,5 +1362,21 @@ describe('tree data, usage and clearClean (#156)', () => {
     expect(await s.countUnsynced()).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 2 });
     expect(await s.clearClean()).toBe(0);
     s.close();
+  });
+});
+
+describe('schema 2 keeps the code from before encryption out (#158)', () => {
+  test('a version 1 database upgrades in place with its records, and the old code then cannot open it', async () => {
+    const idb = new IDBFactory();
+    const v1 = { 1: MIGRATIONS[1] };
+    const old = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 1, migrations: v1 } });
+    await old.putNote('work', 'a.md', { content: 'kept', dirty: true });
+    expect(await old.schemaVersion()).toBe(1);
+    old.close();
+    const now = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet });
+    expect(await now.schemaVersion()).toBe(2);
+    expect((await now.getNote('work', 'a.md')).content).toBe('kept');
+    now.close();
+    await expect(openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 1, migrations: v1 } })).rejects.toMatchObject({ kind: 'newer_schema' });
   });
 });

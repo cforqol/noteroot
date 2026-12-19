@@ -58,6 +58,7 @@ const STATIC_ASSETS = [
   "/lib/autoscroll.js",
   "/lib/blocked-images.js",
   "/lib/d2-diagrams.js",
+  "/lib/device-codec.js",
   "/lib/error-log.js",
   "/lib/expiry.js",
   "/lib/frame.js",

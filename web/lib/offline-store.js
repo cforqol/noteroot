@@ -27,7 +27,7 @@
 import { listDrafts } from './prefs.js';
 
 export const DB_NAME = 'noteroot-offline';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 /** A crash pad of another tab written this recently belongs to a live tab and is not imported (#326). */
 export const LIVE_PAD_MS = 30000;
@@ -61,10 +61,26 @@ export class OfflineStoreUnavailableError extends OfflineStoreError {
   }
 }
 
-/** Default codec: stores payloads as they are (replaced by #158). */
+/** A stored payload this codec cannot read (sealed under a key that is gone or another one, or damaged). */
+export class UndecryptableError extends Error {
+  constructor(cause) {
+    super('a stored offline record cannot be decrypted with this browser\'s key');
+    this.name = 'UndecryptableError';
+    if (cause) this.cause = cause;
+  }
+}
+
+/**
+ * Default codec: stores payloads as they are (a page without WebCrypto, tests).
+ * It refuses a sealed payload instead of treating its fields as note data, so
+ * a plain codec can never overwrite ciphertext with a record that looks empty.
+ */
 export const identityCodec = {
   seal: async (value) => value,
-  open: async (value) => value,
+  open: async (value) => {
+    if (value?.nrEnc === 1) throw new UndecryptableError();
+    return value;
+  },
 };
 
 /**
@@ -72,6 +88,12 @@ export const identityCodec = {
  * (records of earlier versions are never touched unless a step does it).
  */
 export const MIGRATIONS = {
+  // Version 2 has the same stores. It exists so that a tab still running code from before
+  // the store could be encrypted (#158) fails to open it (a newer schema: online only)
+  // instead of overwriting sealed records with plain ones.
+  2(db, tx) {
+    tx.objectStore('meta').put({ name: 'schemaVersion', value: 2 });
+  },
   1(db) {
     const notes = db.createObjectStore('notes', { keyPath: 'id' });
     notes.createIndex('slug', 'slug');
@@ -192,6 +214,20 @@ export async function openOfflineStore({
   const store = makeStore({ db, codec, now, newId, log });
   const pads = storage === undefined ? defaultStorage() : storage;
   try {
+    if (typeof codec.isSealed !== 'function' && await store.hasSealedRecords()) {
+      // Sealed records and no codec that can read them (WebCrypto gone): leave them untouched.
+      store.close();
+      throw new OfflineStoreUnavailableError('sealed_without_key');
+    }
+  } catch (e) {
+    if (e instanceof OfflineStoreUnavailableError) throw e;
+    store.close();
+    throw new OfflineStoreUnavailableError('open_failed', e);
+  }
+  try {
+    // The key was lost while records exist: they can never be read again.
+    store.unreadableRemoved = codec.keyCreated ? await store.dropUnreadable() : 0;
+    await store.protect(); // records of an earlier plain store (#158)
     if (pads) await store.importCrashPad(pads, { accept, tabId });
   } catch (e) {
     store.close();
@@ -258,6 +294,22 @@ function makeStore({ db, codec, now, newId, log }) {
     });
   }
 
+  /** Decode records, leaving out those that cannot be decrypted (logged, never fatal for the list). */
+  async function decodeAll(raw, decode) {
+    let skipped = 0;
+    const out = await Promise.all(raw.map(async (rec) => {
+      try {
+        return await decode(rec);
+      } catch (e) {
+        if (!(e instanceof UndecryptableError)) throw e;
+        skipped += 1;
+        return null;
+      }
+    }));
+    if (skipped) log.warn('unreadable local records left out', { count: skipped });
+    return out.filter(Boolean);
+  }
+
   async function decodeNote(rec) {
     const p = await codec.open(rec.sealed);
     return { id: rec.id, slug: rec.slug, dirty: !!rec.dirty, updatedAt: rec.updatedAt, ...p };
@@ -317,7 +369,7 @@ function makeStore({ db, codec, now, newId, log }) {
   /** All notes of a notebook, decoded (the path lookup is in memory, ADR 0009). */
   async function listNotes(slug) {
     const raw = await run(['notes'], 'readonly', ({ notes }) => req(notes.index('slug').getAll(slug)));
-    return Promise.all(raw.map(decodeNote));
+    return decodeAll(raw, decodeNote);
   }
 
   async function findNote(slug, path) {
@@ -391,13 +443,13 @@ function makeStore({ db, codec, now, newId, log }) {
   /** Every dirty note copy of every notebook, decoded (unsynced work, #151). */
   async function listDirty() {
     const raw = await run(['notes'], 'readonly', ({ notes }) => req(notes.index('dirty').getAll(1)));
-    return Promise.all(raw.map(decodeNote));
+    return decodeAll(raw, decodeNote);
   }
 
   /** Pending operations in enqueue order. */
   async function listOutbox() {
     const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.getAll()));
-    return Promise.all(raw.map(decodeOp));
+    return decodeAll(raw, decodeOp);
   }
 
   /** Change fields of a queued operation (state, attempts, lastError, ...). */
@@ -685,7 +737,7 @@ function makeStore({ db, codec, now, newId, log }) {
   async function listConflicts(slug) {
     const raw = await run(['conflicts'], 'readonly', ({ conflicts }) => req(conflicts.getAll()));
     const mine = raw.filter((r) => slug === undefined || r.slug === slug);
-    return (await Promise.all(mine.map(decodeConflict))).sort((a, b) => a.createdAt - b.createdAt);
+    return (await decodeAll(mine, decodeConflict)).sort((a, b) => a.createdAt - b.createdAt);
   }
 
   async function getConflict(id) {
@@ -920,7 +972,13 @@ function makeStore({ db, codec, now, newId, log }) {
   async function getTreeData(slug) {
     const rec = await run(['tree'], 'readonly', ({ tree }) => req(tree.get(slug)));
     if (!rec?.sealed) return null;
-    return { updatedAt: rec.updatedAt, ...(await codec.open(rec.sealed)) };
+    try {
+      return { updatedAt: rec.updatedAt, ...(await codec.open(rec.sealed)) };
+    } catch (e) {
+      if (!(e instanceof UndecryptableError)) throw e;
+      log.warn('an unreadable tree snapshot is ignored');
+      return null; // the next put replaces it
+    }
   }
 
   /** Keep `fields` (`tree` and/or `tags`) of a notebook; what is not given stays. */
@@ -945,6 +1003,81 @@ function makeStore({ db, codec, now, newId, log }) {
       const kept = await getTreeData(slug);
       const fields = kept && change(kept);
       if (fields) await putTreeDataLocked(slug, fields);
+    });
+  }
+
+  /** True when any record holds a sealed payload (the marker of device-codec.js). */
+  async function hasSealedRecords() {
+    for (const name of ['notes', 'outbox', 'conflicts', 'tree']) {
+      const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
+      if (recs.some((r) => r.sealed?.nrEnc === 1)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Remove the records that cannot be decrypted (the browser's key was lost or is
+   * another one, or a record is damaged): they cannot be recovered and would only
+   * be skipped forever. Resolves to how many were removed. Only a codec that
+   * recognises its payloads (`isSealed`) can say what is unreadable.
+   */
+  function dropUnreadable() {
+    if (typeof codec.isSealed !== 'function') return Promise.resolve(0);
+    return serial(async () => {
+      let removed = 0;
+      for (const name of ['notes', 'outbox', 'conflicts', 'tree']) {
+        const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
+        for (const rec of recs) {
+          if (!rec.sealed || !codec.isSealed(rec.sealed)) continue;
+          try {
+            await codec.open(rec.sealed);
+          } catch (e) {
+            if (!(e instanceof UndecryptableError)) throw e;
+            await run([name], 'readwrite', (st) => req(st[name].delete(rec[st[name].keyPath])));
+            removed += 1;
+          }
+        }
+      }
+      if (removed) log.warn('unreadable local records removed', { count: removed });
+      return removed;
+    });
+  }
+
+  /**
+   * Seal the records written before the codec encrypted anything (#158): each
+   * payload the codec does not recognise as its own is decoded and written back
+   * sealed. A record that changed while it was being sealed is left to the next
+   * run; one that cannot be read is skipped. Resolves to how many were sealed.
+   * Without `codec.isSealed` (the identity codec) there is nothing to do.
+   */
+  function protect() {
+    if (typeof codec.isSealed !== 'function') return Promise.resolve(0);
+    return serial(async () => {
+      let sealedCount = 0;
+      for (const name of ['notes', 'outbox', 'conflicts', 'tree']) {
+        const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
+        for (const rec of recs) {
+          if (!rec.sealed || codec.isSealed(rec.sealed)) continue;
+          let sealed;
+          try {
+            sealed = await codec.seal(await codec.open(rec.sealed));
+          } catch (e) {
+            log.warn('a local record could not be sealed', { store: name, error: e?.name });
+            continue;
+          }
+          const was = JSON.stringify(rec.sealed);
+          const done = await run([name], 'readwrite', async (st) => {
+            const key = rec[st[name].keyPath];
+            const cur = await req(st[name].get(key));
+            if (!cur || JSON.stringify(cur.sealed) !== was) return false;
+            await req(st[name].put({ ...cur, sealed }));
+            return true;
+          });
+          if (done) sealedCount += 1;
+        }
+      }
+      if (sealedCount) log.debug('local records sealed', { count: sealedCount });
+      return sealedCount;
     });
   }
 
@@ -982,7 +1115,10 @@ function makeStore({ db, codec, now, newId, log }) {
     enqueue, listOutbox, updateOp, holdOp, releaseHold, releaseStaleHolds, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     getTreeData, putTreeData, updateTreeData, usage, clearClean,
-    importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
+    importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount, protect, dropUnreadable,
+    protection: codec.protection ?? 'none',
+    hasSealedRecords,
+    unreadableRemoved: 0,
     close: () => db.close(),
   };
 }

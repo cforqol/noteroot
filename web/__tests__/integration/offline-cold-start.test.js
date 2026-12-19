@@ -11,6 +11,9 @@ import { dirname, join } from 'node:path';
 import { IDBFactory } from 'fake-indexeddb';
 import { openOfflineStore } from '../../lib/offline-store.js';
 import { setOnline } from '../../lib/offline.js';
+import { withoutWebCrypto, restoreWebCrypto } from '../mocks/no-webcrypto.js';
+
+afterAll(restoreWebCrypto);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, '..', '..', 'index.html'), 'utf8');
@@ -85,6 +88,7 @@ beforeAll(async () => {
   jest.spyOn(console, 'debug').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   localStorage.setItem('nr.editorPref', 'textarea');
+  withoutWebCrypto();
   await import('../../app.js');
   await until(() => $('tree').querySelectorAll('.node').length > 0, 'initial tree');
 });

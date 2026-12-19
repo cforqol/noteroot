@@ -115,6 +115,7 @@ import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/
 import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
 import { createD2Renderer } from '/lib/d2-diagrams.js';
+import { createDeviceCodec } from '/lib/device-codec.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -256,16 +257,33 @@ refreshAccount().then((s) => {
 // locked, encrypted or never-checked notebook must stay where it is.
 let localStorePromise = null;
 let localStoreHandle = null; // the opened store, once there is one
+// How the offline store is protected at rest (#158): 'encrypted' (a key kept by
+// this browser), 'plain-insecure' (no WebCrypto on a page that is not https or
+// localhost), 'plain-error' (the key could not be set up) or '' (not opened yet).
+let offlineProtection = "";
 let exclusionsKnown = () => {};
 const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
 function localStore() {
   localStorePromise ??= exclusionsReady
     .then(() => import('/lib/offline-store.js'))
-    .then((m) => m.tryOpenOfflineStore({
-      accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
-      tabId: () => myTab(), // the pads of other live tabs stay (#326)
-      log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
-    }))
+    .then(async (m) => {
+      let codec = null;
+      try {
+        codec = await createDeviceCodec();
+      } catch (e) {
+        // Not a reason to fall back to a plain store: it could overwrite sealed records.
+        console.warn("[offline] the offline store key could not be set up; editing offline is off", e?.name);
+        offlineProtection = "plain-error";
+        return null;
+      }
+      offlineProtection = codec ? "encrypted" : (window.isSecureContext ? "plain-error" : "plain-insecure");
+      return m.tryOpenOfflineStore({
+        codec: codec ?? undefined,
+        accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
+        tabId: () => myTab(), // the pads of other live tabs stay (#326)
+        log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
+      });
+    })
     .catch((e) => {
       console.warn("[offline] local store could not be opened", e);
       return null;
@@ -274,7 +292,12 @@ function localStore() {
       // A failed open is not kept for good: it is forgotten after
       // STORE_RETRY_MS and the next call opens the store again (#326).
       if (!store) setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
-      else localStoreHandle = store;
+      else {
+        localStoreHandle = store;
+        if (store.unreadableRemoved) {
+          toast(`This browser lost the key of its offline data: ${store.unreadableRemoved} stored item(s), possibly edits that had not synced yet, could not be read and were removed.`, true);
+        }
+      }
       return store;
     });
   return localStorePromise;
@@ -7957,6 +7980,21 @@ function syncSettingsForm() {
   renderKeybindings();
   renderPluginsSection();
   updateOfflineCacheSize();
+  updateOfflineProtection();
+}
+
+const PROTECTION_TEXT = {
+  encrypted: "Encrypted with a key kept by this browser",
+  "plain-insecure": "Not encrypted: this page is not served over https (or localhost), so the browser offers no encryption",
+  "plain-error": "Offline editing is off: the browser could not set up the encryption key (or holds data sealed under a key this page cannot use)",
+};
+
+/** Settings > Offline > how the notes kept on this device are protected (#158). */
+async function updateOfflineProtection() {
+  const el = $("offline-protection");
+  if (!el) return;
+  await localStore().catch(() => null);
+  el.textContent = PROTECTION_TEXT[offlineProtection] ?? "Not kept on this device";
 }
 
 /** Settings > Offline > the total size of the offline cache (#126). */

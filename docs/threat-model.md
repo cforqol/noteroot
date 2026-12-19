@@ -307,12 +307,22 @@ normally also a dirty copy in the store, which is counted). A crash pad of a tab
   signs out and never reconnects leaves the data on the device, as with any logged-in
   web app. On a
   shared or borrowed browser, sign out, or use a private window.
-- **Protection of the stored records today.** The store's codec seam exists but
-  the encrypting codec of ADR 0009 ("Local data at rest") is not built and its
-  mechanism is still proposed, pending owner decision. Until then the
-  IndexedDB records are readable by anyone with the browser profile or a
-  DevTools session, like the Cache Storage copies. Even the proposed
-  non-extractable key would not defend against a copy of the profile files.
+- **Protection of the stored records.** Since 0.6.0 the IndexedDB records
+  (note text, paths, queued operations, conflicts, the tree) are sealed with
+  AES-GCM under a non-extractable device key (`lib/device-codec.js`, ADR 0009).
+  A copy of the profile files or a disk image shows ciphertext. It does not
+  defend against script in the page, a DevTools session of the signed-in user, or
+  malware that runs the live profile, all of which can use the key. On a page
+  that is not a secure context (plain http) there is no WebCrypto, the store is
+  plain and Settings → Offline says so. The notebook name, the record states, the
+  operation ids and the timestamps stay readable next to the ciphertext. A
+  profile writer can move or replay sealed payloads or add plain records (no AAD, no
+  signature); that attacker can already act as the user, the server checks every
+  request, so it is accepted. Old IndexedDB log segments may keep earlier plain text
+  until the browser compacts them. If the key is lost the unreadable records are
+  removed and the page says so. Still plain text on disk: the service
+  worker's read cache (Cache Storage) and the crash pads in localStorage; an
+  optional passphrase lock and encrypting those are planned for 0.7.0.
 - **XSS and CSP.** Script running in the page's origin can read the store, the
   caches and any key held by the page. The sanitising of rendered notes and the
   CSP (#130) are the controls, and the CSP is only a partial one:
