@@ -1603,3 +1603,9 @@ body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !imp
 
 /* A remote image the server's policy refuses (#346): visible, with the reason in the title. */
 img.img-blocked { min-width: 24px; min-height: 24px; outline: 1px dashed var(--line); outline-offset: -1px; background: var(--subtle); }
+
+/* D2 diagram-as-code blocks (#353) */
+.d2-diagram { margin: 1em 0; overflow-x: auto; text-align: center; }
+.d2-diagram img { max-width: 100%; height: auto; background: transparent; }
+.d2-error-msg { margin: 1em 0 0; padding: 6px 10px; border: 1px solid var(--danger); border-radius: var(--radius); background: var(--danger-bg); color: var(--fg); font-size: 13px; white-space: pre-wrap; }
+pre.d2-error { margin-top: 0; }

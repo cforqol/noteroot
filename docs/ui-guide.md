@@ -1151,3 +1151,45 @@ Up/Down, Home, End or Space, dragging the scrollbar), at the end of the note,
 when the page is hidden, when you open another note and when you start editing.
 It does nothing on a note that fits on the screen. The speed is a per-browser
 preference and is part of the preferences export.
+
+## D2 diagrams (#353)
+
+A fenced code block with the language `d2` is drawn as a diagram, in the reader,
+the split preview and the note panel. D2 is a plain-text diagram language:
+
+````
+```d2
+direction: right
+user: Reader { shape: person }
+web: Web app
+db: Notes { shape: cylinder }
+user -> web: opens
+web -> db: reads and writes
+```
+````
+
+Shapes (rectangle, cylinder, cloud, person, circle, diamond, tables, classes),
+containers (a shape with children in braces), labelled arrows, dashed lines and
+colours are described in the [D2 tour](https://d2lang.com/tour/intro). The look is
+a soft draw.io-like blue in light mode and D2's dark theme in dark mode. A diagram
+can choose its own look at the top of the block:
+
+````
+```d2
+vars: {
+  d2-config: {
+    sketch: true      # the hand-drawn look
+    theme-id: 4       # one of D2's themes, replaces the default colours
+  }
+}
+a -> b
+```
+````
+ A mistake in the source shows the
+D2 error above the unchanged code. A note without a `d2` block never loads D2.
+
+The first diagram of a session takes about a second while the engine starts;
+diagrams render offline once the engine has been loaded online once. The diagram
+is shown as an image: scripts, links and remote images inside it do nothing, so
+icons must be local (a `shape: image` needs a host in `NOTEROOT_IMAGE_HOSTS`).
+Mermaid blocks keep working as before.

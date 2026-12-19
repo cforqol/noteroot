@@ -114,6 +114,7 @@ import {
 import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/lib/auth.js';
 import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
+import { createD2Renderer } from '/lib/d2-diagrams.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -542,14 +543,27 @@ async function loadMermaid() {
 
 let mermaidSeq = 0;
 
+// D2 diagram-as-code blocks (#353): d2.js (WebAssembly) is vendored and loaded
+// the first time a note holds a `d2` block; see lib/d2-diagrams.js.
+function isDarkMode() {
+  return document.documentElement.dataset.theme === "dark"
+    || (document.documentElement.dataset.userTheme === "auto"
+        && window.matchMedia("(prefers-color-scheme: dark)").matches);
+}
+const renderD2 = createD2Renderer({
+  load: () => import("/lib/vendor/d2/index.js").then((m) => m.D2).catch((e) => {
+    console.warn("[d2] could not load d2.js; diagrams stay as plain code", e);
+    return null;
+  }),
+  isDark: isDarkMode,
+});
+
 async function renderMermaid(container) {
   const blocks = container.querySelectorAll("pre > code.language-mermaid");
   if (!blocks.length) return;
   const m = await loadMermaid();
   if (!m) return;
-  const darkMode = document.documentElement.dataset.theme === "dark"
-    || (document.documentElement.dataset.userTheme === "auto"
-        && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const darkMode = isDarkMode();
   for (const code of blocks) {
     const pre = code.parentElement;
     const source = code.textContent;
@@ -610,7 +624,7 @@ async function renderCodeHighlighting(container) {
   const blocks = container.querySelectorAll("pre > code[class*='language-']");
   if (!blocks.length) return;
   // Skip mermaid blocks — they are handled by renderMermaid().
-  const targets = [...blocks].filter((c) => !c.classList.contains("language-mermaid"));
+  const targets = [...blocks].filter((c) => !c.classList.contains("language-mermaid") && !c.classList.contains("language-d2"));
   if (!targets.length) return;
   const hljs = await loadHighlightJS();
   if (!hljs) return;
@@ -1494,6 +1508,7 @@ async function openTrashedNote(en) {
   $("note").replaceChildren(trashBanner(en), body);
   applyExternalLinkTargets(body);
   renderMermaid(body);
+  renderD2(body);
   renderCodeHighlighting(body);
   wrapTables(body);
   attachImgLightbox(body);
@@ -2410,6 +2425,7 @@ function renderRead(n) {
   $("note").innerHTML = parts.join("");
   applyExternalLinkTargets($("note"));
   renderMermaid($("note"));
+  renderD2($("note"));
   renderCodeHighlighting($("note"));
   wrapTables($("note"));
   attachImgLightbox($("note"));
@@ -2757,6 +2773,7 @@ function renderSplitRead(n) {
   if (splitChips) $("split-note").prepend(splitChips);
   applyExternalLinkTargets($("split-note"));
   renderMermaid($("split-note"));
+  renderD2($("split-note"));
   renderCodeHighlighting($("split-note"));
   wrapTables($("split-note"));
   attachImgLightbox($("split-note"));

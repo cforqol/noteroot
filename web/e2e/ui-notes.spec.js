@@ -770,6 +770,39 @@ test('heading arrow size is a Settings choice, applies live and persists (#97)',
   await expect(page.locator('[data-setting="headingArrowSize"]')).toHaveValue('large');
 });
 
+test('a d2 block renders as a diagram image, a broken one shows the error and keeps its source (#353)', async ({ page }) => {
+  await put('d2-ok.md', '# Diagram\n\n```d2\ndirection: right\nuser: Reader { shape: person }\ndb: Notes { shape: cylinder }\nuser -> db: reads\n```\n');
+  await put('d2-bad.md', '# Broken\n\n```d2\na -> \n```\n');
+  const external = [];
+  page.on('request', (r) => { if (!r.url().startsWith('http://127.0.0.1') && !r.url().startsWith('data:') && !r.url().startsWith('blob:')) external.push(r.url()); });
+  await openApp(page);
+
+  await row(page, 'd2-ok.md').click();
+  const img = page.locator('#note .d2-diagram img');
+  await expect(img).toBeVisible({ timeout: 30000 });
+  await expect.poll(() => img.evaluate((el) => el.naturalWidth)).toBeGreaterThan(50);
+  await expect(page.locator('#note pre code.language-d2')).toHaveCount(0);
+
+  await row(page, 'd2-bad.md').click();
+  await expect(page.locator('#note .d2-error-msg')).toContainText('connection missing destination', { timeout: 30000 });
+  await expect(page.locator('#note pre.d2-error code')).toContainText('a ->');
+  expect(external).toEqual([]);
+
+  // Offline use: once the page is controlled by the service worker, the engine
+  // is cached the first time a diagram needs it.
+  await page.reload();
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  await row(page, 'd2-ok.md').click();
+  await expect(page.locator('#note .d2-diagram img')).toBeVisible({ timeout: 30000 });
+  const cached = await page.evaluate(async () => {
+    for (const k of await caches.keys()) {
+      if ((await (await caches.open(k)).keys()).some((r) => new URL(r.url).pathname === '/lib/vendor/d2/index.js')) return true;
+    }
+    return false;
+  });
+  expect(cached).toBe(true);
+});
+
 test('desktop: the Scroll button moves the note by itself and a touch of the wheel stops it (#299)', async ({ page }) => {
   const body = Array.from({ length: 120 }, (_, i) => `Paragraph ${i + 1} of a long note.\n`).join('\n');
   await put('auto-scroll.md', `# Auto scroll\n\n${body}`);

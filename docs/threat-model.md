@@ -454,3 +454,17 @@ the circuit breaker is the only control against repeated abuse.
 - **Vim.** The editor refuses the JavaScript evaluation requests Vim can make
   (`:jsevalfunc`, `:eval` through a vimrc imported with the preferences) instead of
   relying on the CSP alone.
+
+## Vendored D2 (#353)
+
+`web/lib/vendor/d2/index.js` is the unmodified browser build of d2.js 0.3.0
+(MPL-2.0): a WebAssembly engine run in a blob worker, which the existing CSP
+(`worker-src 'self' blob:`, `'wasm-unsafe-eval'`) already allows; no CDN. Notes are
+untrusted input to it, so its output is never put into the page: the SVG is shown
+through an `<img>` with a data URL, where scripts do not run, links are inert and
+nothing is fetched from another host (a remote icon is a normal blocked image, see
+`NOTEROOT_IMAGE_HOSTS`). A source over 100,000 characters is not rendered, and a
+layout that takes longer than 15 seconds is abandoned and the worker restarted, so
+a note cannot hang the tab. The engine is large third party code: it is pinned to an
+exact version, checked byte for byte against the npm package at upgrade time, and
+loaded only for notes that contain a `d2` block.

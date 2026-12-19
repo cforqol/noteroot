@@ -31,6 +31,17 @@ test('vendored chunks import only vendored files, no remote module', () => {
   }
 });
 
+test('D2 is vendored with its licence and loaded from the app origin only (#353)', () => {
+  const app = read('app.js');
+  expect(app).toContain('import("/lib/vendor/d2/index.js")');
+  expect(read('lib/vendor/d2/README.md')).toContain('0.3.0');
+  expect(read('lib/vendor/d2/LICENSE.txt')).toMatch(/Mozilla Public License/);
+  expect(read('lib/vendor/d2/THIRD_PARTY_NOTICES.txt').length).toBeGreaterThan(1000);
+  const src = read('lib/vendor/d2/index.js');
+  expect(src).not.toMatch(/(?:from|import\()\s*["']https?:/);
+  expect(src).not.toMatch(/sourceMappingURL/);
+});
+
 test('the licence and version note are shipped', () => {
   expect(read(`${MM}/LICENSE`)).toMatch(/MIT/);
   expect(read(`${MM}/README.md`)).toContain('11.17.2');

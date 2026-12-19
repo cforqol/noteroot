@@ -15,3 +15,4 @@
 2026-12-18T00:00Z owner decision (#346 item 2): automated proxy-chain test (internal/httpapi/proxy_chain_test.go) plus a manual live checklist in docs/traefik-auth.md; image hosts may be IP addresses.
 2026-12-18T00:00Z owner clarification (#299): 'auto scroll' = hands-free scrolling while reading; implemented.
 2026-12-18T00:00Z owner decision (#174): the web clipper lives in a separate companion repo; this repo adds the bearer image upload route (resources:write) and docs/web-clipper-api.md.
+2026-12-19T00:00Z owner decision (#139): D2 for diagram-as-code (#353, 0.6.0), freehand drawing PNG only in 0.7.0 (#354); mermaid unchanged.
