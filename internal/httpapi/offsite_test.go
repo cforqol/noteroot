@@ -463,3 +463,137 @@ func TestOpenOffsite_anIncompleteConfigIsRefusedWithoutItsText(t *testing.T) {
 		t.Fatalf("log:\n%s", logs)
 	}
 }
+
+// Encrypting a notebook replaces its git history in the store; the plaintext
+// offsite backups taken before must not outlive the conversion either.
+func TestEncryption_plaintextOffsiteBackupsAreRemovedAfterTheNotebookIsEncrypted(t *testing.T) {
+	srv := encServer(t, map[string]string{"a.md": "alpha TOP-SECRET"})
+	f := withFakeS3(t, srv)
+	vaultWithHistory(t, srv)
+
+	srv.runBackupSweep() // plaintext backup leaves: the notebook is plain
+	plain := remoteKeys(f)
+	if len(plain) != 3 {
+		t.Fatalf("precondition: %v", plain)
+	}
+	enableEnc(t, srv)
+	for _, k := range remoteKeys(f) {
+		for _, p := range plain {
+			if k == p {
+				t.Fatalf("plaintext backup object %s survived the encryption", k)
+			}
+		}
+	}
+
+	// A sealed backup after the conversion ships and stays.
+	nb, _ := srv.reg.Get("work")
+	_ = os.RemoveAll(nb.Layout.Backups())
+	srv.runBackupSweep()
+	if st := getOffsite(t, srv); st.Status != "ok" {
+		t.Fatalf("status = %+v", st)
+	}
+	if got := len(remoteKeys(f)); got != 3 {
+		t.Fatalf("remote keys after the sealed backup: %v", remoteKeys(f))
+	}
+}
+
+// A purge that could not run at the conversion (store down) is kept as a
+// marker and done by the next successful shipment, sparing the sealed backup.
+func TestBackupSweep_aPendingPlaintextPurgeIsDoneByTheNextShipment(t *testing.T) {
+	srv := encServer(t, map[string]string{"a.md": "alpha TOP-SECRET"})
+	f := withFakeS3(t, srv)
+	vaultWithHistory(t, srv)
+	srv.runBackupSweep()
+	plain := remoteKeys(f)
+
+	enableEnc(t, srv) // purges at once
+	nb, _ := srv.reg.Get("work")
+	srv.markOffsitePurge(nb) // as if that purge had failed
+	// Plaintext shipped again behind the marker's back (an older server).
+	store := srv.offsiteTestStore(t)
+	marker, _ := objstore.ReadMarker(context.Background(), store)
+	ks, _ := objstore.NewKeyspace(marker.StoreID, "work")
+	for _, k := range plain {
+		name := strings.TrimPrefix(k, ks.BackupPrefix())
+		if err := store.Put(context.Background(), ks.BackupPrefix()+name, strings.NewReader("plain bytes here"), 16); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.RemoveAll(nb.Layout.Backups())
+	srv.runBackupSweep()
+	if st := getOffsite(t, srv); st.Status != "ok" {
+		t.Fatalf("status = %+v", st)
+	}
+	for _, k := range remoteKeys(f) {
+		if raw, _ := f.Object(k); !strings.HasSuffix(k, "-manifest.json") && !crypt.IsEncrypted(raw) {
+			t.Fatalf("plaintext object %s survived", k)
+		}
+	}
+	if _, err := os.Stat(offsitePurgePath(nb)); err == nil {
+		t.Fatal("the marker was not cleared")
+	}
+}
+
+// A shipment that was already under way when its notebook was deleted must
+// not write the backup of a notebook that is gone back into the store.
+func TestShipOffsite_aNotebookDeletedMeanwhileIsNotShipped(t *testing.T) {
+	srv, _ := drillServer(t)
+	f := withFakeS3(t, srv)
+	nb, _ := srv.reg.Get("work")
+	m, err := backup.Create(context.Background(), nb.Layout.Vault(), nb.Layout.StateDB(), nb.Layout.Backups())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := srv.finishBackup(nb, &m, nil)
+	ob := srv.openOffsite(context.Background())
+
+	saved := map[string][]byte{}
+	ents, _ := os.ReadDir(nb.Layout.Backups())
+	for _, e := range ents {
+		saved[e.Name()], _ = os.ReadFile(filepath.Join(nb.Layout.Backups(), e.Name()))
+	}
+	if rr := deleteNb(t, srv); rr.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rr.Code, rr.Body)
+	}
+	// The shipment had already read its files: they are still there for it.
+	_ = os.MkdirAll(nb.Layout.Backups(), 0o750)
+	for name, b := range saved {
+		_ = os.WriteFile(filepath.Join(nb.Layout.Backups(), name), b, 0o600)
+	}
+	srv.shipOffsite(context.Background(), ob, nb, m, manifestPath)
+	for _, k := range remoteKeys(f) {
+		if strings.Contains(k, "/work/backups/") {
+			t.Fatalf("a deleted notebook's backup was written: %s", k)
+		}
+	}
+	st := srv.offsite.get("work")
+	if st.Status != offsiteSkipped || st.Reason != "notebook_gone" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+// A rename or delete waits for a shipment under way, so its objects are not
+// moved while the shipment writes them.
+func TestDeleteNotebook_waitsForAShipmentUnderWay(t *testing.T) {
+	srv, _ := drillServer(t)
+	withFakeS3(t, srv)
+	if err := srv.offsite.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() { done <- deleteNb(t, srv).Code }()
+	select {
+	case code := <-done:
+		t.Fatalf("the delete did not wait for the shipment (status %d)", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	srv.offsite.release()
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Fatalf("delete: %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the delete never finished")
+	}
+}

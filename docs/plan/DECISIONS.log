@@ -23,3 +23,4 @@
 2026-12-19T00:00Z owner decision (#89): highlights first (inline ==text==), comments second, both 0.7.0.
 2026-12-19T00:00Z owner decision (#92): split PDF reader pane in 0.7.0; OPDS catalogs left as a proposal.
 2026-12-19T00:00Z owner decision (#42): semantic search joins the 0.7.0 AI group, one embedding pipeline.
+2026-12-19T00:00Z audit (#346): offsite backup flow reviewed; 4 Medium findings fixed (manifest text, plaintext purge after encryption, ship vs rename/delete race, platform snapshot size cap).

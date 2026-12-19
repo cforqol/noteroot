@@ -399,3 +399,32 @@ func TestPruneFailureDoesNotFailSnapshot(t *testing.T) {
 type noDelete struct{ objstore.Store }
 
 func (noDelete) Delete(context.Context, string) error { return objstore.ErrUnavailable }
+
+// A hostile or damaged store must not make a restore fill the disk: a
+// snapshot that decrypts to more than the cap is unusable, and nothing is
+// left behind.
+func TestRestoreRefusesASnapshotLargerThanTheCap(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "platform.db")
+	makeDB(t, src)
+	st := objstore.NewMem()
+	o, _ := newOpts(t, st, nil)
+	if _, err := Snapshot(context.Background(), o, src); err != nil {
+		t.Fatal(err)
+	}
+	old := maxRestoreBytes
+	maxRestoreBytes = 512
+	t.Cleanup(func() { maxRestoreBytes = old })
+
+	dst := filepath.Join(t.TempDir(), "platform.db")
+	if _, err := Restore(context.Background(), o, dst); !errors.Is(err, ErrNoValidSnapshot) {
+		t.Fatalf("err = %v, want ErrNoValidSnapshot", err)
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		t.Fatal("an oversized snapshot was restored")
+	}
+	ents, _ := os.ReadDir(filepath.Dir(dst))
+	if len(ents) != 0 {
+		t.Fatalf("leftovers: %v", ents)
+	}
+}

@@ -478,3 +478,28 @@ layout that takes longer than 15 seconds is abandoned and the worker restarted, 
 a note cannot hang the tab. The engine is large third party code: it is pinned to an
 exact version, checked byte for byte against the npm package at upgrade time, and
 loaded only for notes that contain a `d2` block.
+
+## Offsite backup flow audit (#346)
+
+- **Manifest text.** A backup manifest's `errors` list holds the step name only
+  (`git bundle`, `vacuum into`, ...); the underlying error text, which can name local
+  paths and files, goes to the server log and never to the object store.
+- **Plaintext after encryption.** Offsite backups taken while a notebook was plain are
+  not kept for their retention period once it is encrypted: when the conversion
+  finishes they are purged object by object, judged by their own ciphertext header,
+  and a marker file (`offsite-purge-plaintext`) repeats the purge after every
+  successful shipment until it has completed. A locked encrypted notebook ships
+  nothing (`skipped`, `not_sealed`).
+- **Ship against rename and delete.** Renaming or deleting a notebook waits for a
+  running shipment or platform snapshot, and both re-check the registry under that
+  gate, so nothing is written under a prefix that is being moved or removed (the
+  answer is `skipped`, `notebook_gone`). The gate is in-process: a second server
+  process on the same store is not covered.
+- **Restore limits.** A platform snapshot that decrypts to more than 2 GiB is
+  refused; a git bundle restore fetches with `fetch.fsckObjects` on.
+- **Accepted:** the git ship manifest and bundles are not covered by the backup
+  signing key (the store's access control is the boundary); the declared bundle size
+  limit is 64 GiB; an unsigned manifest still lets the drill report
+  "unauthenticated" when no key is configured; the signing key is used both as
+  an HMAC key and as input to the platform snapshot key derivation; restoring a
+  platform snapshot checks for an existing file and then renames (not atomic).

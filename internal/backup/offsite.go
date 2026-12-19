@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"noteroot/internal/crypt"
 	"noteroot/internal/objstore"
 )
 
@@ -439,4 +441,63 @@ func (o OffsiteOptions) deleteGroup(ctx context.Context, g *offsiteGroup) error 
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// PurgePlaintext removes every offsite backup of the notebook that holds a
+// data file which is not ciphertext, whatever its age and whatever the
+// retention says. It is for a notebook that was just encrypted: the backups
+// taken while it was plain stay readable in the store otherwise. A backup is
+// judged by the first bytes of its objects, so the clock plays no part.
+// A backup that cannot be read is kept and reported: the caller retries.
+func PurgePlaintext(ctx context.Context, o OffsiteOptions) (pruned int, err error) {
+	o = o.withDefaults()
+	groups, err := o.listGroups(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var errs []error
+	for _, g := range groups {
+		plain, perr := o.holdsPlaintext(ctx, g)
+		if perr != nil {
+			errs = append(errs, perr)
+			continue
+		}
+		if !plain {
+			continue
+		}
+		if derr := o.deleteGroup(ctx, g); derr != nil {
+			errs = append(errs, derr)
+			continue
+		}
+		pruned++
+	}
+	o.Log.InfoContext(ctx, "offsite plaintext backups purged", "pruned", pruned, "failed", len(errs))
+	return pruned, errors.Join(errs...)
+}
+
+// holdsPlaintext reports whether a data object of g is not ciphertext.
+func (o OffsiteOptions) holdsPlaintext(ctx context.Context, g *offsiteGroup) (bool, error) {
+	for _, kind := range []string{"vault.bundle", "state.db"} {
+		name := g.names[kind]
+		if name == "" {
+			continue
+		}
+		rc, err := o.Store.Get(ctx, o.Keys.BackupPrefix()+name)
+		if err != nil {
+			if errors.Is(err, objstore.ErrNotFound) {
+				continue // gone meanwhile
+			}
+			return false, classify(err)
+		}
+		head := make([]byte, 16)
+		n, rerr := io.ReadFull(rc, head)
+		_ = rc.Close()
+		if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) && !errors.Is(rerr, io.EOF) {
+			return false, classify(rerr)
+		}
+		if !crypt.IsEncrypted(head[:n]) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

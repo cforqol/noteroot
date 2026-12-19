@@ -698,6 +698,11 @@ func (s *Server) runConversion(nb *notebooks.Notebook, dir, actor string) {
 		cur.Pending = ""
 		_, err = s.reg.SetEncryption(slug, &cur)
 		s.idxc.drop(slug)
+		if err == nil && s.cfg.S3Enabled() {
+			pctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			s.purgeOffsitePlaintext(pctx, nil, nb)
+			cancel()
+		}
 	} else {
 		_, err = s.reg.SetEncryption(slug, nil)
 		s.idxc.drop(slug)
@@ -735,6 +740,9 @@ func (s *Server) finishHistory(ctx context.Context, nb *notebooks.Notebook, encr
 	// Before the repository changes, so the mark survives a crash after it:
 	// the next ship then replaces the shipped plaintext history.
 	s.markGitRewritten(nb)
+	if encrypt {
+		s.markOffsitePurge(nb)
+	}
 	if !encrypt {
 		restored, err := notebooks.RestoreHistory(nb.Layout, key)
 		if err == nil && restored {

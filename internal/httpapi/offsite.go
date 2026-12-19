@@ -199,6 +199,65 @@ func (s *Server) shipOffsite(ctx context.Context, ob *offsiteBackend, nb *notebo
 	}
 	s.offsite.set(slug, st)
 	s.logOffsite(slug, st)
+	if st.Status == offsiteOK {
+		s.purgeOffsitePlaintext(ctx, ob, nb)
+	}
+}
+
+// offsitePurgeMarker is the file in a notebook's app directory that says its
+// offsite backups taken while it was plain are still to be removed. It is a
+// file, so it outlives a crash or an unreachable store.
+const offsitePurgeMarker = "offsite-purge-plaintext"
+
+func offsitePurgePath(nb *notebooks.Notebook) string {
+	return filepath.Join(nb.Layout.App(), offsitePurgeMarker)
+}
+
+// markOffsitePurge records, when a notebook is being encrypted, that the
+// plaintext backups it already has offsite must go.
+func (s *Server) markOffsitePurge(nb *notebooks.Notebook) {
+	if err := os.WriteFile(offsitePurgePath(nb), nil, 0o600); err != nil {
+		s.log.Error("offsite backup: could not record that plaintext backups are to be removed",
+			"notebook", nb.Manifest.Slug, "reason", offsiteReason(err))
+	}
+}
+
+// purgeOffsitePlaintext removes the notebook's plaintext offsite backups when
+// the marker says so, and clears the marker only when that worked. ob is the
+// open store of the running sweep, or nil to open it read-only (a store
+// without a marker holds nothing to purge). Without S3 the marker waits.
+func (s *Server) purgeOffsitePlaintext(ctx context.Context, ob *offsiteBackend, nb *notebooks.Notebook) {
+	if _, err := os.Stat(offsitePurgePath(nb)); err != nil || !s.cfg.S3Enabled() {
+		return
+	}
+	slug := nb.Manifest.Slug
+	if ob == nil {
+		ob = s.openOffsiteReadOnly(ctx)
+	}
+	switch {
+	case ob.err != nil && errors.Is(ob.err, objstore.ErrMarkerMissing) && s.neverShipped():
+		// no store was ever set up from this server: nothing was shipped
+	case ob.err != nil:
+		s.log.Warn("offsite backup: plaintext backups not removed yet", "notebook", slug, "reason", offsiteReason(ob.err))
+		return
+	default:
+		ks, err := objstore.NewKeyspace(ob.id, slug)
+		if err != nil {
+			return
+		}
+		if err := s.offsite.acquire(ctx); err != nil {
+			return
+		}
+		_, err = backup.PurgePlaintext(ctx, backup.OffsiteOptions{
+			Store: ob.store, Keys: ks, Sleep: s.offsite.sleep, Log: s.log.With("notebook", slug),
+		})
+		s.offsite.release()
+		if err != nil {
+			s.log.Warn("offsite backup: plaintext backups not removed yet", "notebook", slug, "reason", offsiteReason(err))
+			return
+		}
+	}
+	_ = os.Remove(offsitePurgePath(nb))
 }
 
 func (s *Server) shipSealed(ctx context.Context, ob *offsiteBackend, nb *notebooks.Notebook, m backup.Manifest, manifestPath string, st OffsiteStatus) OffsiteStatus {
@@ -215,6 +274,13 @@ func (s *Server) shipSealed(ctx context.Context, ob *offsiteBackend, nb *noteboo
 		return st
 	}
 	defer s.offsite.release()
+	// A delete or rename of the notebook waits for this gate, so what the
+	// registry says now holds until the shipment is done: a notebook that is
+	// gone must not get objects under its old prefix.
+	if _, ok := s.reg.Get(nb.Manifest.Slug); !ok {
+		st.Status, st.Reason = offsiteSkipped, "notebook_gone"
+		return st
+	}
 	res, err := backup.ShipOffsite(ctx, backup.OffsiteOptions{
 		Store: ob.store,
 		Keys:  ks,
