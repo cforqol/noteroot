@@ -346,6 +346,91 @@ test('the offline cache and the crash pad hold no readable note text, and both s
   await context.setOffline(false);
 });
 
+test('the passphrase lock seals the notes kept on this device under a typed passphrase, asked again after a reload (#356)', async ({ page }) => {
+  await openApp(page);
+  await page.locator('#tree [data-path="cached.md"]').click();
+  await expect(page.locator('#note')).toContainText('opened while online');
+  await waitCached(page, 'cached.md');
+
+  const openOffline = async () => {
+    await page.click('#settingsbtn');
+    await page.click('#settings-modal .settings-nav button[data-target="set-offline"]');
+  };
+  await openOffline();
+  await expect(page.locator('#offline-protection')).toHaveText('Encrypted with a key kept by this browser');
+  await page.click('#offline-lock-enable');
+  await page.fill('input[name="pass"]', 'correct horse');
+  await page.fill('input[name="again"]', 'something else');
+  await page.click('.dialog-buttons button[type="submit"]');
+  await expect(page.locator('.dialog-error')).toContainText('do not match');
+  await page.fill('input[name="again"]', 'correct horse');
+  await page.click('.dialog-buttons button[type="submit"]');
+  await expect(page.locator('#offline-protection')).toHaveText('Encrypted with your passphrase');
+  // No device key any more, and the read cache is empty and stays so.
+  expect(await page.evaluate(async () => {
+    const db = await new Promise((res) => { const r = indexedDB.open('noteroot-offline-key'); r.onsuccess = () => res(r.result); });
+    const get = (id) => new Promise((res) => { const g = db.transaction('keys').objectStore('keys').get(id); g.onsuccess = () => res(g.result); });
+    const out = { device: Boolean(await get('device-v1')), passphrase: Boolean(await get('passphrase-v1')) };
+    db.close();
+    return out;
+  })).toEqual({ device: false, passphrase: true });
+
+  // A reload asks for the passphrase: wrong first, then right.
+  await page.reload();
+  await expect(page.locator('.dialog-content')).toContainText('Unlock the notes kept on this device');
+  await page.fill('input[name="passphrase"]', 'wrong horse!');
+  await page.click('.dialog-buttons button[type="submit"]');
+  await expect(page.locator('.dialog-content')).toContainText('not right');
+  await page.fill('input[name="passphrase"]', 'correct horse');
+  await page.click('.dialog-buttons button[type="submit"]');
+  await selectNotebookAndWaitForTree(page);
+  await openOffline();
+  await expect(page.locator('#offline-protection')).toHaveText('Encrypted with your passphrase');
+  await expect(page.locator('#offline-lock-disable')).toBeVisible();
+
+  // Take it off again: back to the device key.
+  await page.click('#offline-lock-disable');
+  await page.fill('input[name="pass"]', 'correct horse');
+  await page.click('.dialog-buttons button[type="submit"]');
+  await expect(page.locator('#offline-protection')).toHaveText('Encrypted with a key kept by this browser');
+  await expect(page.locator('#offline-lock-enable')).toBeVisible();
+});
+
+test('a locked tab goes on without the local notes until Unlock; Forgot removes the lock and the local data (#356)', async ({ page }) => {
+  await openApp(page);
+  const openOffline = async () => {
+    await page.click('#settingsbtn');
+    await page.click('#settings-modal .settings-nav button[data-target="set-offline"]');
+  };
+  await openOffline();
+  await page.click('#offline-lock-enable');
+  await page.fill('input[name="pass"]', 'correct horse');
+  await page.fill('input[name="again"]', 'correct horse');
+  await page.click('.dialog-buttons button[type="submit"]');
+  await expect(page.locator('#offline-protection')).toHaveText('Encrypted with your passphrase');
+
+  await page.reload();
+  await expect(page.locator('.dialog-content')).toContainText('Unlock the notes kept on this device');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await selectNotebookAndWaitForTree(page);
+  await page.locator('#tree [data-path="cached.md"]').click();
+  await expect(page.locator('#note')).toContainText('opened while online'); // online work is unaffected
+  await openOffline();
+  await expect(page.locator('#offline-protection')).toHaveText('Locked: type the passphrase to use the notes kept on this device');
+  // Nothing was kept while locked: no read cache, no draft.
+  expect(await page.evaluate(async () => (await (await caches.open('noteroot-offline-v2')).keys()).length)).toBe(0);
+
+  await page.click('#offline-lock-unlock');
+  await page.fill('input[name="passphrase"]', 'correct horse');
+  await page.click('.dialog-buttons button[type="submit"]');
+  await expect(page.locator('#offline-protection')).toHaveText('Encrypted with your passphrase');
+
+  await page.click('#offline-lock-forget');
+  await page.getByRole('button', { name: 'Remove local data' }).click();
+  await expect(page.locator('#offline-protection')).toHaveText('Encrypted with a key kept by this browser');
+  await expect(page.locator('#offline-lock-enable')).toBeVisible();
+});
+
 test('Reload fetches the open note again and refreshes its offline copy', async ({ page, context }) => {
   await put('reload.md', '# Reload\n\nFirst version.\n');
   await openApp(page);

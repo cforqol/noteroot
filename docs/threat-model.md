@@ -330,7 +330,20 @@ normally also a dirty copy in the store, which is counted). A crash pad of a tab
   than `pagehide`), and the write 500 ms after the last keystroke is the safety
   net. An older plain `noteroot-offline-v1` cache is deleted by the new worker on
   activate, and again on sign-out, Discard and Clear cache. The worker never creates the key: until the page has set it up
-  once, nothing is cached. An optional passphrase lock is planned for 0.7.0 (#356).
+  once, nothing is cached. An optional passphrase lock (#356, `lib/passphrase-lock.js`) replaces
+  the device key by one derived from a passphrase (PBKDF2-SHA-256, 600 000 rounds,
+  random salt) that is typed once per tab and never stored: the key database keeps
+  the salt, the rounds and a sealed check value. It protects a shared computer
+  against someone who copies or inspects the profile; it does not stop script in
+  an unlocked tab (it can use the key), and a weak passphrase can be guessed
+  offline against the check value, which the rounds only slow down. With the lock
+  on there is no device key, so no read cache is kept at all; a locked tab
+  neither reads nor writes local data or drafts. A switch re-seals records and pads
+  before the old key is deleted and is resumable; a forgotten passphrase is not
+  recoverable and the local data is removed. Known limit: another tab that has not
+  heard of the switch yet can still write a record or draft under the old key in
+  the moment before it is deleted; such an item becomes unreadable (it is removed
+  and counted at the next start), so switch with one tab open.
 - **XSS and CSP.** Script running in the page's origin can read the store, the
   caches and any key held by the page. The sanitising of rendered notes and the
   CSP (#130) are the controls, and the CSP is only a partial one:

@@ -20,6 +20,7 @@
   const KEY_DB = 'noteroot-offline-key';
   const KEY_STORE = 'keys';
   const KEY_ID = 'device-v1';
+  const PASSPHRASE_ID = 'passphrase-v1';
   const SEALED_HEADER = 'X-Noteroot-Sealed';
   const IV_LEN = 12;
 
@@ -48,6 +49,8 @@
     return {
       read: () => withDb((db) => reqP(db.transaction(KEY_STORE, 'readonly').objectStore(KEY_STORE).get(KEY_ID))),
       add: (key) => withDb((db) => reqP(db.transaction(KEY_STORE, 'readwrite').objectStore(KEY_STORE).add(key, KEY_ID))),
+      // A passphrase lock is set up (passphrase-lock.js): there is no device key, and none is made.
+      locked: () => withDb((db) => reqP(db.transaction(KEY_STORE, 'readonly').objectStore(KEY_STORE).get(PASSPHRASE_ID))).then(Boolean),
     };
   }
 
@@ -58,6 +61,7 @@
     const store = keyStore || idbKeyStore(indexedDB);
     const existing = await store.read();
     if (existing || !create) return existing || null;
+    if (store.locked && await store.locked()) return null;
     const fresh = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     try {
       await store.add(fresh);

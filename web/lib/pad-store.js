@@ -55,7 +55,8 @@ export function createPadStore({ storage, getCodec, tab, now = () => Date.now(),
         try {
           codec = await getCodec();
         } catch (e) {
-          log.warn(`[draft] no draft kept for "${key}": the device key could not be set up`, e?.name);
+          // A locked tab (passphrase lock, #356) keeps no draft, quietly.
+          if (e?.name !== 'LockedError') log.warn(`[draft] no draft kept for "${key}": the device key could not be set up`, e?.name);
           return false;
         }
         const meta = { tab: tab(), savedAt: now() };
@@ -82,4 +83,42 @@ export function createPadStore({ storage, getCodec, tab, now = () => Date.now(),
       }
     },
   };
+}
+
+/**
+ * Re-seal the crash pads in `storage` from the codec `from` to `to` (#356). A pad
+ * `to` already opens is left; a plain one is sealed; one neither opens is kept
+ * untouched and counted. Resolves to `{resealed, unreadable}`.
+ */
+export async function rekeyPads(storage, from, to, prefix = 'nr.pad.') {
+  const out = { resealed: 0, unreadable: 0 };
+  const keys = [];
+  for (let i = 0; i < storage.length; i += 1) {
+    const k = storage.key(i);
+    if (k?.startsWith(prefix)) keys.push(k);
+  }
+  for (const key of keys) {
+    const raw = storage.getItem(key);
+    let pad;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.nrEnc === 1) {
+        try {
+          await to.openText(raw);
+          continue; // already under the new key
+        } catch {
+          pad = await from.openText(raw);
+        }
+      } else {
+        pad = parsed; // a plain pad (no WebCrypto when it was written)
+      }
+    } catch {
+      out.unreadable += 1;
+      continue;
+    }
+    const { tab, savedAt, ...value } = pad;
+    storage.setItem(key, await to.sealText(value, { tab, savedAt }));
+    out.resealed += 1;
+  }
+  return out;
 }

@@ -344,10 +344,16 @@ the key database is evicted while another tab is still running, that tab's later
 records stay unreadable and hidden: accepted, the cause is the browser clearing
 only part of the site's data.
 
-Not covered, filed for 0.7.0: an optional passphrase lock (option B: the key
-derived from a passphrase typed once per session, for shared computers) and the
-service worker's read cache (Cache Storage) and the crash pads in
-localStorage, which still hold plain text. The original proposal follows; its
+Filed for 0.7.0 and built there: the service worker's read cache and the crash
+pads are sealed with the same key (#357), and an optional passphrase lock (option
+B, #356): the key derived from a passphrase typed once per tab, for shared
+computers. The lock uses PBKDF2-SHA-256 (600 000 rounds, random salt) into a
+non-extractable AES-GCM key; the key database keeps only the salt, the rounds
+and a sealed check value. While it is on there is no device key, so the worker
+keeps no read cache. Switching it on or off re-seals the store and the pads
+(`store.rekey`, `rekeyPads`) with a `target` marker that makes a switch cut
+short resumable. A forgotten passphrase removes the local data (no recovery).
+The original proposal follows; its
 "key at sign-in" and "wiped on sign-out" parts were not adopted: the device key
 stays (a codec in another tab keeps working) and the records are what is
 cleared.
@@ -982,7 +988,7 @@ What #151/#152 already kept (a clean copy of every opened note through
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
 | #157 | Exclusions: deferred, out of v1 |
-| #158 | Exclusions (encrypted and locked notebooks): implemented, exclusion list memory-only; Local data at rest: device key built for the IndexedDB store (0.6.0); read cache and crash pads sealed with the same key in 0.7.0 (#357); passphrase lock follows in 0.7.0 (#356) |
+| #158 | Exclusions (encrypted and locked notebooks): implemented, exclusion list memory-only; Local data at rest: device key built for the IndexedDB store (0.6.0); read cache and crash pads sealed with the same key in 0.7.0 (#357); passphrase lock built in 0.7.0 (#356) |
 | #159 | Decision 3 and 4 (`Idempotency-Key`, retention, no change cursor) |
 | #160 | Service worker upgrade safety |
 | #161 | Tested end to end across all sections (Playwright); depends on #160 |

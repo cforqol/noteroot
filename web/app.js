@@ -115,8 +115,8 @@ import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/
 import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
 import { createD2Renderer } from '/lib/d2-diagrams.js';
-import { createDeviceCodec } from '/lib/device-codec.js';
-import { createPadStore } from '/lib/pad-store.js';
+import { createKeyManager, LockedError, MIN_LENGTH as PASSPHRASE_MIN } from '/lib/passphrase-lock.js';
+import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -264,26 +264,105 @@ let localStoreHandle = null; // the opened store, once there is one
 let offlineProtection = "";
 let exclusionsKnown = () => {};
 const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
-// The device key codec, set up once and shared by the offline store and the crash pads (#357).
-let deviceCodecPromise = null;
-function deviceCodec() {
-  deviceCodecPromise ??= createDeviceCodec().catch((e) => { deviceCodecPromise = null; throw e; });
-  return deviceCodecPromise;
+// The key everything kept on this device is sealed with, shared by the offline
+// store, the crash pads and (through the key database) the worker's read cache:
+// the device key, or the key of the passphrase lock once it is typed in this tab
+// (#356, #357). A locked tab throws LockedError unless it may ask.
+const keyManager = createKeyManager({
+  askPassphrase: ({ wrong }) => askPassphrase(wrong),
+  local: { rekey: rekeyLocal, wipe: wipeLocal },
+  onChanged: () => lockChannel?.postMessage("changed"), // after the key records are final
+});
+const deviceCodec = (opts) => keyManager.codec(opts);
+
+async function askPassphrase(wrong) {
+  const v = await formDialog({
+    title: "Unlock the notes kept on this device",
+    message: wrong
+      ? "That passphrase is not right. Try again."
+      : "A passphrase protects the notes this browser keeps for offline use. Cancel to go on without them.",
+    fields: [{ name: "passphrase", label: "Passphrase", type: "password" }],
+    okLabel: "Unlock",
+    cancelLabel: "Not now",
+  });
+  return v ? v.passphrase : null;
 }
+
+const LOCK_CHANNEL = "noteroot-offline-lock";
+let lockChannel = null;
+try { lockChannel = new BroadcastChannel(LOCK_CHANNEL); } catch { /* no BroadcastChannel */ }
+
+/** Re-seal the local store and the pads from one key to another, and drop the read cache (#356). */
+async function rekeyLocal(from, to) {
+  await closeLocalStore();
+  const m = await import('/lib/offline-store.js');
+  // `to` may be a key made just now: it must not be taken for a lost one (dropUnreadable).
+  const target = await m.openOfflineStore({ codec: { ...to, keyCreated: false }, storage: null, log: { debug() {}, warn: (...a) => console.info("[offline-store]", ...a) } });
+  try {
+    // Other tabs may still write while this runs: go on until nothing is left behind,
+    // and refuse to finish (the old key stays, the switch resumes) when something is.
+    for (let pass = 1; ; pass += 1) {
+      const r = await target.rekey(from);
+      if (!r.skipped) break;
+      if (pass >= 5) throw new Error("the local notes kept changing while they were re-sealed");
+    }
+  } finally {
+    target.close();
+  }
+  await rekeyPads(window.localStorage, from, to); // a failure stops the switch with the old key still there
+  await deleteOfflineCaches(); // sealed under the old key; read again online
+}
+
+/** Forgotten passphrase: the local store, the pads and the read cache go (#356). */
+async function wipeLocal() {
+  await closeLocalStore();
+  await new Promise((resolve) => {
+    // Another tab's open connection closes itself on the version change, so a blocked delete finishes shortly.
+    const r = indexedDB.deleteDatabase("noteroot-offline");
+    r.onsuccess = r.onerror = () => resolve();
+  });
+  clearDrafts();
+  await deleteOfflineCaches();
+}
+
+/** Stop the replay and let go of the open store, so the next use opens it under the current key. */
+async function closeLocalStore() {
+  await syncEngine.stop();
+  const store = localStoreHandle;
+  localStorePromise = null;
+  localStoreHandle = null;
+  offlineProtection = "";
+  store?.close();
+}
+
+lockChannel?.addEventListener("message", () => {
+  // Another tab changed the lock: what this tab holds is sealed under a key that is gone.
+  keyManager.reset();
+  syncEngine.stop();
+  localStoreHandle?.close();
+  localStoreHandle = null;
+  localStorePromise = Promise.resolve(null);
+  toast("The offline lock was changed in another tab. Reload this page to use the notes kept on this device.", true);
+});
 function localStore() {
   localStorePromise ??= exclusionsReady
     .then(() => import('/lib/offline-store.js'))
     .then(async (m) => {
       let codec = null;
       try {
-        codec = await deviceCodec();
+        codec = await deviceCodec({ interactive: true });
       } catch (e) {
+        if (e instanceof LockedError) {
+          // Locked and not unlocked: nothing is kept or read here until the passphrase is typed (Settings > Offline).
+          offlineProtection = "locked";
+          return null;
+        }
         // Not a reason to fall back to a plain store: it could overwrite sealed records.
         console.warn("[offline] the offline store key could not be set up; editing offline is off", e?.name);
         offlineProtection = "plain-error";
         return null;
       }
-      offlineProtection = codec ? "encrypted" : (window.isSecureContext ? "plain-error" : "plain-insecure");
+      offlineProtection = codec ? (codec.protection === "passphrase" ? "passphrase" : "encrypted") : (window.isSecureContext ? "plain-error" : "plain-insecure");
       return m.tryOpenOfflineStore({
         codec: codec ?? undefined,
         accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
@@ -298,7 +377,8 @@ function localStore() {
     .then((store) => {
       // A failed open is not kept for good: it is forgotten after
       // STORE_RETRY_MS and the next call opens the store again (#326).
-      if (!store) setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
+      // A locked store is not retried by itself: the Unlock button asks again.
+      if (!store && offlineProtection !== "locked") setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
       else {
         localStoreHandle = store;
         if (store.unreadableRemoved) {
@@ -3404,7 +3484,7 @@ async function boot() {
   applySidebarHidden();
   loadSidebarHidden(); // not awaited: never delay the first notebook load
   storageStatus.refresh(); // not awaited either
-  deviceCodec().catch(() => {}); // the device key exists before the worker keeps its first response (#357)
+  deviceCodec().catch(() => {}); // the device key exists before the worker keeps its first response (#357); a locked tab has none
   fetchVersion(); // not awaited: never delay the first notebook load
   let notebooks;
   try {
@@ -7994,6 +8074,8 @@ function syncSettingsForm() {
 
 const PROTECTION_TEXT = {
   encrypted: "Encrypted with a key kept by this browser",
+  passphrase: "Encrypted with your passphrase",
+  locked: "Locked: type the passphrase to use the notes kept on this device",
   "plain-insecure": "Not encrypted: this page is not served over https (or localhost), so the browser offers no encryption",
   "plain-error": "Offline editing is off: the browser could not set up the encryption key (or holds data sealed under a key this page cannot use)",
 };
@@ -8002,9 +8084,105 @@ const PROTECTION_TEXT = {
 async function updateOfflineProtection() {
   const el = $("offline-protection");
   if (!el) return;
-  await localStore().catch(() => null);
+  // A locked tab shows it as it is: asking for the passphrase is the Unlock button's job.
+  if (await keyManager.isLocked().catch(() => false)) offlineProtection = "locked";
+  else await localStore().catch(() => null);
   el.textContent = PROTECTION_TEXT[offlineProtection] ?? "Not kept on this device";
+  await updateOfflineLockButtons();
 }
+
+/** Settings > Offline > passphrase lock buttons (#356): what is offered depends on the lock state of this tab. */
+async function updateOfflineLockButtons() {
+  const mode = await keyManager.mode().catch(() => null);
+  const pending = await keyManager.isPending().catch(() => false);
+  const locked = (mode === "passphrase" && await keyManager.isLocked().catch(() => false)) || pending;
+  const show = (id, on) => { const b = $(id); if (b) b.hidden = !on; };
+  show("offline-lock-enable", mode === "device" && !pending);
+  show("offline-lock-unlock", locked);
+  show("offline-lock-disable", mode === "passphrase" && !locked);
+  show("offline-lock-forget", mode === "passphrase" || pending);
+  const row = $("offline-lock-row");
+  if (row) row.hidden = mode === null; // no WebCrypto on this page: nothing to lock with
+}
+
+/** After a lock change: open the store again under the current key and refresh the page parts that show it. */
+async function afterLockChange() {
+  syncEngine.restart();
+  await updateOfflineProtection();
+  updateOfflineCacheSize();
+}
+
+async function chooseNewPassphrase(title, message) {
+  return formDialog({
+    title,
+    message,
+    fields: [
+      { name: "pass", label: "Passphrase", type: "password", hint: `At least ${PASSPHRASE_MIN} characters. Nobody can recover it: if it is forgotten, the notes kept on this device are removed.` },
+      { name: "again", label: "Again", type: "password" },
+    ],
+    okLabel: "Set passphrase",
+    validate: (v) => (v.pass.length < PASSPHRASE_MIN ? `Use at least ${PASSPHRASE_MIN} characters.` : v.pass !== v.again ? "The two do not match." : null),
+  });
+}
+
+$("offline-lock-enable")?.addEventListener("click", async () => {
+  const v = await chooseNewPassphrase("Lock with a passphrase", "The notes kept on this device, their drafts and the offline copies are sealed with a key made from the passphrase, asked once for each tab. Offline copies of pages are not kept while it is on.");
+  if (!v) return;
+  try {
+    await keyManager.enable(v.pass);
+    toast("Locked with your passphrase.");
+  } catch (e) {
+    console.warn("[lock] could not set the passphrase", e?.name);
+    toast("Could not finish setting the passphrase. Your notes are still safe; try again, or it finishes the next time the app opens.", true);
+  }
+  await afterLockChange();
+});
+
+$("offline-lock-unlock")?.addEventListener("click", async () => {
+  try {
+    await keyManager.codec({ interactive: true });
+    localStorePromise = null; // opens under the key just unlocked
+    offlineProtection = "";
+  } catch (e) {
+    if (!(e instanceof LockedError)) console.warn("[lock] unlock failed", e?.name);
+  }
+  await afterLockChange();
+});
+
+$("offline-lock-disable")?.addEventListener("click", async () => {
+  const v = await formDialog({
+    title: "Remove the passphrase",
+    message: "The notes kept on this device go back to a key this browser keeps itself, without a passphrase.",
+    fields: [{ name: "pass", label: "Passphrase", type: "password" }],
+    okLabel: "Remove passphrase",
+  });
+  if (!v) return;
+  try {
+    await keyManager.disable(v.pass);
+    toast("The passphrase is removed.");
+  } catch (e) {
+    toast(e?.name === "WrongPassphraseError" ? "That passphrase is not right." : "Could not remove the passphrase. Try again.", true);
+  }
+  await afterLockChange();
+});
+
+$("offline-lock-forget")?.addEventListener("click", async () => {
+  const ok = await confirmDialog({
+    title: "Forgot the passphrase",
+    message: "Nobody can recover it. The notes kept on this device, including edits that were not synced yet, and their drafts are removed, and the lock is taken off. Notes on the server are not touched.",
+    okLabel: "Remove local data",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await keyManager.forget();
+    toast("The local data and the passphrase are removed.");
+  } catch (e) {
+    console.warn("[lock] forget failed", e?.name);
+    toast("Could not remove the local data. Try again.", true);
+  }
+  await afterLockChange();
+});
 
 /** Settings > Offline > the total size of the offline cache (#126). */
 async function updateOfflineCacheSize() {

@@ -84,6 +84,7 @@ const STATIC_ASSETS = [
   "/lib/offline.js",
   "/lib/pad-policy.js",
   "/lib/pad-store.js",
+  "/lib/passphrase-lock.js",
   "/lib/conflicts.js",
   "/lib/exclusion-sync.js",
   "/lib/session-sync.js",

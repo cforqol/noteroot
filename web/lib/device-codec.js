@@ -14,16 +14,16 @@
  * and the store stays plain, which the Settings page says.
  */
 
-const KEY_DB = 'noteroot-offline-key';
-const KEY_STORE = 'keys';
-const KEY_ID = 'device-v1';
+export const KEY_DB = 'noteroot-offline-key';
+export const KEY_STORE = 'keys';
+export const KEY_ID = 'device-v1';
 const MARK = 1;
 
 import { UndecryptableError } from './offline-store.js';
 
 export { UndecryptableError };
 
-function openKeyDb(idb) {
+export function openKeyDb(idb) {
   return new Promise((resolve, reject) => {
     const r = idb.open(KEY_DB, 1);
     r.onupgradeneeded = () => r.result.createObjectStore(KEY_STORE);
@@ -33,7 +33,7 @@ function openKeyDb(idb) {
   });
 }
 
-const reqP = (rq) => new Promise((resolve, reject) => { rq.onsuccess = () => resolve(rq.result); rq.onerror = () => reject(rq.error); });
+export const reqP = (rq) => new Promise((resolve, reject) => { rq.onsuccess = () => resolve(rq.result); rq.onerror = () => reject(rq.error); });
 
 /** Where the key is kept: a small IndexedDB of its own. `add` fails when a key is already there. */
 function idbKeyStore(idb) {
@@ -88,11 +88,20 @@ export async function createDeviceCodec({ indexedDB = globalThis.indexedDB, cryp
   const subtle = crypto?.subtle;
   if (!subtle || !(keyStore || indexedDB)) return null;
   const { key, created } = await loadOrCreateKey(keyStore ?? idbKeyStore(indexedDB), subtle);
+  return codecFromKey({ key, crypto, keyCreated: created });
+}
+
+/**
+ * The codec for a key already in hand: the device key above, or the key derived
+ * from a passphrase (passphrase-lock.js, which passes `protection: 'passphrase'`).
+ */
+export function codecFromKey({ key, crypto = globalThis.crypto, keyCreated = false, protection = 'device-key' }) {
+  const subtle = crypto.subtle;
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   return {
-    protection: 'device-key',
-    keyCreated: created, // a key made now cannot read records sealed under an earlier one
+    protection,
+    keyCreated,  // a key made now cannot read records sealed under an earlier one
     isSealed,
     async seal(value) {
       const iv = crypto.getRandomValues(new Uint8Array(12));

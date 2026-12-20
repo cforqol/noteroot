@@ -1084,6 +1084,51 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   /**
+   * Re-seal under this store's codec what `from` (another codec) sealed (#356,
+   * switching the passphrase lock on or off). A record this codec already opens is
+   * left; one neither can open is skipped and counted. A record that changed while
+   * it was being re-sealed is counted as `skipped` and needs another run.
+   * Resolves to `{resealed, unreadable, skipped}`.
+   */
+  function rekey(from) {
+    return serial(async () => {
+      const out = { resealed: 0, unreadable: 0, skipped: 0 };
+      for (const name of ['notes', 'outbox', 'conflicts', 'tree']) {
+        const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
+        for (const rec of recs) {
+          if (!rec.sealed || !codec.isSealed(rec.sealed)) continue;
+          let sealed;
+          try {
+            await codec.open(rec.sealed);
+            continue; // already under this codec's key
+          } catch (e) {
+            if (!(e instanceof UndecryptableError)) throw e;
+          }
+          try {
+            sealed = await codec.seal(await from.open(rec.sealed));
+          } catch (e) {
+            if (!(e instanceof UndecryptableError)) throw e;
+            out.unreadable += 1;
+            continue;
+          }
+          const was = JSON.stringify(rec.sealed);
+          const done = await run([name], 'readwrite', async (st) => {
+            const cur = await req(st[name].get(rec[st[name].keyPath]));
+            if (!cur) return 'gone';
+            if (JSON.stringify(cur.sealed) !== was) return 'changed';
+            await req(st[name].put({ ...cur, sealed }));
+            return 'done';
+          });
+          if (done === 'done') out.resealed += 1;
+          else if (done === 'changed') out.skipped += 1;
+        }
+      }
+      log.debug('local records re-sealed', out);
+      return out;
+    });
+  }
+
+  /**
    * How much the local note and tree records take, in bytes (an estimate:
    * the size of what is stored, #156). Nothing is decoded.
    */
@@ -1117,7 +1162,7 @@ function makeStore({ db, codec, now, newId, log }) {
     enqueue, listOutbox, updateOp, holdOp, releaseHold, releaseStaleHolds, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     getTreeData, putTreeData, updateTreeData, usage, clearClean,
-    importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount, protect, dropUnreadable,
+    importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount, protect, dropUnreadable, rekey,
     protection: codec.protection ?? 'none',
     hasSealedRecords,
     unreadableRemoved: 0,

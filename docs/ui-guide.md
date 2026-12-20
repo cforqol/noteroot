@@ -1147,8 +1147,30 @@ kept by this browser" when the browser offers encryption (an https page or
 localhost), otherwise "Not encrypted" with the reason. The notes and the edits
 waiting to sync are stored as ciphertext; the key stays in the browser and is
 not exportable. Opening the app after an update seals what an older version
-had stored. The service worker's cache of notes you opened and the unsaved-text
-drafts are not encrypted yet.
+had stored. Since 0.7.0 the service worker's cache of notes you opened and the
+unsaved-text drafts are sealed with the same key.
+
+### Passphrase lock (#356)
+
+For a shared computer, **Set passphrase…** (Settings → Offline → *Passphrase lock*)
+replaces the browser's own key by one made from a passphrase (at least 8
+characters, typed twice). The notes kept on this device, the edits waiting to
+sync and the unsaved-text drafts are re-sealed under it, and the offline copies
+of opened pages are dropped and **not kept while the lock is on**. The passphrase
+is never stored. Each tab asks for it when it first needs the notes kept on this
+device, shortly after the app opens ("Unlock the notes kept on this device"; a wrong one asks again; **Not now** goes on without the local
+notes, and **Unlock…** in the Offline settings asks again). While locked nothing is
+read or written locally, so offline reading and offline edits wait for the
+passphrase; online work is unaffected, and edits made online are not kept as drafts.
+
+- **Remove passphrase…** asks for it once and returns to the browser's own key.
+- **Forgot it…** cannot recover anything: it removes the local notes (including
+  edits that were not synced yet), the drafts and the lock. Notes on the server
+  are not touched.
+- Another tab that is open when the lock changes is told to reload.
+- The lock only slows down guessing against a copy of the profile files (PBKDF2,
+  600 000 rounds); choose a long phrase. A page that is not https or localhost has
+  no encryption and shows no lock.
 
 ## Auto-scroll while reading (#299)
 

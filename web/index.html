@@ -719,6 +719,15 @@
             <button id="clear-offline-cache" class="btn">Clear cache</button>
           </div>
           </div>
+          <div class="setting" id="offline-lock-row" hidden>
+            <div class="setting-label">Passphrase lock<small>For a shared computer: seal the notes kept on this device with a passphrase you type once for each tab, instead of a key this browser keeps.</small></div>
+            <div class="lock-actions">
+              <button id="offline-lock-enable" class="btn" hidden>Set passphrase…</button>
+              <button id="offline-lock-unlock" class="btn" hidden>Unlock…</button>
+              <button id="offline-lock-disable" class="btn" hidden>Remove passphrase…</button>
+              <button id="offline-lock-forget" class="btn danger" hidden>Forgot it…</button>
+            </div>
+          </div>
           <div class="status-row"><span class="status-label">Cached size:</span><span id="offline-cache-size" class="status-value">—</span></div>
           <div class="status-row"><span class="status-label">Notes kept for editing offline:</span><span id="offline-protection" class="status-value">—</span></div>
         </section>
