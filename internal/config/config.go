@@ -5,8 +5,10 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +52,13 @@ type Config struct {
 	// AllowedHosts (NOTEROOT_ALLOWED_HOSTS, comma separated) lists extra
 	// Host header names accepted while HostCheck is on.
 	AllowedHosts []string
+	// ImageHosts (NOTEROOT_IMAGE_HOSTS, comma separated) lists the remote
+	// hosts (names or IP addresses) a page may load images from, besides this server, data: and blob:
+	// URLs. Entries are a host name, a wildcard subdomain (*.example.com), an
+	// https origin, or * for any https host (the behaviour before 0.6.0). Unset
+	// allows no remote image; the Slink URL is always allowed. See
+	// ImageSources.
+	ImageHosts []string
 	// HostCheck makes the server refuse requests whose Host header is not
 	// loopback, the listen host or an AllowedHosts entry (DNS rebinding
 	// defence). Load turns it on for auth mode none without a
@@ -293,6 +302,10 @@ func Load() (Config, error) {
 	}
 	c.TrustedProxies = tp
 	c.AllowedHosts = splitList(os.Getenv("NOTEROOT_ALLOWED_HOSTS"))
+	c.ImageHosts = splitList(os.Getenv("NOTEROOT_IMAGE_HOSTS"))
+	if _, err := ImageSources(c.ImageHosts); err != nil {
+		return c, err
+	}
 	c.HostCheck = c.AuthMode == AuthNone && c.PublicOrigin == ""
 	if c.QuotaBytes < 0 {
 		return c, fmt.Errorf("NOTEROOT_QUOTA_BYTES must be >= 0, got %d", c.QuotaBytes)
@@ -481,6 +494,55 @@ func (c Config) Warnings() []string {
 
 // splitList splits a comma separated setting into trimmed entries without a
 // trailing slash; blanks are dropped.
+var imageHostRe = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?$`)
+
+// ImageSources turns NOTEROOT_IMAGE_HOSTS entries into Content-Security-Policy
+// img-src sources, all https: "example.com" and "https://example.com" become
+// https://example.com, "*.example.com" becomes https://*.example.com, and "*"
+// becomes https: (any host). An IP address works too: "192.168.1.20",
+// "192.168.1.20:8443" and "[2001:db8::1]:8443" (IPv6 in brackets); a
+// wildcard in front of an IP is refused. Anything else (a path, another
+// scheme, a quote, a space or semicolon that could add a policy directive)
+// is an error.
+func ImageSources(hosts []string) ([]string, error) {
+	var out []string
+	for _, h := range hosts {
+		if h == "*" {
+			out = append(out, "https:")
+			continue
+		}
+		host := strings.TrimPrefix(h, "https://")
+		if !validImageHost(host) {
+			return nil, fmt.Errorf("NOTEROOT_IMAGE_HOSTS: %q is not a host name, IP address, *.domain, https origin or *", h)
+		}
+		out = append(out, "https://"+host)
+	}
+	return out, nil
+}
+
+var (
+	imageIPv6Re  = regexp.MustCompile(`^\[([0-9A-Fa-f:.]+)\](:[0-9]{1,5})?$`)
+	imageDigitRe = regexp.MustCompile(`^[0-9.]+(:[0-9]{1,5})?$`)
+)
+
+// validImageHost accepts a host name, a wildcard subdomain, an IPv4 address
+// or a bracketed IPv6 address, each with an optional port.
+func validImageHost(host string) bool {
+	if m := imageIPv6Re.FindStringSubmatch(host); m != nil {
+		a, err := netip.ParseAddr(m[1])
+		return err == nil && a.Is6()
+	}
+	if imageDigitRe.MatchString(host) { // looks like an IPv4 address: it must be one
+		ip, _, _ := strings.Cut(host, ":")
+		a, err := netip.ParseAddr(ip)
+		return err == nil && a.Is4()
+	}
+	if rest, wild := strings.CutPrefix(host, "*."); wild && imageDigitRe.MatchString(rest) {
+		return false // a wildcard in front of an IP address means nothing
+	}
+	return imageHostRe.MatchString(host)
+}
+
 func splitList(v string) []string {
 	var out []string
 	for _, p := range strings.Split(v, ",") {

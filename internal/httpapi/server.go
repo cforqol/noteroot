@@ -383,6 +383,9 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/n/{slug}/resources/{sha}/refs", s.bearer("resources", "read", qsha, s.listResourceRefs))
 	mux.Handle("GET /api/v1/n/{slug}/resources/{sha}/verify", s.bearer("resources", "read", qsha, s.verifyResource))
 	mux.Handle("DELETE /api/v1/n/{slug}/resources/{sha}", s.bearer("resources", "write", qsha, s.deleteResource))
+	// Upload by token (#174): a companion clipper stores the images of a page
+	// itself. Content addressed, so a repeated upload is the same resource.
+	mux.Handle("POST /api/v1/n/{slug}/resources", s.bearer("resources", "write", qnone, s.uploadResource))
 	mux.Handle("GET /api/v1/n/{slug}/export", s.bearer("export", "read", qnone, s.exportNotebook))
 	mux.Handle("GET /api/v1/n/{slug}/note/export/archive", s.bearer("export", "read", qpath, s.exportNoteArchive))
 	mux.Handle("POST /api/v1/n/{slug}/export/jobs", s.bearer("export", "read", qnone, s.createExportJob))
@@ -437,7 +440,13 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	if o := connectOriginFor(cfg.SlinkURL); o != "" {
 		extraConnect = append(extraConnect, o)
 	}
-	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
+	// Images: this server, data: and blob:, the Slink host (uploaded images
+	// are served from there) and the NOTEROOT_IMAGE_HOSTS entries (#346).
+	imgSources, _ := config.ImageSources(cfg.ImageHosts) // validated by Load; library users get what is valid
+	if o := connectOriginFor(cfg.SlinkURL); o != "" {
+		imgSources = append(imgSources, o)
+	}
+	secHdrs := SecurityHeadersWith(strings.Join(extraConnect, " "), strings.Join(imgSources, " "))
 	mws := []func(http.Handler) http.Handler{RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log)}
 	if cfg.HostCheck {
 		mws = append(mws, hostGuard(cfg.ListenAddr, cfg.AllowedHosts))

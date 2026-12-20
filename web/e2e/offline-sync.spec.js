@@ -29,6 +29,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, openSync, closeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readOfflineStore } from './offline-store-helper.js';
 
 const PORT = 18870;
 const LOGIN_PORT = 18871;
@@ -249,18 +250,7 @@ async function fillDialog(page, values) {
   await expect(dlg).toHaveCount(0);
 }
 
-const readStore = (page, storeName) => page.evaluate((name) => new Promise((resolve, reject) => {
-  const o = indexedDB.open('noteroot-offline');
-  o.onerror = () => reject(o.error);
-  o.onsuccess = () => {
-    const db = o.result;
-    if (!db.objectStoreNames.contains(name)) { db.close(); resolve([]); return; }
-    const r = db.transaction(name).objectStore(name).getAll();
-    // The default codec keeps payloads as they are in `sealed`: read them flat.
-    r.onsuccess = () => { db.close(); resolve(r.result.map((x) => ({ ...x, ...x.sealed }))); };
-    r.onerror = () => { db.close(); reject(r.error); };
-  };
-}), storeName);
+const readStore = (page, storeName) => readOfflineStore(page, storeName);
 const outbox = (page) => readStore(page, 'outbox')
   .then((ops) => ops.map((o) => ({ type: o.type, state: o.state, path: o.path, newPath: o.newPath })));
 const syncKind = (page) => page.locator('#sync-status').getAttribute('data-kind');
@@ -337,6 +327,18 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 800 }], ['mob
       await page.click('#closebtn');
       await expect(page.locator('#editor')).toBeHidden();
       await expect(page.locator('#sync-status')).toHaveAttribute('data-kind', 'pending');
+
+      // At rest (#158): the browser's storage holds the text only as ciphertext.
+      const atRest = JSON.stringify([await readOfflineStore(page, 'notes', { raw: true }), await readOfflineStore(page, 'outbox', { raw: true })]);
+      expect(atRest).not.toContain('Final offline text');
+      expect(atRest).not.toContain('First offline text');
+      expect(atRest).toContain('nrEnc');
+      if (page.viewportSize().width >= 700) { // on a phone Settings sits behind the top bar menu
+        await page.click('#settingsbtn');
+        await page.click('#settings-modal .settings-nav button[data-target="set-offline"]');
+        await expect(page.locator('#offline-protection')).toHaveText('Encrypted with a key kept by this browser');
+        await page.click('#settings-close');
+      }
 
       // Reload while offline: the queue and the note survive.
       await page.reload();

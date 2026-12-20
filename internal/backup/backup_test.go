@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -189,5 +190,45 @@ func TestCreate_timestampPrefix(t *testing.T) {
 	}
 	if !strings.HasSuffix(m.StatePath, "-state.db") {
 		t.Errorf("unexpected state name %q", m.StatePath)
+	}
+}
+
+// A backup holds every note: only its owner may read it, whatever the umask.
+func TestCreate_filesAreOwnerOnly(t *testing.T) {
+	old := syscall.Umask(0o022)
+	defer syscall.Umask(old)
+	m, dir := drillFixture(t)
+	for _, name := range []string{m.BundlePath, m.StatePath} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("%s is %v: readable by others", name, fi.Mode().Perm())
+		}
+	}
+}
+
+// A manifest is shipped offsite, also for an encrypted notebook: its
+// warnings must name the failed step only, never the local paths or the
+// git and SQLite error text (file and note names) that went with it.
+func TestCreate_errorsCarryNoPathsOrToolOutput(t *testing.T) {
+	base := t.TempDir()
+	vaultDir := filepath.Join(base, "secret-notebook-title") // not a repository
+	if err := os.MkdirAll(vaultDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateDB := filepath.Join(base, "secret-state-dir", "state.db") // does not exist
+	m, err := Create(context.Background(), vaultDir, stateDB, filepath.Join(base, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Errors) == 0 {
+		t.Fatal("expected partial errors")
+	}
+	for _, e := range m.Errors {
+		if strings.Contains(e, "secret") || strings.Contains(e, base) || strings.Contains(e, "fatal") {
+			t.Fatalf("manifest warning leaks local detail: %q", e)
+		}
 	}
 }

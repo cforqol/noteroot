@@ -159,12 +159,17 @@ func TestDrillSweep_aTamperedSavedManifestFails(t *testing.T) {
 	}
 }
 
-func TestDrillSweep_anUnsignedBackupPassesAsUnauthenticated(t *testing.T) {
+func TestDrillSweep_anUnsignedBackupFailsOnceAKeyIsConfigured(t *testing.T) {
 	srv, _ := drillServer(t)
 	srv.runBackupSweep()
 	srv.cfg.BackupSigningKey = httpSigningKey
 	srv.runDrillSweep(context.Background())
-	if r := lastDrill(t, srv); r.Status != "pass" || r.Auth != backup.AuthUnauthenticated {
+	if r := lastDrill(t, srv); r.Status != "fail" || r.Reason != backup.ReasonSignatureMissing || r.Auth != backup.AuthUnauthenticated {
+		t.Fatalf("%+v", r)
+	}
+	srv.runBackupSweep() // the next backup is signed and the drill passes again
+	srv.runDrillSweep(context.Background())
+	if r := lastDrill(t, srv); r.Status != "pass" || r.Auth != backup.AuthSigned {
 		t.Fatalf("%+v", r)
 	}
 }

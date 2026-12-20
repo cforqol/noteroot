@@ -43,7 +43,9 @@ import {
 import { formatPipeTables } from '/lib/tables.js';
 import { coalesceFrame } from '/lib/frame.js';
 import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
+import { installBlockedImageMarker } from '/lib/blocked-images.js';
 installGlobalErrorLogging(window, { send: serverReporter() });
+installBlockedImageMarker(document);
 import { indentEdit } from '/lib/textedit.js';
 import { trimTrailingSpaces, splitLineForWhitespace, softTabBackspaceRange } from '/lib/whitespace.js';
 import {
@@ -110,6 +112,10 @@ import {
   RETENTION_NEVER, normalizeRetention, describeRetention, retentionChoices, daysLeft, sortTrashEntries, trashedNoticeText,
 } from '/lib/trash.js';
 import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/lib/auth.js';
+import { createExpiryCleanup } from '/lib/expiry.js';
+import { createAutoscroll } from '/lib/autoscroll.js';
+import { createD2Renderer } from '/lib/d2-diagrams.js';
+import { createDeviceCodec } from '/lib/device-codec.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -177,7 +183,38 @@ function showLoginForm() {
   });
 }
 
-const loginGate = makeLoginGate(showLoginForm);
+const rawLoginGate = makeLoginGate(showLoginForm);
+// A session that has expired no longer entitles this browser to the server's
+// text: the read copies go before the sign-in form shows, as at a sign-out
+// (a request already in flight can still add one entry back, as at a sign-out).
+// What the user wrote and never synced stays for the next sign-in of the same
+// account (ADR 0009). Offline the gate never fires, so offline reading is kept.
+// Removes the clean copies without waiting for the notebook list, which needs
+// the sign-in being asked for. An open store does it itself (its in-memory
+// lookups stay right); otherwise a short-lived connection that imports no
+// crash pads does.
+async function clearCleanCopiesNow() {
+  if (localStoreHandle) {
+    await localStoreHandle.clearClean();
+    return;
+  }
+  const m = await import("/lib/offline-store.js");
+  const store = await m.tryOpenOfflineStore({ storage: null, log: { debug() {}, warn: (...a) => console.info("[offline-store]", ...a) } });
+  if (!store) return;
+  try {
+    await store.clearClean();
+  } finally {
+    store.close();
+  }
+}
+const dropReadCopiesOfExpiredSession = createExpiryCleanup({
+  fetchSession,
+  forgetPlain: () => forgetPlain(null),
+  deleteOfflineCache: () => deleteOfflineCache(),
+  clearClean: clearCleanCopiesNow,
+  resetTimestamps: () => { noteCacheTimestamps = new Map(); },
+});
+const loginGate = () => dropReadCopiesOfExpiredSession().then(() => rawLoginGate());
 // The wrapper watches every request until the server says which auth mode
 // it is in; outside login mode it steps aside and fetch is untouched.
 let authWatch = true;
@@ -219,16 +256,34 @@ refreshAccount().then((s) => {
 // imports the localStorage crash-pad drafts (#151), and a draft of a
 // locked, encrypted or never-checked notebook must stay where it is.
 let localStorePromise = null;
+let localStoreHandle = null; // the opened store, once there is one
+// How the offline store is protected at rest (#158): 'encrypted' (a key kept by
+// this browser), 'plain-insecure' (no WebCrypto on a page that is not https or
+// localhost), 'plain-error' (the key could not be set up) or '' (not opened yet).
+let offlineProtection = "";
 let exclusionsKnown = () => {};
 const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
 function localStore() {
   localStorePromise ??= exclusionsReady
     .then(() => import('/lib/offline-store.js'))
-    .then((m) => m.tryOpenOfflineStore({
-      accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
-      tabId: () => myTab(), // the pads of other live tabs stay (#326)
-      log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
-    }))
+    .then(async (m) => {
+      let codec = null;
+      try {
+        codec = await createDeviceCodec();
+      } catch (e) {
+        // Not a reason to fall back to a plain store: it could overwrite sealed records.
+        console.warn("[offline] the offline store key could not be set up; editing offline is off", e?.name);
+        offlineProtection = "plain-error";
+        return null;
+      }
+      offlineProtection = codec ? "encrypted" : (window.isSecureContext ? "plain-error" : "plain-insecure");
+      return m.tryOpenOfflineStore({
+        codec: codec ?? undefined,
+        accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
+        tabId: () => myTab(), // the pads of other live tabs stay (#326)
+        log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
+      });
+    })
     .catch((e) => {
       console.warn("[offline] local store could not be opened", e);
       return null;
@@ -237,6 +292,12 @@ function localStore() {
       // A failed open is not kept for good: it is forgotten after
       // STORE_RETRY_MS and the next call opens the store again (#326).
       if (!store) setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
+      else {
+        localStoreHandle = store;
+        if (store.unreadableRemoved) {
+          toast(`This browser lost the key of its offline data: ${store.unreadableRemoved} stored item(s), possibly edits that had not synced yet, could not be read and were removed.`, true);
+        }
+      }
       return store;
     });
   return localStorePromise;
@@ -448,7 +509,7 @@ async function dropLocalCopies(scopeSlug, path = "") {
 
 // Another tab signed out (#324): this tab drops what the server has again and
 // asks for a sign-in. Unsynced work stays, held for the next sign-in of the
-// same account; a session that merely expires never clears anything (ADR 0009).
+// same account; a session that expires removes the read copies too (#346).
 const sessionSync = startSessionSync(async () => {
   // Only a session that has really ended counts: a stray message changes nothing.
   const s = await fetchSession();
@@ -463,7 +524,7 @@ const sessionSync = startSessionSync(async () => {
     console.warn("[offline] could not clear clean copies after a sign-out elsewhere", e);
   }
   noteCacheTimestamps = new Map();
-  if (authWatch) loginGate();
+  if (authWatch) rawLoginGate();
 });
 
 $("signout")?.addEventListener("click", async () => {
@@ -490,14 +551,14 @@ let mermaidReady = null; // Promise<mermaid module> | null
 
 async function loadMermaid() {
   if (mermaidReady) return mermaidReady;
-  mermaidReady = import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")
+  mermaidReady = import("/lib/vendor/mermaid/mermaid.esm.min.mjs")
     .then((mod) => {
       const m = mod.default || mod;
       m.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
       return m;
     })
     .catch((e) => {
-      console.warn("[mermaid] could not load mermaid from the CDN; diagrams will render as plain code", e);
+      console.warn("[mermaid] could not load mermaid; diagrams will render as plain code", e);
       return null;
     });
   return mermaidReady;
@@ -505,14 +566,27 @@ async function loadMermaid() {
 
 let mermaidSeq = 0;
 
+// D2 diagram-as-code blocks (#353): d2.js (WebAssembly) is vendored and loaded
+// the first time a note holds a `d2` block; see lib/d2-diagrams.js.
+function isDarkMode() {
+  return document.documentElement.dataset.theme === "dark"
+    || (document.documentElement.dataset.userTheme === "auto"
+        && window.matchMedia("(prefers-color-scheme: dark)").matches);
+}
+const renderD2 = createD2Renderer({
+  load: () => import("/lib/vendor/d2/index.js").then((m) => m.D2).catch((e) => {
+    console.warn("[d2] could not load d2.js; diagrams stay as plain code", e);
+    return null;
+  }),
+  isDark: isDarkMode,
+});
+
 async function renderMermaid(container) {
   const blocks = container.querySelectorAll("pre > code.language-mermaid");
   if (!blocks.length) return;
   const m = await loadMermaid();
   if (!m) return;
-  const darkMode = document.documentElement.dataset.theme === "dark"
-    || (document.documentElement.dataset.userTheme === "auto"
-        && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const darkMode = isDarkMode();
   for (const code of blocks) {
     const pre = code.parentElement;
     const source = code.textContent;
@@ -573,7 +647,7 @@ async function renderCodeHighlighting(container) {
   const blocks = container.querySelectorAll("pre > code[class*='language-']");
   if (!blocks.length) return;
   // Skip mermaid blocks — they are handled by renderMermaid().
-  const targets = [...blocks].filter((c) => !c.classList.contains("language-mermaid"));
+  const targets = [...blocks].filter((c) => !c.classList.contains("language-mermaid") && !c.classList.contains("language-d2"));
   if (!targets.length) return;
   const hljs = await loadHighlightJS();
   if (!hljs) return;
@@ -1457,6 +1531,7 @@ async function openTrashedNote(en) {
   $("note").replaceChildren(trashBanner(en), body);
   applyExternalLinkTargets(body);
   renderMermaid(body);
+  renderD2(body);
   renderCodeHighlighting(body);
   wrapTables(body);
   attachImgLightbox(body);
@@ -2124,6 +2199,7 @@ async function openHomepage() {
   showNoSelection();
 }
 
+let autoscroll = null; // the reader's auto-scroll (#299), created with the note actions below
 /**
  * The one place that decides what the content pane shows and which
  * buttons go with it. Every transition — opening a note, opening or
@@ -2152,6 +2228,8 @@ function setView(next) {
   $("editbtn").hidden = !inline;
   $("historybtn").hidden = !inline;
   $("copybtn").hidden = !inline;
+  $("autoscrollbtn").hidden = !inline;
+  autoscroll?.stop("view");
   $("noteactionsbtn").hidden = !(next === "read" && isPhone());
   $("notereloadbtn").hidden = next !== "read";
   $("note-bar").hidden = next !== "read";
@@ -2165,6 +2243,7 @@ function setView(next) {
 
 async function openNote(path, btn) {
   if (!slug) return;
+  autoscroll?.stop("note");
   // Picking the note you are editing keeps you in the editor.
   if (editing && editing.path === path) return;
   if (editing?.scratch && !(await flushEditor(true))) return; // Save cancelled: stay
@@ -2369,6 +2448,7 @@ function renderRead(n) {
   $("note").innerHTML = parts.join("");
   applyExternalLinkTargets($("note"));
   renderMermaid($("note"));
+  renderD2($("note"));
   renderCodeHighlighting($("note"));
   wrapTables($("note"));
   attachImgLightbox($("note"));
@@ -2716,6 +2796,7 @@ function renderSplitRead(n) {
   if (splitChips) $("split-note").prepend(splitChips);
   applyExternalLinkTargets($("split-note"));
   renderMermaid($("split-note"));
+  renderD2($("split-note"));
   renderCodeHighlighting($("split-note"));
   wrapTables($("split-note"));
   attachImgLightbox($("split-note"));
@@ -7761,9 +7842,29 @@ $("noteactionsbtn")?.addEventListener("click", () => {
   showMenu(r.left, r.bottom + 4, noteActionItems({
     copy: () => $("copybtn").click(),
     history: () => $("historybtn").click(),
+    autoscroll: { running: autoscroll.running(), toggle: toggleAutoscroll },
     edit: () => $("editbtn").click(),
   }));
 });
+
+// Auto-scroll while reading (#299): the Scroll button (a menu item on a phone)
+// moves the note down at the speed chosen in Settings; see lib/autoscroll.js.
+autoscroll = createAutoscroll({
+  el: $("note"),
+  getSpeed: () => getSettings().autoScrollSpeed,
+  onChange: (running) => {
+    const btn = $("autoscrollbtn");
+    btn.textContent = running ? "⏸ Stop" : "▶ Scroll";
+    btn.setAttribute("aria-pressed", String(running));
+  },
+});
+// Nothing happens on a note that fits the screen or is already at its end: say so.
+const toggleAutoscroll = () => {
+  const was = autoscroll.running();
+  autoscroll.toggle();
+  if (!was && !autoscroll.running()) toast("Nothing to scroll: the note fits on the screen or is at its end.");
+};
+$("autoscrollbtn")?.addEventListener("click", toggleAutoscroll);
 
 qa('input[name="theme"]').forEach((r) => r.addEventListener("change", () => chooseTheme(r.value)));
 qa('input[name="tree-placement"]').forEach((r) => r.addEventListener("change", () => {
@@ -7879,6 +7980,21 @@ function syncSettingsForm() {
   renderKeybindings();
   renderPluginsSection();
   updateOfflineCacheSize();
+  updateOfflineProtection();
+}
+
+const PROTECTION_TEXT = {
+  encrypted: "Encrypted with a key kept by this browser",
+  "plain-insecure": "Not encrypted: this page is not served over https (or localhost), so the browser offers no encryption",
+  "plain-error": "Offline editing is off: the browser could not set up the encryption key (or holds data sealed under a key this page cannot use)",
+};
+
+/** Settings > Offline > how the notes kept on this device are protected (#158). */
+async function updateOfflineProtection() {
+  const el = $("offline-protection");
+  if (!el) return;
+  await localStore().catch(() => null);
+  el.textContent = PROTECTION_TEXT[offlineProtection] ?? "Not kept on this device";
 }
 
 /** Settings > Offline > the total size of the offline cache (#126). */

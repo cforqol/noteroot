@@ -10,6 +10,7 @@
 // Requires `make build` (the service worker and app.js are embedded).
 
 import { test, expect } from '@playwright/test';
+import { readOfflineStore } from './offline-store-helper.js';
 import { spawn, execSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -131,17 +132,7 @@ async function waitCached(page, fragment, text = '') {
 
 // The local store holds a copy of the note.
 async function waitLocalCopy(page, path) {
-  await expect.poll(() => page.evaluate((p) => new Promise((resolve) => {
-    const r = indexedDB.open('noteroot-offline');
-    r.onerror = () => resolve(false);
-    r.onsuccess = () => {
-      const db = r.result;
-      if (!db.objectStoreNames.contains('notes')) { db.close(); resolve(false); return; }
-      const q = db.transaction('notes').objectStore('notes').getAll();
-      q.onsuccess = () => { db.close(); resolve(q.result.some((n) => n.sealed?.path === p)); };
-      q.onerror = () => { db.close(); resolve(false); };
-    };
-  }), path)).toBe(true);
+  await expect.poll(async () => (await readOfflineStore(page, 'notes')).some((n) => n.path === path)).toBe(true);
 }
 
 async function selectNotebookAndWaitForTree(page) {

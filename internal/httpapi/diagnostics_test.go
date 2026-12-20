@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"noteroot/internal/config"
 )
@@ -258,5 +259,41 @@ func TestDiagnostics_breakerGuarded(t *testing.T) {
 	rec = postDiagnostics(t, srv, "work")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("diagnostics status for the healthy sibling = %d, want 200: %s", rec.Code, rec.Body)
+	}
+}
+
+// blockWithKey parks a goroutine in a call that takes a key by value, the
+// way the crypt code does while it works. Go prints array arguments of a
+// stack frame in a full (debug=2) goroutine dump.
+//
+//go:noinline
+func blockWithKey(k [32]byte, release chan struct{}) byte {
+	<-release
+	return k[0]
+}
+
+func TestDiagnostics_goroutineDumpDoesNotCarryKeyBytes(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
+
+	var key [32]byte
+	for i := range key {
+		key[i] = byte(0xA0 + i) // 0xa0, 0xa1, 0xa2 ...
+	}
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() { defer close(done); blockWithKey(key, release) }()
+	t.Cleanup(func() { close(release); <-done })
+	time.Sleep(50 * time.Millisecond)
+
+	rec := postDiagnostics(t, srv, "work")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	dump := readZipFile(t, rec.Body.Bytes(), "goroutines.txt")
+	if !bytes.Contains(dump, []byte("blockWithKey")) {
+		t.Fatalf("the dump does not show the parked goroutine:\n%s", dump)
+	}
+	if bytes.Contains(dump, []byte("0xa0, 0xa1")) {
+		t.Fatalf("the goroutine dump prints key bytes:\n%s", dump)
 	}
 }

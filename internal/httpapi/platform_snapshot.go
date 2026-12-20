@@ -137,7 +137,18 @@ func (s *Server) runPlatformSnapshots(ctx context.Context) {
 		}
 		// The fingerprint is taken before the copy: a write during it differs
 		// from it and is shipped by the next sweep.
-		if _, err := platsnap.Snapshot(ctx, opt, db); err == nil {
+		// Not while a rename or delete of the notebook moves its objects, and
+		// not for a notebook that is gone by now.
+		if err := s.offsite.acquire(ctx); err != nil {
+			return
+		}
+		if _, live := s.reg.Get(slug); !live {
+			s.offsite.release()
+			continue
+		}
+		_, err = platsnap.Snapshot(ctx, opt, db)
+		s.offsite.release()
+		if err == nil {
 			s.platSnap.last[slug] = fp
 		}
 	}

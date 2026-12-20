@@ -11,6 +11,10 @@ on:
         description: "Image tag override. Leave empty for <branch>-dev. 'latest' is rejected."
         required: false
         type: string
+      ref:
+        description: "Backfill: build the image of an existing release tag (for example 0.4.0) instead of the branch. Pushed as that version tag only, never as 'latest'."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -91,6 +95,8 @@ jobs:
       LOCAL_IMAGE: noteroot:ci
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref && format('refs/tags/{0}', inputs.ref) || github.ref }}
 
       - name: Stale run guard
         if: github.event_name == 'push' && github.ref_type == 'branch'
@@ -100,8 +106,18 @@ jobs:
         if: github.ref_type == 'branch' && github.event_name != 'pull_request'
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REF: ${{ inputs.ref }}
         run: |
           set -eu
+          if [ -n "${INPUT_REF:-}" ]; then
+            if ! printf '%s' "$INPUT_REF" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::ref must be a release tag like 1.2.3"
+              exit 1
+            fi
+            git rev-parse --verify --quiet "refs/tags/$INPUT_REF" > /dev/null
+            echo "IMAGE_TAG=$INPUT_REF" >> "$GITHUB_ENV"
+            exit 0
+          fi
           tag="${INPUT_TAG:-}"
           if [ -z "$tag" ]; then
             tag=$(printf '%s' "${GITHUB_REF_NAME}-dev" | tr '/' '-')
@@ -134,7 +150,7 @@ jobs:
             type=ref,event=tag
             type=raw,value=${{ env.IMAGE_TAG }},enable=${{ env.IMAGE_TAG != '' }}
             type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
-            type=sha
+            type=sha,enable=${{ inputs.ref == '' }}
 
       - name: Version
         run: echo "BUILD_VERSION=${{ steps.meta.outputs.version }}" >> "$GITHUB_ENV"

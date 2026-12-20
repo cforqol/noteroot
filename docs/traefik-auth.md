@@ -191,6 +191,30 @@ curl -i -X POST https://notes.example.com/api/v1/notebooks \
 Confirm once in a browser and read the `Origin` request header in the developer
 tools. That value — not the address bar — is what the variable must match.
 
+## Checking the login throttle and the host guard behind the proxy (#346)
+
+`internal/httpapi/proxy_chain_test.go` runs the server behind a real reverse
+proxy over TCP in CI (a proxy that overwrites and one that appends
+`X-Forwarded-For`, forged hops, the host guard). It cannot see your Traefik
+configuration, so check a live setup once after a change to the proxy, the
+entrypoint or `NOTEROOT_TRUSTED_PROXIES`. Login mode, from a machine that is
+not Traefik:
+
+1. `NOTEROOT_TRUSTED_PROXIES` lists Traefik's address (or its network).
+2. Send six wrong logins from your own address:
+   `for i in 1 2 3 4 5 6; do curl -s -o /dev/null -w '%{http_code}\n' -X POST https://notes.example.com/api/v1/auth/login -H 'Content-Type: application/json' -H 'Origin: https://notes.example.com' -d '{"username":"x","password":"wrong wrong wrong"}'; done`
+   The last answers should be `429` with a `Retry-After` header.
+3. From a second address (a phone on mobile data) one login must still get `401`
+   or `204`, not `429`. A `429` there means the throttle sees only Traefik: the
+   setting is missing or does not match the address Traefik connects from (look
+   at `remote_addr` in the request log).
+4. Send the same wrong logins with `-H 'X-Forwarded-For: 1.2.3.4'` changed on each
+   call. They must still run into the same `429` (Traefik, with forwarded headers
+   untrusted, replaces the header; if you trust them, only a trusted hop may add
+   to it).
+5. `none` mode: `curl -s -o /dev/null -w '%{http_code}\n' https://notes.example.com/n/x/tree -H 'Host: evil.example.com' --resolve evil.example.com:443:<server ip>`
+   is refused with `421` (or by Traefik itself) and your real name is not.
+
 ## Rules of thumb
 
 - Single-user install behind client certificates: `none`.

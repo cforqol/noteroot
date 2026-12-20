@@ -61,7 +61,7 @@ type globalQuotaDiagnostics struct {
 // diagnostics serves POST /n/{slug}/diagnostics: a zip bundling
 // version info, this notebook's DB file sizes and vault row count, its
 // circuit breaker state (#44), the global quota snapshot when enabled
-// (#47), recent Warn/Error log lines, and a full goroutine stack dump
+// (#47), recent Warn/Error log lines, and a goroutine stack dump (without arguments)
 // — one artifact to attach when reporting a problem, without shell
 // access to the host.
 func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +89,10 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if f, err := zw.Create("goroutines.txt"); err == nil {
-		if err := pprof.Lookup("goroutine").WriteTo(f, 2); err != nil {
+		// debug=1 groups identical stacks and prints no call arguments;
+		// debug=2 prints them, and the first bytes of any array passed by
+		// value (a notebook key among them) would land in the bundle.
+		if err := pprof.Lookup("goroutine").WriteTo(f, 1); err != nil {
 			s.log.Warn("diagnostics: goroutine dump failed", "notebook", slug, "err", err)
 		}
 	}

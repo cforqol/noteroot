@@ -182,7 +182,7 @@ consequences for design decisions elsewhere.
   that cannot be normalized matches no qualified grant, so a qualified token
   stays inside its subtree.
 - Every response carries a Content-Security-Policy (`default-src 'none'`,
-  `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net`,
+  `script-src 'self' 'wasm-unsafe-eval'`,
   `style-src 'self'`, `frame-ancestors 'self'`; full header in
   [architecture.md](architecture.md) §13–15). `'wasm-unsafe-eval'` is a
   deliberate, narrow allowance: the browser cannot compile vim.wasm without
@@ -300,25 +300,40 @@ normally also a dirty copy in the store, which is counted). A crash pad of a tab
   a refused lock or a failed sign-out keeps the data. A store that cannot be
   opened or read never blocks the action it guards.
 - **Shared devices.** Sign-out is the control: it removes the local store,
-  the outbox and the read cache. A session that merely expires does not wipe
-  local data (it would strand queued edits, ADR 0009), and a user who never
-  signs out leaves the data on the device, as with any logged-in web app. On a
+  the outbox and the read cache. A session that the server reports as expired
+  removes the read cache and the clean copies (#346) but keeps unsynced edits, which
+  would otherwise be lost (ADR 0009); it is only noticed online, so a browser that
+  stays offline after the session ended still holds its copies, and a user who never
+  signs out and never reconnects leaves the data on the device, as with any logged-in
+  web app. On a
   shared or borrowed browser, sign out, or use a private window.
-- **Protection of the stored records today.** The store's codec seam exists but
-  the encrypting codec of ADR 0009 ("Local data at rest") is not built and its
-  mechanism is still proposed, pending owner decision. Until then the
-  IndexedDB records are readable by anyone with the browser profile or a
-  DevTools session, like the Cache Storage copies. Even the proposed
-  non-extractable key would not defend against a copy of the profile files.
+- **Protection of the stored records.** Since 0.6.0 the IndexedDB records
+  (note text, paths, queued operations, conflicts, the tree) are sealed with
+  AES-GCM under a non-extractable device key (`lib/device-codec.js`, ADR 0009).
+  A copy of the profile files or a disk image shows ciphertext. It does not
+  defend against script in the page, a DevTools session of the signed-in user, or
+  malware that runs the live profile, all of which can use the key. On a page
+  that is not a secure context (plain http) there is no WebCrypto, the store is
+  plain and Settings → Offline says so. The notebook name, the record states, the
+  operation ids and the timestamps stay readable next to the ciphertext. A
+  profile writer can move or replay sealed payloads or add plain records (no AAD, no
+  signature); that attacker can already act as the user, the server checks every
+  request, so it is accepted. Old IndexedDB log segments may keep earlier plain text
+  until the browser compacts them. If the key is lost the unreadable records are
+  removed and the page says so. Still plain text on disk: the service
+  worker's read cache (Cache Storage) and the crash pads in localStorage; an
+  optional passphrase lock and encrypting those are planned for 0.7.0.
 - **XSS and CSP.** Script running in the page's origin can read the store, the
   caches and any key held by the page. The sanitising of rendered notes and the
   CSP (#130) are the controls, and the CSP is only a partial one:
-  `script-src` allows `https://cdn.jsdelivr.net` (still needed for Mermaid only:
-  highlight.js is served from `/lib/vendor/hljs/`, pinned at 11.13.0, and Mermaid
-  is pinned to the exact `11.17.2`; a dynamic `import()` cannot carry SRI, so
-  vendoring Mermaid, about 30 KB entry plus lazy chunks of several MB, is the
-  remaining step to drop the CDN origin) and `'wasm-unsafe-eval'`, and
-  `img-src` allows `https:`, so a successful injection is not contained by it.
+  `script-src` allows no third-party origin (highlight.js and Mermaid are served
+  from `/lib/vendor/`, pinned at 11.13.0 and 11.17.2, #345) but allows
+  `'wasm-unsafe-eval'`, and
+  `img-src` allows only this server, `data:`, `blob:`, the Slink origin and the
+  hosts in `NOTEROOT_IMAGE_HOSTS` (#346; before 0.6.0 any `https:` host was allowed,
+  so a note could make the browser contact another host; `*` restores that). An
+  injected script is still not contained by the CSP's other limits alone, and an
+  image URL on an allowed host can still carry data in its query string.
   The same-origin policy keeps other sites out; nothing here defends against
   an extension or malware with access to the profile.
 
@@ -414,3 +429,77 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
   a hook with no secret answer the same `404`, so only a hook that exists and
   has a secret can be told apart (`401`/`429`), by someone who holds no
   secret and gets ten guesses a minute.
+
+## Plugin sandbox limits and diagnostics (#346)
+
+The VM context stops Lua instructions, but one call into a Go string function is
+opaque to it. `internal/plugins/limits.go` therefore closes the ways a plugin
+could still take the host down: `string.rep` refuses a result over 8 MiB,
+patterns longer than 256 bytes or whose worst case (subject length to the power
+of the number of unbounded quantifiers) exceeds 10^10 steps are refused by
+`find`, `match`, `gmatch` and `gsub` (a plain `find` is exempt), `string.format`
+refuses widths and precisions over four digits, and `string.dump` is removed. A
+watchdog cancels an invocation whose heap growth exceeds 512 MiB (the heap is
+process-wide, so this is a backstop, not an accounting); the plugin is torn down
+and rebuilt like after a timeout and the call fails with "plugin memory limit
+exceeded". Tables crossing the plugin boundary are limited to 64 levels, so a
+self-referencing table is an error, not a stack overflow of the host. The
+diagnostics bundle writes the goroutine dump with `debug=1`, which prints no call
+arguments (`debug=2` would put the first bytes of values such as a notebook key
+into the bundle). Not covered: a plugin can still use CPU up to its timeout, and
+the circuit breaker is the only control against repeated abuse.
+
+## Backup, unlock and Vim audit fixes (#346)
+
+- **Backup signing.** With a backup signing key configured, a manifest without a
+  signature now fails the restore drill (`signature_missing`): stripping the HMAC
+  can no longer turn a forged manifest into an "unauthenticated" pass. Without a
+  key an unsigned manifest is still reported as unauthenticated and the drill
+  continues. The drill hashes the working copy it then uses, not the source, so a
+  file cannot change between the check and the use. New bundle and state files are
+  mode 0600.
+- **Unlock throttle.** The failed-password counter is taken before the slow key
+  derivation (and given back on success), so parallel guesses can no longer all
+  pass a check that none had recorded. The request's password copy is zeroed.
+- **Vim.** The editor refuses the JavaScript evaluation requests Vim can make
+  (`:jsevalfunc`, `:eval` through a vimrc imported with the preferences) instead of
+  relying on the CSP alone.
+
+## Vendored D2 (#353)
+
+`web/lib/vendor/d2/index.js` is the unmodified browser build of d2.js 0.3.0
+(MPL-2.0): a WebAssembly engine run in a blob worker, which the existing CSP
+(`worker-src 'self' blob:`, `'wasm-unsafe-eval'`) already allows; no CDN. Notes are
+untrusted input to it, so its output is never put into the page: the SVG is shown
+through an `<img>` with a data URL, where scripts do not run, links are inert and
+nothing is fetched from another host (a remote icon is a normal blocked image, see
+`NOTEROOT_IMAGE_HOSTS`). A source over 100,000 characters is not rendered, and a
+layout that takes longer than 15 seconds is abandoned and the worker restarted, so
+a note cannot hang the tab. The engine is large third party code: it is pinned to an
+exact version, checked byte for byte against the npm package at upgrade time, and
+loaded only for notes that contain a `d2` block.
+
+## Offsite backup flow audit (#346)
+
+- **Manifest text.** A backup manifest's `errors` list holds the step name only
+  (`git bundle`, `vacuum into`, ...); the underlying error text, which can name local
+  paths and files, goes to the server log and never to the object store.
+- **Plaintext after encryption.** Offsite backups taken while a notebook was plain are
+  not kept for their retention period once it is encrypted: when the conversion
+  finishes they are purged object by object, judged by their own ciphertext header,
+  and a marker file (`offsite-purge-plaintext`) repeats the purge after every
+  successful shipment until it has completed. A locked encrypted notebook ships
+  nothing (`skipped`, `not_sealed`).
+- **Ship against rename and delete.** Renaming or deleting a notebook waits for a
+  running shipment or platform snapshot, and both re-check the registry under that
+  gate, so nothing is written under a prefix that is being moved or removed (the
+  answer is `skipped`, `notebook_gone`). The gate is in-process: a second server
+  process on the same store is not covered.
+- **Restore limits.** A platform snapshot that decrypts to more than 2 GiB is
+  refused; a git bundle restore fetches with `fetch.fsckObjects` on.
+- **Accepted:** the git ship manifest and bundles are not covered by the backup
+  signing key (the store's access control is the boundary); the declared bundle size
+  limit is 64 GiB; an unsigned manifest still lets the drill report
+  "unauthenticated" when no key is configured; the signing key is used both as
+  an HMAC key and as input to the platform snapshot key derivation; restoring a
+  platform snapshot checks for an existing file and then renames (not atomic).

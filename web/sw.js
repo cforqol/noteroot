@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v13-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v14-${PLUGIN_VERSION}`;
 const OFFLINE_CACHE = "noteroot-offline-v1";
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
@@ -55,7 +55,12 @@ const STATIC_ASSETS = [
   "/lib/dialog.js",
   "/lib/duplicates.js",
   "/lib/encryption.js",
+  "/lib/autoscroll.js",
+  "/lib/blocked-images.js",
+  "/lib/d2-diagrams.js",
+  "/lib/device-codec.js",
   "/lib/error-log.js",
+  "/lib/expiry.js",
   "/lib/frame.js",
   "/lib/frontmatter.js",
   "/lib/help.js",
@@ -142,6 +147,35 @@ const STATIC_ASSETS = [
   "/lib/vendor/hljs/languages/typescript.min.js",
   "/lib/vendor/hljs/languages/xml.min.js",
   "/lib/vendor/hljs/languages/yaml.min.js",
+  "/lib/vendor/mermaid/mermaid.esm.min.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-2NMSUPJH.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-4CAJECRU.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-4OADUZ5Q.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-5IMINLNL.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-AQ6EADP3.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-AZZRMDJM.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-CLS4B6BI.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-DZP67EKU.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-EICP7K5X.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-H7VHZCWX.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-IJBDOHL6.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-NUDPKBEF.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-QJSWEUOL.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-R7JDMUKV.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-RCXAM2GK.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-STOV2HOB.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-T5OCTHI4.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-VRZKL3EH.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-VTHDQ7BV.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-VY2OSTJR.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-WUBWJARI.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-YDMLL4PJ.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-Z6V44ARX.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-ZNLK7HRR.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/chunk-ZQN7UHIL.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/dagre-MPVFI544.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/flowDiagram-YHGXBVSY.mjs",
+  "/lib/vendor/mermaid/chunks/mermaid.esm.min/sequenceDiagram-52ZFIFDL.mjs",
   "/lib/vim-editor.js",
   "/lib/vim-mode.js",
   "/lib/whitespace.js",

@@ -753,9 +753,9 @@ Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-on
     token, `--dropdown-size` (#298): at least 44×44 px on phones and touch
     (coarse pointer) devices, at least 28 px high on desktop.
   - The in-app help states that split view is desktop-only (#147).
-  - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
-    dropdown (`#noteactionsbtn`). On wider windows they are separate buttons
-    (Edit now carries the ✎ icon).
+  - **Copy**, **History**, **Scroll** and **Edit** in the note bar collapse into
+    one **⋯** dropdown (`#noteactionsbtn`). On wider windows they are separate
+    buttons (Edit now carries the ✎ icon).
   - **One view at a time** ([ADR 0011](adr/0011-phone-sheet-dock.md)). The
     drawer and the note panel each show a single view and switch between
     them on a bottom tab bar (the dock: 56 px tabs with icon and label, an
@@ -791,9 +791,8 @@ those changes are queued the same way and sent in order.
   list, exports or backups: those need a connection. While the server is
   reachable a saved copy is never shown in place of the live note; it is only
   the fallback once the network fails. Code highlighting and Mermaid
-  diagrams load from a CDN and are not saved by the app: offline they appear
-  only if the browser itself still has them cached, otherwise the blocks
-  stay plain. This includes the very first note you ever open in a fresh
+  diagrams are served by noteroot itself (vendored, no CDN) and are part of the
+  saved app, so they work offline after one online visit. This includes the very first note you ever open in a fresh
   browser (#125, reopened): that first page load can't yet be handled by the
   service worker it just registered, so the app saves that one itself
   instead of relying on the worker — you don't need to reload or reopen a
@@ -831,8 +830,9 @@ those changes are queued the same way and sent in order.
   copies, queued changes, unresolved conflicts); **Cancel** stops the action,
   **Discard them** goes ahead. The copies are removed only after the server
   accepted the action, so a refused lock or a failed sign-out keeps them.
-  Signing out is the way to clear a shared browser; an expired session does
-  not wipe local data. See the [threat model](threat-model.md).
+  Signing out clears a shared browser at once; an expired session (seen online,
+  in login mode) removes the read copies of the notes too, but keeps what you
+  wrote and has not synced yet. See the [threat model](threat-model.md).
 - **While offline** the top bar shows an offline notice: **Offline: changes
   will sync** in a notebook whose changes are kept on this device, **Offline:
   read-only** in one that is locked, encrypted or not checked yet (#155). 📅 *Today's note* and the
@@ -1047,7 +1047,7 @@ keys in the current browser.
 
 The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v8-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v14-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 
@@ -1138,3 +1138,68 @@ Encryption page has a **Conversion** sub-heading for the actions that rewrite
 every file. Every page is a labelled region (`aria-labelledby` its heading) and
 each danger zone is a labelled group. No setting was removed or renamed; ids,
 `data-setting` attributes and persistence are unchanged.
+
+## Offline data on this device (#158)
+
+Settings → Offline shows **Notes kept for editing offline**: "Encrypted with a key
+kept by this browser" when the browser offers encryption (an https page or
+localhost), otherwise "Not encrypted" with the reason. The notes and the edits
+waiting to sync are stored as ciphertext; the key stays in the browser and is
+not exportable. Opening the app after an update seals what an older version
+had stored. The service worker's cache of notes you opened and the unsaved-text
+drafts are not encrypted yet.
+
+## Auto-scroll while reading (#299)
+
+The **▶ Scroll** button in the note bar (an item of the **⋯** menu on a phone)
+makes the note scroll down by itself, for reading without touching the screen.
+The button turns into **⏸ Stop** while it runs. Settings → Appearance → Reading →
+**Auto-scroll speed** sets the pace (Slow 15, Medium 30, Fast 60, Very fast 120
+pixels per second); a change applies at once. It stops by itself when you take
+over (touching or scrolling the note, a scrolling key such as the arrows, Page
+Up/Down, Home, End or Space, dragging the scrollbar), at the end of the note,
+when the page is hidden, when you open another note and when you start editing.
+It does nothing on a note that fits on the screen. The speed is a per-browser
+preference and is part of the preferences export.
+
+## D2 diagrams (#353)
+
+A fenced code block with the language `d2` is drawn as a diagram, in the reader,
+the split preview and the note panel. D2 is a plain-text diagram language:
+
+````
+```d2
+direction: right
+user: Reader { shape: person }
+web: Web app
+db: Notes { shape: cylinder }
+user -> web: opens
+web -> db: reads and writes
+```
+````
+
+Shapes (rectangle, cylinder, cloud, person, circle, diamond, tables, classes),
+containers (a shape with children in braces), labelled arrows, dashed lines and
+colours are described in the [D2 tour](https://d2lang.com/tour/intro). The look is
+a soft draw.io-like blue in light mode and D2's dark theme in dark mode. A diagram
+can choose its own look at the top of the block:
+
+````
+```d2
+vars: {
+  d2-config: {
+    sketch: true      # the hand-drawn look
+    theme-id: 4       # one of D2's themes, replaces the default colours
+  }
+}
+a -> b
+```
+````
+ A mistake in the source shows the
+D2 error above the unchanged code. A note without a `d2` block never loads D2.
+
+The first diagram of a session takes about a second while the engine starts;
+diagrams render offline once the engine has been loaded online once. The diagram
+is shown as an image: scripts, links and remote images inside it do nothing, so
+icons must be local (a `shape: image` needs a host in `NOTEROOT_IMAGE_HOSTS`).
+Mermaid blocks keep working as before.

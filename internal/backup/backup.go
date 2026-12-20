@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,15 @@ type Manifest struct {
 	// HMAC is the hex HMAC-SHA256 over every other field (see Signer).
 	// Empty when the backup was taken without a signing key.
 	HMAC string `json:"hmac,omitempty"`
+}
+
+// warn records a non-fatal failure of one step. The manifest is shipped
+// offsite, also for an encrypted notebook, so it names the step only: the
+// error text of git or SQLite can hold local paths and note names. The full
+// error goes to the local log.
+func (m *Manifest) warn(ctx context.Context, step string, err error) {
+	slog.WarnContext(ctx, "backup step failed", "step", step, "err", err)
+	m.Errors = append(m.Errors, step+" failed")
 }
 
 // Create takes a backup of vaultDir (git) and stateDB (SQLite) into outDir.
@@ -85,11 +95,13 @@ func Create(ctx context.Context, vaultDir, stateDB, outDir string) (Manifest, er
 	bundleName := stamp + "-vault.bundle"
 	bundlePath := filepath.Join(outDir, bundleName)
 	if err := gitBundle(ctx, vaultDir, bundlePath); err != nil {
-		m.Errors = append(m.Errors, fmt.Sprintf("git bundle: %v", err))
+		m.warn(ctx, "git bundle", err)
+	} else if err := os.Chmod(bundlePath, 0o600); err != nil {
+		m.warn(ctx, "bundle mode", err)
 	} else {
 		sha, err := sha256File(bundlePath)
 		if err != nil {
-			m.Errors = append(m.Errors, fmt.Sprintf("bundle sha: %v", err))
+			m.warn(ctx, "bundle sha", err)
 		}
 		m.BundlePath = bundleName
 		m.BundleSHA = sha
@@ -99,11 +111,13 @@ func Create(ctx context.Context, vaultDir, stateDB, outDir string) (Manifest, er
 	stateName := stamp + "-state.db"
 	statePath := filepath.Join(outDir, stateName)
 	if err := vacuumInto(ctx, stateDB, statePath); err != nil {
-		m.Errors = append(m.Errors, fmt.Sprintf("vacuum into: %v", err))
+		m.warn(ctx, "vacuum into", err)
+	} else if err := os.Chmod(statePath, 0o600); err != nil {
+		m.warn(ctx, "state mode", err)
 	} else {
 		sha, err := sha256File(statePath)
 		if err != nil {
-			m.Errors = append(m.Errors, fmt.Sprintf("state sha: %v", err))
+			m.warn(ctx, "state sha", err)
 		}
 		m.StatePath = stateName
 		m.StateSHA = sha

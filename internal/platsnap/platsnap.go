@@ -54,6 +54,11 @@ const (
 	keyInfo = "noteroot platform.db snapshot v1"
 )
 
+// maxRestoreBytes caps what one snapshot may decrypt to on restore, so a
+// hostile or damaged store cannot fill the disk. A platform.db is key-value
+// data, audit rows and tokens, far under this. A variable only for tests.
+var maxRestoreBytes int64 = 2 << 30
+
 var (
 	// ErrNoSource means there is no platform.db to snapshot.
 	ErrNoSource = errors.New("platsnap: no platform.db to snapshot")
@@ -407,10 +412,13 @@ func (o Options) fetchValid(ctx context.Context, key, out string) (int64, error)
 	if err != nil {
 		return 0, fmt.Errorf("platsnap: %w", err)
 	}
-	n, err := io.Copy(f, cr)
+	n, err := io.Copy(f, io.LimitReader(cr, maxRestoreBytes+1))
 	cerr := f.Close()
 	if err != nil {
 		return 0, classifyRead(err)
+	}
+	if n > maxRestoreBytes {
+		return 0, errBadSnapshot
 	}
 	if cerr != nil {
 		return 0, fmt.Errorf("platsnap: %w", cerr)

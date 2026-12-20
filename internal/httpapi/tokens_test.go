@@ -293,3 +293,68 @@ func TestTokens_duplicateName409(t *testing.T) {
 		t.Errorf("duplicate name status = %d, want 409 (body=%s)", rec.Code, rec.Body)
 	}
 }
+
+// A companion clipper (#174) uploads the images of a page with a token that
+// may only write resources and notes, never read the notebook.
+func TestTokens_resourceUpload(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, notesFixture(t, map[string]string{"a.md": "x"}))
+	clip := issueToken(t, srv, `{"name":"clipper","scopes":"resources:write note:write:clips/*"}`)
+	h := map[string]string{"Authorization": "Bearer " + clip.Token, "Content-Type": "image/png"}
+
+	rec := doReq(t, srv, http.MethodPost, "/api/v1/n/work/resources?filename=pic.png", "PNGDATA", h)
+	if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+		t.Fatalf("upload with resources:write = %d: %s", rec.Code, rec.Body)
+	}
+	var up struct {
+		SHA string `json:"sha"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&up); err != nil || up.SHA == "" {
+		t.Fatalf("upload answer: %v %+v", err, up)
+	}
+	// the same bytes again are the same resource
+	again := doReq(t, srv, http.MethodPost, "/api/v1/n/work/resources?filename=other.png", "PNGDATA", h)
+	var up2 struct {
+		SHA string `json:"sha"`
+	}
+	_ = json.NewDecoder(again.Body).Decode(&up2)
+	if up2.SHA != up.SHA {
+		t.Errorf("same bytes gave %q then %q", up.SHA, up2.SHA)
+	}
+	// the token cannot read resources or notes it was not given
+	if got := doReq(t, srv, http.MethodGet, "/api/v1/n/work/resources/"+up.SHA, "", h).Code; got != http.StatusForbidden {
+		t.Errorf("read with a write-only token = %d, want 403", got)
+	}
+	if got := doReq(t, srv, http.MethodGet, "/api/v1/n/work/note?path=a.md", "", h).Code; got != http.StatusForbidden {
+		t.Errorf("note read = %d, want 403", got)
+	}
+	// and the clip note lands inside its qualified subtree only
+	put := func(path string) int {
+		return doReq(t, srv, http.MethodPut, "/api/v1/n/work/note?path="+path, "# clip\n![pic](/n/work/resources/"+up.SHA+")\n", map[string]string{"Authorization": "Bearer " + clip.Token}).Code
+	}
+	if got := put("clips/page.md"); got != http.StatusOK && got != http.StatusCreated {
+		t.Errorf("clip note = %d", got)
+	}
+	if got := put("a.md"); got != http.StatusForbidden {
+		t.Errorf("note outside clips/ = %d, want 403", got)
+	}
+}
+
+func TestTokens_resourceUploadNeedsTheScope(t *testing.T) {
+	srv := newTestServer(t, config.AuthNone, notesFixture(t, map[string]string{"a.md": "x"}))
+	for name, scopes := range map[string]string{"read only": "resources:read", "notes only": "note:write", "other resource": "tree:read"} {
+		tok := issueToken(t, srv, `{"name":"`+strings.ReplaceAll(name, " ", "-")+`","scopes":"`+scopes+`"}`)
+		rec := doReq(t, srv, http.MethodPost, "/api/v1/n/work/resources?filename=p.png", "PNGDATA",
+			map[string]string{"Authorization": "Bearer " + tok.Token, "Content-Type": "image/png"})
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s: upload = %d, want 403", name, rec.Code)
+		}
+	}
+	if got := doReq(t, srv, http.MethodPost, "/api/v1/n/work/resources?filename=p.png", "PNGDATA", map[string]string{"Content-Type": "image/png"}).Code; got != http.StatusUnauthorized {
+		t.Errorf("no token = %d, want 401", got)
+	}
+	bad := doReq(t, srv, http.MethodPost, "/api/v1/n/work/resources?filename=p.png", "PNGDATA",
+		map[string]string{"Authorization": "Bearer nope", "Content-Type": "image/png"})
+	if bad.Code != http.StatusUnauthorized {
+		t.Errorf("bad token = %d, want 401", bad.Code)
+	}
+}

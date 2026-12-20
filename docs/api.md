@@ -106,6 +106,7 @@ value the scope's qualifier is matched against.
 | `GET` | `/api/v1/n/{slug}/resources/{sha}/poster` | `resources:read` | `{sha}` |
 | `GET` | `/api/v1/n/{slug}/resources/{sha}/refs` | `resources:read` | `{sha}` |
 | `GET` | `/api/v1/n/{slug}/resources/{sha}/verify` | `resources:read` | `{sha}` |
+| `POST` | `/api/v1/n/{slug}/resources` | `resources:write` | — |
 | `DELETE` | `/api/v1/n/{slug}/resources/{sha}` | `resources:write` | `{sha}` |
 | `GET` | `/api/v1/n/{slug}/export` | `export:read` | — |
 | `GET` | `/api/v1/n/{slug}/note/export/archive` | `export:read` | `path` |
@@ -554,7 +555,8 @@ decrypted copy, including `backups/` and `history/` (see [architecture.md](archi
 `manifest: signed`, `unauthenticated`, `unverified` or `mismatch`; it reads the
 backup signing key from `NOTEROOT_BACKUP_SIGNING_KEY` or
 `NOTEROOT_BACKUP_SIGNING_KEY_FILE`. A `mismatch` fails the drill at once with
-reason `signature_mismatch`. The backup response is unchanged; the same
+reason `signature_mismatch`; with a key configured, a manifest without an HMAC
+fails with `signature_missing` instead of reading as `unauthenticated`. The backup response is unchanged; the same
 manifest is now also saved as `<stamp>-manifest.json` next to the backup files.
 With a signing key configured it carries two extra optional fields, `keyId` and
 `hmac` (#265); the key itself never appears in a manifest or an API response.
@@ -568,7 +570,7 @@ backup of every notebook on that interval. `GET /n/{slug}/backup/drill`
 `at`, `status` (`pass`, `fail`, `skipped`, `no_backup` or `not_run`), `reason`,
 `backup` (manifest file name), `auth`, `checks`, `failed`, `files` and `millis`.
 `auth` is how far the manifest could be trusted: `signed` (HMAC verifies),
-`unauthenticated` (no HMAC, an old backup or one taken without a key; only the
+`unauthenticated` (no HMAC, an old backup or one taken without a key, reported only when no key is configured; only the
 sha256 hashes were checked; not a failure), `unverified` (signed but no key is
 configured; not a failure) or `mismatch` (HMAC does not verify: the manifest
 changed, the HMAC changed or the key is wrong; the drill fails with reason

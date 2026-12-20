@@ -57,6 +57,15 @@ func valueToLua(L *lua.LState, v any) lua.LValue {
 // threads and userdata cannot cross the boundary — that is an error,
 // not a silent drop, so plugin authors see the problem immediately.
 func luaToValue(L *lua.LState, v lua.LValue) (any, error) {
+	return luaToValueAt(L, v, 0)
+}
+
+// maxValueDepth bounds table nesting across the plugin boundary: a
+// self-referencing or absurdly deep table would otherwise recurse the
+// host's Go stack until the whole process dies.
+const maxValueDepth = 64
+
+func luaToValueAt(L *lua.LState, v lua.LValue, depth int) (any, error) {
 	switch t := v.(type) {
 	case *lua.LNilType:
 		return nil, nil
@@ -67,7 +76,10 @@ func luaToValue(L *lua.LState, v lua.LValue) (any, error) {
 	case lua.LNumber:
 		return float64(t), nil
 	case *lua.LTable:
-		return tableToValue(L, t)
+		if depth >= maxValueDepth {
+			return nil, fmt.Errorf("table nested deeper than %d levels (cycle?)", maxValueDepth)
+		}
+		return tableToValue(L, t, depth+1)
 	default:
 		return nil, fmt.Errorf("cannot marshal %s across the plugin boundary", v.Type().String())
 	}
@@ -75,7 +87,7 @@ func luaToValue(L *lua.LState, v lua.LValue) (any, error) {
 
 // tableToValue maps a Lua table to []any when its keys are exactly
 // the sequence 1..n, otherwise to map[string]any.
-func tableToValue(L *lua.LState, t *lua.LTable) (any, error) {
+func tableToValue(L *lua.LState, t *lua.LTable, depth int) (any, error) {
 	n := t.Len()
 	seq := make([]any, 0, n)
 	hash := 0
@@ -86,7 +98,7 @@ func tableToValue(L *lua.LState, t *lua.LTable) (any, error) {
 		}
 		if kn, ok := k.(lua.LNumber); ok {
 			if f := float64(kn); f == float64(int(f)) && f >= 1 && f <= float64(n) {
-				val, err := luaToValue(L, t.RawGetInt(int(f)))
+				val, err := luaToValueAt(L, t.RawGetInt(int(f)), depth)
 				if err != nil {
 					firstErr = err
 					return
@@ -118,7 +130,7 @@ func tableToValue(L *lua.LState, t *lua.LTable) (any, error) {
 			firstErr = err
 			return
 		}
-		val, err := luaToValue(L, v)
+		val, err := luaToValueAt(L, v, depth)
 		if err != nil {
 			firstErr = err
 			return

@@ -134,6 +134,7 @@
     <div id="note-bar" class="split-head note-bar" hidden>
       <span id="note-path" class="split-path"></span>
       <span class="spacer"></span>
+      <button id="autoscrollbtn" class="btn small ghost" title="Scroll down by itself while you read; touch or a scroll key stops it" aria-pressed="false" hidden>▶ Scroll</button>
       <button id="copybtn" class="btn small ghost" title="Copy the note contents without its frontmatter" hidden>⧉ Copy</button>
       <button id="historybtn" class="btn small ghost" title="Note history" hidden>🕐 History</button>
       <button id="notereloadbtn" class="btn small ghost" title="Reload this note from the server and refresh its offline copy" hidden>⟳ Reload</button>
@@ -329,6 +330,15 @@
               <option value="narrow">Narrow</option>
               <option value="normal">Comfortable</option>
               <option value="wide">Full width</option>
+            </select>
+          </label>
+          <label class="setting">
+            <span class="setting-label">Auto-scroll speed<small>How fast the Scroll button moves a note while you read. Touching the note or a scroll key stops it.</small></span>
+            <select data-setting="autoScrollSpeed">
+              <option value="15">Slow</option>
+              <option value="30">Medium</option>
+              <option value="60">Fast</option>
+              <option value="120">Very fast</option>
             </select>
           </label>
           <label class="setting">
@@ -710,6 +720,7 @@
           </div>
           </div>
           <div class="status-row"><span class="status-label">Cached size:</span><span id="offline-cache-size" class="status-value">—</span></div>
+          <div class="status-row"><span class="status-label">Notes kept for editing offline:</span><span id="offline-protection" class="status-value">—</span></div>
         </section>
 
         <section class="settings-section" id="set-lock" aria-labelledby="set-lock-title">

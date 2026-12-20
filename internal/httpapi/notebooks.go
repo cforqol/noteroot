@@ -150,15 +150,37 @@ func (s *Server) deleteNotebook(w http.ResponseWriter, r *http.Request) {
 // holdGitShip takes the history ship's run lock for a notebook rename or
 // delete (#283), so that no ship is in flight while its objects move. It
 // answers 503 and returns false when the request ends before the lock is free.
+//
+// With the offsite backup on it also waits for a backup shipment (and an
+// offsite drill) to finish and keeps the next one out until the move is done:
+// a shipment must not write objects under a prefix that is being moved.
 func (s *Server) holdGitShip(w http.ResponseWriter, r *http.Request) (func(), bool) {
-	if !s.gitShipEnabled() {
-		return func() {}, true
-	}
-	if err := s.gitShip.acquire(r.Context()); err != nil {
+	busy := func() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the notebook is busy, try again"})
-		return nil, false
 	}
-	return s.gitShip.release, true
+	var releases []func()
+	if s.gitShipEnabled() {
+		if err := s.gitShip.acquire(r.Context()); err != nil {
+			busy()
+			return nil, false
+		}
+		releases = append(releases, s.gitShip.release)
+	}
+	if s.cfg.S3Enabled() {
+		if err := s.offsite.acquire(r.Context()); err != nil {
+			for _, rel := range releases {
+				rel()
+			}
+			busy()
+			return nil, false
+		}
+		releases = append(releases, s.offsite.release)
+	}
+	return func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			releases[i]()
+		}
+	}, true
 }
 
 // dropNotebookRuntime closes everything the server holds for a

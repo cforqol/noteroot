@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -33,6 +34,10 @@ const (
 	// covers a changed manifest, a changed HMAC and a wrong key alike, and
 	// says no more than that.
 	ReasonSignatureMismatch = "signature_mismatch"
+	// ReasonSignatureMissing: a signing key is configured but the manifest
+	// carries no signature. Stripping the HMAC would otherwise turn a forged
+	// manifest into an "unauthenticated" pass, so with a key it fails.
+	ReasonSignatureMissing = "signature_missing"
 )
 
 // Check is one step of a drill.
@@ -139,14 +144,18 @@ func (d *drill) step(name string, fn func() string) (bool, error) {
 }
 
 // signature authenticates the manifest before anything it says is trusted.
-// An unsigned manifest (an old backup, or one taken without a key) and a
-// signed one with no key to check it are reported in Report.Auth and carry
-// on; a signature that does not verify fails the drill at once, because the
-// hashes it would check the files against can no longer be believed.
+// With no key configured an unsigned manifest and a signed one are reported
+// in Report.Auth and the drill carries on. With a key configured a manifest
+// without a signature fails too (an attacker could strip it), and so does a
+// signature that does not verify: the hashes it would check the files
+// against can no longer be believed.
 func (d *drill) signature() (bool, error) {
 	d.report.Auth = d.opts.Signer.Verify(d.opts.Manifest)
 	switch d.report.Auth {
 	case AuthUnauthenticated:
+		if d.opts.Signer.Configured() {
+			return d.step("manifest-signature", func() string { return ReasonSignatureMissing })
+		}
 		d.log.DebugContext(d.ctx, "restore drill manifest is unsigned")
 	case AuthUnverified:
 		d.log.WarnContext(d.ctx, "restore drill cannot verify a signed manifest: no backup signing key configured")
@@ -177,11 +186,18 @@ func (d *drill) fetch(kind, name, sha string) (string, bool, error) {
 	}); !ok || err != nil {
 		return "", false, err
 	}
+	// Hash the working copy, not the source: what is checked is what is
+	// used, so the file cannot change between the check and the use.
+	work := filepath.Join(d.tmp, kind+".copy")
+	var copyErr error
 	if ok, err := d.step(kind+"-hash", func() string {
 		if sha == "" {
 			return ReasonManifestIncomplete
 		}
-		got, err := sha256File(src)
+		if copyErr = copyFile(src, work); copyErr != nil {
+			return ReasonFileMissing
+		}
+		got, err := sha256File(work)
 		if err != nil {
 			return ReasonFileMissing
 		}
@@ -190,11 +206,10 @@ func (d *drill) fetch(kind, name, sha string) (string, bool, error) {
 		}
 		return ""
 	}); !ok || err != nil {
+		if err == nil && copyErr != nil && !os.IsNotExist(copyErr) && !errors.Is(copyErr, os.ErrPermission) {
+			err = fmt.Errorf("restore drill: copy: %w", copyErr)
+		}
 		return "", false, err
-	}
-	work := filepath.Join(d.tmp, kind+".copy")
-	if err := copyFile(src, work); err != nil {
-		return "", false, fmt.Errorf("restore drill: copy: %w", err)
 	}
 	head := make([]byte, 16)
 	f, err := os.Open(work)

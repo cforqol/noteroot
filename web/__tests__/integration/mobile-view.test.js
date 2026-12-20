@@ -191,15 +191,15 @@ describe('phone view (#83)', () => {
     expect(document.querySelector('header.topbar').contains($('notebooks'))).toBe(false);
   });
 
-  test('Copy, History and Edit collapse into one dropdown', async () => {
+  test('Copy, History, Scroll and Edit collapse into one dropdown', async () => {
     await bootApp();
     await openA();
     expect($('noteactionsbtn').hidden).toBe(false);
     expect($('editbtn').hidden).toBe(true);
     $('noteactionsbtn').click();
     const labels = [...document.querySelectorAll('.ctx-item')].map((b) => b.textContent);
-    expect(labels).toEqual(['⧉ Copy', '🕐 History', '✎ Edit']);
-    [...document.querySelectorAll('.ctx-item')][2].click();
+    expect(labels).toEqual(['⧉ Copy', '🕐 History', '▶ Scroll', '✎ Edit']);
+    [...document.querySelectorAll('.ctx-item')][3].click();
     await until(() => !$('editor').hidden, 'editor opened');
   });
 });

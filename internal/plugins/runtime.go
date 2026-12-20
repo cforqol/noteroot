@@ -274,6 +274,9 @@ func (p *Plugin) invoke(logCtx context.Context, timeout time.Duration, what stri
 	// inside a blocking Go capability (note.write, kv.set, …).
 	ctx, cancel := context.WithTimeout(p.stopCtx, timeout)
 	defer cancel()
+	// A plugin that allocates without bound is cancelled like one that
+	// runs too long (limits.go).
+	stopMem := watchMemory(cancel)
 	// Capability calls derive from ctx, so they carry the request id too.
 	ctx = rlog.WithRequestID(ctx, rlog.RequestIDFrom(logCtx))
 
@@ -299,6 +302,7 @@ func (p *Plugin) invoke(logCtx context.Context, timeout time.Duration, what stri
 		p.L.SetContext(context.Background())
 	}
 
+	memoryHit := stopMem()
 	timedOut := ctx.Err() != nil
 	// If the plugin is shutting down (stopCtx cancelled), do not tear
 	// the VM down — it is about to be closed cleanly by Close().
@@ -310,6 +314,9 @@ func (p *Plugin) invoke(logCtx context.Context, timeout time.Duration, what stri
 		if rErr := p.resetLocked(); rErr != nil {
 			p.log.Error("plugin reload failed", "err", rErr, "load_error", p.loadErr)
 		}
+	}
+	if memoryHit && !stopping {
+		return lua.LNil, fmt.Errorf("%s: %w", what, errMemory)
 	}
 	if timedOut {
 		if stopping {

@@ -4,3 +4,23 @@
 2026-12-17T00:00Z decision (provisional): after a cancelled storage migration the destination must still be empty before a retry; resuming into a non-empty target risks mixing foreign data (#315).
 2026-12-17T00:00Z ci: docker image is built and smoke tested on every run (branch push, tag, pull request, also when a check fails); pushed to GHCR only when all jobs are green and not for pull requests (#348).
 2026-12-17T00:00Z audit: 0.5.0 security/privacy audit findings fixed (#344); remaining gaps filed as #345, #346 in 0.6.0.
+2026-12-17T00:00Z release: 0.5.0 merged (PR #349), tagged, GitHub release published, branch deleted, milestone closed; release health ticket #350; 0.6.0 branch started.
+2026-12-18T00:00Z ci: backfilled the 0.4.0 image via workflow_dispatch ref input (#352); partial subagent audit work was found in the tree, completed, tested and committed (#346).
+2026-12-18T00:00Z owner decision: AI assistant series #237-#244 deferred from 0.6.0 to milestone 0.7.0.
+2026-12-18T00:00Z security: mermaid 11.17.2 vendored under web/lib/vendor/mermaid and precached; the CSP no longer lists https://cdn.jsdelivr.net (#345).
+2026-12-18T00:00Z security: plugin sandbox limits (string.rep, patterns, format, memory watchdog, table depth), goroutine dump without arguments, signed backups need a signature when a key is configured (signature_missing), drill hashes the copy it uses, atomic unlock throttle, vim refuses JS eval, 0600 backup files (#346).
+2026-12-18T00:00Z owner decision: a session the server reports as expired removes the offline read copies (read cache, clean notes, checked-plain markers) and keeps unsynced work and crash pads; ADR 0009 updated (#346).
+2026-12-18T00:00Z docs: README and docs reviewed against the code for 0.5.0 and 0.6.0 changes; stale CDN, cache-version, diff3 and test-count statements fixed.
+2026-12-18T00:00Z owner decision (#346 item 1): remote images blocked by default; NOTEROOT_IMAGE_HOSTS allowlist (* restores old behaviour); Slink host always allowed; a web clipper should upload images instead of linking them (see #174).
+2026-12-18T00:00Z owner decision (#346 item 2): automated proxy-chain test (internal/httpapi/proxy_chain_test.go) plus a manual live checklist in docs/traefik-auth.md; image hosts may be IP addresses.
+2026-12-18T00:00Z owner clarification (#299): 'auto scroll' = hands-free scrolling while reading; implemented.
+2026-12-18T00:00Z owner decision (#174): the web clipper lives in a separate companion repo; this repo adds the bearer image upload route (resources:write) and docs/web-clipper-api.md.
+2026-12-19T00:00Z owner decision (#139): D2 for diagram-as-code (#353, 0.6.0), freehand drawing PNG only in 0.7.0 (#354); mermaid unchanged.
+2026-12-19T00:00Z owner decision (#158): offline store encrypted at rest with a device key (option A); passphrase lock (#356) and read cache/crash pads (#357) deferred to 0.7.0; integrity (no AAD) accepted and documented.
+2026-12-19T00:00Z owner decision (#157): offline attachment uploads moved to 0.7.0, first scope images only.
+2026-12-19T00:00Z owner decision (#105): split into 0.7.0 tickets (local to S3, S3 to local, per-notebook); S3 to S3 already built.
+2026-12-19T00:00Z owner decision (#94): voice recording without transcription, 0.7.0; transcription #361.
+2026-12-19T00:00Z owner decision (#89): highlights first (inline ==text==), comments second, both 0.7.0.
+2026-12-19T00:00Z owner decision (#92): split PDF reader pane in 0.7.0; OPDS catalogs left as a proposal.
+2026-12-19T00:00Z owner decision (#42): semantic search joins the 0.7.0 AI group, one embedding pipeline.
+2026-12-19T00:00Z audit (#346): offsite backup flow reviewed; 4 Medium findings fixed (manifest text, plaintext purge after encryption, ship vs rename/delete race, platform snapshot size cap).

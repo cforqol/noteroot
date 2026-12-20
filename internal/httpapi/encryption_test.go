@@ -498,6 +498,33 @@ func TestEncryption_unlockThrottle(t *testing.T) {
 	}
 }
 
+// The limit must hold for requests in flight together: each one checks the
+// count before any of them has recorded its failure otherwise.
+func TestEncryption_unlockThrottleHoldsUnderConcurrency(t *testing.T) {
+	srv := encServer(t, map[string]string{"a.md": "x"})
+	enableEnc(t, srv)
+	postJSON(t, srv, "/n/work/encryption/lock", ``)
+	const n = 40
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wrong := 0
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if rec := postJSON(t, srv, "/n/work/encryption/unlock", `{"password":"wrong password!"}`); rec.Code == http.StatusForbidden {
+				mu.Lock()
+				wrong++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if wrong > maxUnlockFailures {
+		t.Fatalf("%d passwords were tried, limit is %d", wrong, maxUnlockFailures)
+	}
+}
+
 func TestPublicConvertError(t *testing.T) {
 	ce := func(err error) error { return &notebooks.ConvertError{Path: "vault/a.md", Err: err} }
 	for _, tc := range []struct {

@@ -66,9 +66,8 @@ func TestWarm_buildsOncePerNotebook(t *testing.T) {
 	if got := calls.Load(); got != 1 {
 		t.Errorf("update ran %d times, want 1", got)
 	}
-	if got := hitPaths(t, f, "alpha"); !reflect.DeepEqual(got, []string{"a.md"}) {
-		t.Errorf("hits = %v", got)
-	}
+	// the counter moves when the build starts: wait for it to finish (slow under -race)
+	waitUntil(t, func() bool { return reflect.DeepEqual(hitPaths(t, f, "alpha"), []string{"a.md"}) })
 }
 
 func TestWarm_failedBuildIsRetriedByTheNextWarm(t *testing.T) {
