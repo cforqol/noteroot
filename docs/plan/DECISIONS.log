@@ -24,3 +24,4 @@
 2026-12-19T00:00Z owner decision (#92): split PDF reader pane in 0.7.0; OPDS catalogs left as a proposal.
 2026-12-19T00:00Z owner decision (#42): semantic search joins the 0.7.0 AI group, one embedding pipeline.
 2026-12-19T00:00Z audit (#346): offsite backup flow reviewed; 4 Medium findings fixed (manifest text, plaintext purge after encryption, ship vs rename/delete race, platform snapshot size cap).
+2026-12-20T00:00Z release: 0.6.0 merged (PR #367), tagged, GitHub release published, branch deleted, milestone closed; release health ticket #369; 0.7.0 branch started.
