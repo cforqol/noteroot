@@ -120,7 +120,7 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 800 }], ['mob
       await openApp(page);
       await openSeenNote(page);
       // The note's offline copy is written by the worker; wait for it.
-      await page.waitForFunction(async () => (await (await caches.open('noteroot-offline-v1')).keys()).some((r) => r.url.includes('seen.md')));
+      await page.waitForFunction(async () => (await (await caches.open('noteroot-offline-v2')).keys()).some((r) => r.url.includes('seen.md')));
 
       await context.setOffline(true);
       await page.reload();

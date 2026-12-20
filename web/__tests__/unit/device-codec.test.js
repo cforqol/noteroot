@@ -232,6 +232,30 @@ describe('in the offline store', () => {
     store.close();
   });
 
+  test('a sealed crash pad is imported as a dirty copy and removed; an unreadable or live-tab one stays (#357)', async () => {
+    const idb = new IDBFactory();
+    const codec = await createDeviceCodec({ indexedDB: idb, crypto: webcrypto });
+    const other = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const items = new Map([
+      ['nr.pad.work.mine.md', await codec.sealText({ baseSha: 'b1', content: 'unsaved text' }, { tab: 'gone', savedAt: 1 })],
+      ['nr.pad.work.alien.md', await other.sealText({ baseSha: 'b2', content: 'under another key' }, { tab: 'gone', savedAt: 1 })],
+      ['nr.pad.work.live.md', await codec.sealText({ baseSha: 'b3', content: 'being typed' }, { tab: 'other-tab', savedAt: Date.now() })],
+    ]);
+    const pads = {
+      get length() { return items.size; },
+      key: (i) => [...items.keys()][i],
+      getItem: (k) => items.get(k) ?? null,
+      removeItem: (k) => items.delete(k),
+    };
+    const store = await openOfflineStore({ indexedDB: idb, codec, storage: null, log: quiet });
+    expect(await store.importCrashPad(pads, { tabId: 'me' })).toEqual({ imported: 1, skipped: 2 });
+    expect(items.has('nr.pad.work.mine.md')).toBe(false);
+    expect(items.has('nr.pad.work.alien.md')).toBe(true);
+    expect(items.has('nr.pad.work.live.md')).toBe(true);
+    expect(await store.getNote('work', 'mine.md')).toMatchObject({ content: 'unsaved text', baseSha: 'b1', dirty: true });
+    store.close();
+  });
+
   test('a damaged tree snapshot reads as none and the next put replaces it', async () => {
     const idb = new IDBFactory();
     const codec = await createDeviceCodec({ indexedDB: idb, crypto: webcrypto });
@@ -305,6 +329,34 @@ describe('in the offline store', () => {
     const store = await openOfflineStore({ indexedDB: new IDBFactory(), storage: null, log: quiet });
     expect(await store.dropUnreadable()).toBe(0);
     store.close();
+  });
+});
+
+describe('sealText and openText (crash pads, #357)', () => {
+  test('a pad is one string with no text in it, its clear fields stay readable, and it opens to the same pad', async () => {
+    const codec = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const text = await codec.sealText({ baseSha: 's1', content: 'TOP SECRET MERGER NOTES' }, { tab: 't1', savedAt: 5 });
+    expect(typeof text).toBe('string');
+    expect(text).not.toContain('SECRET');
+    expect(JSON.parse(text)).toMatchObject({ tab: 't1', savedAt: 5, nrEnc: 1 });
+    expect(JSON.parse(text).baseSha).toBeUndefined();
+    expect(await codec.openText(text)).toEqual({ tab: 't1', savedAt: 5, baseSha: 's1', content: 'TOP SECRET MERGER NOTES' });
+  });
+
+  test('a plain pad written before comes back parsed', async () => {
+    const codec = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const plain = { tab: 't', baseSha: 's', content: 'old', savedAt: 1 };
+    expect(await codec.openText(JSON.stringify(plain))).toEqual(plain);
+  });
+
+  test('a pad under another key, or a damaged one, is undecryptable', async () => {
+    const mine = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const theirs = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const text = await mine.sealText({ content: 'private' });
+    await expect(theirs.openText(text)).rejects.toBeInstanceOf(UndecryptableError);
+    const broken = JSON.stringify({ ...JSON.parse(text), iv: '!!!' });
+    await expect(mine.openText(broken)).rejects.toBeInstanceOf(UndecryptableError);
+    await expect(mine.openText('not json')).rejects.toThrow();
   });
 });
 

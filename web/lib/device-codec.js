@@ -66,6 +66,13 @@ async function loadOrCreateKey(keyStore, subtle) {
   }
 }
 
+const toB64 = (bytes) => {
+  let bin = '';
+  for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+const fromB64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
 /** True for a payload this codec sealed (the marker field), false for a plain one written before. */
 export const isSealed = (value) => value?.nrEnc === MARK;
 
@@ -91,6 +98,28 @@ export async function createDeviceCodec({ indexedDB = globalThis.indexedDB, cryp
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(value)));
       return { nrEnc: MARK, iv, ct };
+    },
+    /**
+     * `value` sealed into one string for a text-only store (the crash pads in
+     * localStorage, #357). `clear` stays readable beside it: small metadata the
+     * reader needs without the key (a timestamp, the tab).
+     */
+    async sealText(value, clear = {}) {
+      const { iv, ct } = await this.seal(value);
+      return JSON.stringify({ ...clear, nrEnc: MARK, iv: toB64(iv), ct: toB64(ct) });
+    },
+    /** Reverse of sealText: the sealed value merged over its clear fields. A plain JSON text comes back parsed as it is. */
+    async openText(text) {
+      const parsed = JSON.parse(text);
+      if (!isSealed(parsed)) return parsed;
+      const { nrEnc, iv, ct, ...clear } = parsed;
+      let inner;
+      try {
+        inner = await this.open({ nrEnc, iv: fromB64(iv), ct: fromB64(ct) });
+      } catch (e) {
+        throw e instanceof UndecryptableError ? e : new UndecryptableError(e);
+      }
+      return { ...clear, ...inner };
     },
     async open(value) {
       if (!isSealed(value)) return value; // written before the store was encrypted; protect() rewrites it

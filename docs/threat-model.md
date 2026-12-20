@@ -263,9 +263,9 @@ policy code is `web/lib/offline-policy.js`.
 
 | Where | What | How long | Cleared by |
 |---|---|---|---|
-| Cache Storage `noteroot-offline-v1` (service worker, #118) | notes, tree, tags, folder prefs and resized images as served, in plaintext | until cleared; no expiry | Settings → Offline → *Clear cache*, sign-out, a lock engaged on the notebook (that notebook's entries), the browser's site-data clearing |
+| Cache Storage `noteroot-offline-v2` (service worker, #118) | notes, tree, tags, folder prefs and resized images as served; the bodies are sealed with the device key since 0.7.0 (#357), the request URLs (note names) and the response headers stay readable. Without the key (no WebCrypto) nothing is kept | until cleared; no expiry | Settings → Offline → *Clear cache*, sign-out, a lock engaged on the notebook (that notebook's entries), the browser's site-data clearing |
 | IndexedDB `noteroot-offline` (#150): `notes`, `tree`, `outbox`, `conflicts` | the local copy of notes the browser has seen, edits waiting to sync, unresolved conflicts | a clean copy until sign-out, Settings → Offline → Clear cache, a notebook lock or encryption, or exclusion (nothing evicts clean copies on its own); a dirty copy and an outbox entry until they sync or the user discards them | sign-out (everything; another tab drops its clean copies when it hears of it, and keeps unsynced work), notebook delete (also its Cache Storage entries), enabling or locking encryption (that notebook's records), a content lock or re-lock (the locked folder's, note's or notebook's records), the browser's site-data clearing |
-| localStorage `nr.pad.*` crash pad | unsaved editor text: no pad is written for a note known to be encrypted, locked or excluded (an existing one is cleared). A notebook not yet verified (first visit, after sign-out, new profile, encryption status unreachable) still gets a pad so an unsaved edit survives a page hide or crash, and the check is retried in the background. Residual risk: a notebook that is encrypted but not yet known to be keeps a pad until the encryption status is learned, then the pad is cleared | until saved, discarded or imported into the store; an expired session keeps it (unsynced work) | the editor, `clearDrafts`, explicit sign-out and another tab's sign-out (all pads), a notebook or note becoming locked, encrypted or excluded (`clearDraftsIn`: that scope's pads) |
+| localStorage `nr.pad.*` crash pad | unsaved editor text, sealed with the device key since 0.7.0 (#357; the key name with the note path, the tab id and the time stay readable; on a page without WebCrypto the pad stays plain, and where the key cannot be set up no pad is written): no pad is written for a note known to be encrypted, locked or excluded (an existing one is cleared). A notebook not yet verified (first visit, after sign-out, new profile, encryption status unreachable) still gets a pad so an unsaved edit survives a page hide or crash, and the check is retried in the background. Residual risk: a notebook that is encrypted but not yet known to be keeps a pad until the encryption status is learned, then the pad is cleared | until saved, discarded or imported into the store; an expired session keeps it (unsynced work) | the editor, `clearDrafts`, explicit sign-out and another tab's sign-out (all pads), a notebook or note becoming locked, encrypted or excluded (`clearDraftsIn`: that scope's pads) |
 | localStorage `nr.*` preferences | UI settings, templates, last-opened note per notebook | until cleared | the browser's site-data clearing |
 
 Limit (#326): the marker `nr.offline.plain` (notebooks once found neither locked
@@ -320,9 +320,17 @@ normally also a dirty copy in the store, which is counted). A crash pad of a tab
   signature); that attacker can already act as the user, the server checks every
   request, so it is accepted. Old IndexedDB log segments may keep earlier plain text
   until the browser compacts them. If the key is lost the unreadable records are
-  removed and the page says so. Still plain text on disk: the service
-  worker's read cache (Cache Storage) and the crash pads in localStorage; an
-  optional passphrase lock and encrypting those are planned for 0.7.0.
+  removed and the page says so. Since 0.7.0 (#357) the bodies the service
+  worker keeps in Cache Storage and the crash pads in localStorage are sealed under
+  the same key (`lib/cache-seal.js`, `lib/pad-store.js`): no note text is readable
+  there. What stays readable: the request URLs of cached entries and the
+  localStorage key of a pad, so note names; response headers (type, modification
+  time); a pad's tab id and time. A pad is sealed asynchronously, so the write
+  of a page hide is best effort: it starts when the tab becomes hidden (earlier
+  than `pagehide`), and the write 500 ms after the last keystroke is the safety
+  net. An older plain `noteroot-offline-v1` cache is deleted by the new worker on
+  activate, and again on sign-out, Discard and Clear cache. The worker never creates the key: until the page has set it up
+  once, nothing is cached. An optional passphrase lock is planned for 0.7.0 (#356).
 - **XSS and CSP.** Script running in the page's origin can read the store, the
   caches and any key held by the page. The sanitising of rendered notes and the
   CSP (#130) are the controls, and the CSP is only a partial one:

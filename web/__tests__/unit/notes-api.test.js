@@ -1017,6 +1017,14 @@ describe('offline', () => {
 });
 
 describe('offline-cache mirroring on a first, uncontrolled load (#125)', () => {
+  // The bodies are sealed before they are kept (#357); here a seal that passes them through.
+  let realSeal;
+  beforeEach(() => {
+    realSeal = globalThis.NoterootCacheSeal;
+    globalThis.NoterootCacheSeal = { sealResponse: async (r) => r };
+  });
+  afterEach(() => { globalThis.NoterootCacheSeal = realSeal; });
+
   function fakeCacheStorage() {
     const cache = { put: jest.fn(async () => {}) };
     return { open: jest.fn(async () => cache), cache };

@@ -84,7 +84,7 @@ import {
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, purgeOfflineNotebook, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, deleteOfflineCaches, purgeOfflineNotebook, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import {
   excludeScope, releaseScope, resetExclusions, onExclusionChange, listExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
@@ -116,6 +116,7 @@ import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
 import { createD2Renderer } from '/lib/d2-diagrams.js';
 import { createDeviceCodec } from '/lib/device-codec.js';
+import { createPadStore } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -263,13 +264,19 @@ let localStoreHandle = null; // the opened store, once there is one
 let offlineProtection = "";
 let exclusionsKnown = () => {};
 const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
+// The device key codec, set up once and shared by the offline store and the crash pads (#357).
+let deviceCodecPromise = null;
+function deviceCodec() {
+  deviceCodecPromise ??= createDeviceCodec().catch((e) => { deviceCodecPromise = null; throw e; });
+  return deviceCodecPromise;
+}
 function localStore() {
   localStorePromise ??= exclusionsReady
     .then(() => import('/lib/offline-store.js'))
     .then(async (m) => {
       let codec = null;
       try {
-        codec = await createDeviceCodec();
+        codec = await deviceCodec();
       } catch (e) {
         // Not a reason to fall back to a plain store: it could overwrite sealed records.
         console.warn("[offline] the offline store key could not be set up; editing offline is off", e?.name);
@@ -483,7 +490,7 @@ async function confirmLocalDiscard(scopeSlug, path, action) {
 // static app cache stays.
 async function deleteOfflineCache() {
   try {
-    if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
+    await deleteOfflineCaches();
   } catch (e) {
     console.warn("[offline] could not clear the offline cache", e);
   }
@@ -2640,7 +2647,7 @@ function formatFrontmatterValue(v) {
  * wins). Failures are quiet: the next open retries.
  */
 async function ensureFrontmatter(path, rendered, src, seq) {
-  if (readPad(path)) return;
+  if (await readPad(path)) return;
   if (!isOnline()) return; // a background header fix is never queued for later
   const fm = readFrontmatter(src.text);
   const sp = splitFrontmatter(src.text);
@@ -3397,6 +3404,7 @@ async function boot() {
   applySidebarHidden();
   loadSidebarHidden(); // not awaited: never delay the first notebook load
   storageStatus.refresh(); // not awaited either
+  deviceCodec().catch(() => {}); // the device key exists before the worker keeps its first response (#357)
   fetchVersion(); // not awaited: never delay the first notebook load
   let notebooks;
   try {
@@ -3823,59 +3831,54 @@ function padKey(path) {
   return `nr.pad.${slug}.${path}`;
 }
 
+const padStore = createPadStore({
+  storage: (() => { try { return window.localStorage; } catch { return null; } })() ?? { getItem: () => null, setItem() { throw new Error("no localStorage"); }, removeItem() {} },
+  getCodec: deviceCodec,
+  tab: () => myTab(),
+  log: { warn: (...a) => console.warn(...a) },
+});
+
 function readPad(path) {
-  try {
-    const raw = localStorage.getItem(padKey(path));
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    // A corrupted draft is effectively lost — worth knowing why,
-    // since the symptom (no recovery prompt where one was expected)
-    // otherwise looks the same as never having had a draft at all.
-    console.warn(`[draft] could not read the saved draft for "${path}"`, e);
-    return null;
-  }
+  return padStore.read(padKey(path));
 }
 
 async function writePad() {
   if (!editing) return;
   try {
-    const content = editing.mode === "vim" && editing.editor
-      ? editing.editor.content
-      : $("editbody").value;
-    // Nothing unsaved (a page hide after a save): a pad would come back as an
-    // unsynced local copy on the next start (#342).
-    if (content === editing.lastSaved) {
-      clearPad(editing.path);
-      return;
-    }
-    // An encrypted, locked or excluded note never leaves its text in
-    // localStorage, where it would outlive a sign-out. A notebook not yet
-    // verified still gets a pad (unsaved work wins); the check is retried and
-    // the pad is cleared once a protection is learned.
-    if (padPolicy(slug, editing.path) === "skip") {
-      clearPad(editing.path);
-      return;
-    }
-    retryVerify(slug, editing.path, verifyNotebook);
-    localStorage.setItem(padKey(editing.path), JSON.stringify({
-      tab: myTab(),
-      baseSha: editing.baseSha,
-      content,
-      savedAt: Date.now(),
-    }));
+    await writePadNow();
   } catch (e) {
-    // Quota or privacy mode: editing continues without a pad, so a
-    // crash/close here loses unsaved work with no other trace of why.
-    console.warn(`[draft] could not save a draft for "${editing.path}"`, e);
+    // Editing continues without a pad; the cause is worth a trace.
+    console.warn("[draft] could not save a draft", e?.name);
   }
 }
 
-function clearPad(path) {
-  try {
-    localStorage.removeItem(padKey(path || (editing && editing.path)));
-  } catch {
-    /* ignore */
+async function writePadNow() {
+  const { path, baseSha, lastSaved } = editing;
+  const content = editing.mode === "vim" && editing.editor
+    ? editing.editor.content
+    : $("editbody").value;
+  // Nothing unsaved (a page hide after a save): a pad would come back as an
+  // unsynced local copy on the next start (#342).
+  if (content === lastSaved) {
+    clearPad(path);
+    return;
   }
+  // An encrypted, locked or excluded note never leaves its text in
+  // localStorage, where it would outlive a sign-out. A notebook not yet
+  // verified still gets a pad (unsaved work wins); the check is retried and
+  // the pad is cleared once a protection is learned.
+  if (padPolicy(slug, path) === "skip") {
+    clearPad(path);
+    return;
+  }
+  retryVerify(slug, path, verifyNotebook);
+  // Sealed with the device key since #357, which takes a moment: a clear in
+  // between wins (the store drops the write).
+  await padStore.write(padKey(path), { baseSha, content });
+}
+
+function clearPad(path) {
+  padStore.clear(padKey(path || (editing && editing.path)));
 }
 
 function setBanner(html) {
@@ -4172,15 +4175,17 @@ $("modeswitch")?.addEventListener("click", switchEditorMode);
 
 // Offer a locally-kept draft (a failed or in-flight save from this or an
 // earlier session) when it differs from what the server has.
-function offerDraft(base, apply) {
-  const pad = readPad(editing.path);
+async function offerDraft(base, apply) {
+  const path = editing.path;
+  const pad = await readPad(path);
+  if (editing?.path !== path) return; // another note was opened while the draft was read
   if (!pad || typeof pad.content !== "string" || pad.content === base) return;
   const when = pad.savedAt ? formatDateTime(new Date(pad.savedAt), effectiveTimezone()) : "unknown time";
   setBanner(`<div class="warn">Unsaved changes from ${esc(when)}.` +
     ` <button class="btn" id="padrestore">Restore</button>` +
     ` <button class="btn" id="paddiscard">Discard</button></div>`);
   $("padrestore").onclick = () => { apply(pad.content); setBanner(""); markDirty(); };
-  $("paddiscard").onclick = () => { clearPad(editing.path); setBanner(""); };
+  $("paddiscard").onclick = () => { clearPad(path); setBanner(""); };
 }
 
 function markDirty() {
@@ -5394,6 +5399,10 @@ async function saveAndCloseEditor() {
 }
 
 $("closebtn")?.addEventListener("click", () => saveAndCloseEditor());
+
+// A hidden tab may be frozen or closed at once, and sealing the pad takes a moment:
+// the earlier event starts it while the page is still running (#357).
+document.addEventListener("visibilitychange", () => { if (document.hidden && editing) writePad(); });
 
 window.addEventListener("pagehide", () => {
   if (editing) {
@@ -9556,7 +9565,7 @@ $("clear-offline-cache")?.addEventListener("click", async () => {
     toast("This browser has no offline cache to clear.", true);
     return;
   }
-  const had = "caches" in window ? await caches.delete(OFFLINE_CACHE_NAME) : false;
+  const had = await deleteOfflineCaches();
   // The local note store (#156): clean copies go; unsynced changes only after a
   // confirmation, and they stay when it is declined.
   let outcome = { removed: 0, kept: 0, discarded: false };

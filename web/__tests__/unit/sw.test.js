@@ -5,14 +5,34 @@ import { jest } from '@jest/globals';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { webcrypto } from 'node:crypto';
+import '../../lib/cache-seal.js';
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const swSource = readFileSync(join(webDir, 'sw.js'), 'utf8');
 const manifest = JSON.parse(readFileSync(join(webDir, 'manifest.json'), 'utf8'));
 const indexHtml = readFileSync(join(webDir, 'index.html'), 'utf8');
 
+// The real sealing module the page and the worker share (#357), bound to a key kept in memory.
+const realSeal = globalThis.NoterootCacheSeal;
+function memoryKeyStore({ withKey = true } = {}) {
+  let key;
+  return {
+    read: async () => {
+      if (withKey && !key) key = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      return key;
+    },
+    add: async () => {},
+  };
+}
+
 // Evaluates sw.js against fakes and returns its listeners and asset list.
-function loadSw({ cacheStore = new Map(), fetchImpl = async () => new Response('net') } = {}) {
+function loadSw({ cacheStore = new Map(), fetchImpl = async () => new Response('net'), keyStore = memoryKeyStore() } = {}) {
+  const sealOpts = { keyStore, crypto: webcrypto };
+  globalThis.NoterootCacheSeal = {
+    sealResponse: (r) => realSeal.sealResponse(r, sealOpts),
+    openResponse: (r) => realSeal.openResponse(r, sealOpts),
+  };
   const listeners = {};
   const self = {
     location: { origin: 'http://localhost' },
@@ -47,8 +67,8 @@ function loadSw({ cacheStore = new Map(), fetchImpl = async () => new Response('
   // eslint-disable-next-line no-new-func
   const logs = [];
   const console = { debug: (...a) => logs.push(['debug', ...a]) };
-  const run = new Function('self', 'caches', 'fetch', 'console', `${swSource}\n;return { STATIC_ASSETS, STATIC_CACHE, OFFLINE_CACHE };`);
-  const consts = run(self, caches, fetchFn, console);
+  const run = new Function('self', 'caches', 'fetch', 'console', 'importScripts', `${swSource}\n;return { STATIC_ASSETS, STATIC_CACHE, OFFLINE_CACHE };`);
+  const consts = run(self, caches, fetchFn, console, jest.fn());
   return { listeners, self, caches, cacheStore, fetchFn, logs, ...consts };
 }
 
@@ -145,7 +165,7 @@ describe('install and activate', () => {
   });
 
   test('activate removes old static caches but keeps the current and offline ones', async () => {
-    const store = new Map([['noteroot-static-v1', new Map()], [loadSw().STATIC_CACHE, new Map()], ['noteroot-offline-v1', new Map()], ['other', new Map()]]);
+    const store = new Map([['noteroot-static-v1', new Map()], [loadSw().STATIC_CACHE, new Map()], ['noteroot-offline-v1', new Map()], ['noteroot-offline-v2', new Map()], ['other', new Map()]]);
     const sw = loadSw({ cacheStore: store });
     let waited;
     sw.listeners.activate({ waitUntil: (p) => { waited = p; } });
@@ -282,7 +302,7 @@ describe('upgrade safety and cache hygiene (#160)', () => {
   test('install and activate never touch IndexedDB, only Cache Storage', async () => {
     const trip = new Proxy({}, { get(_, k) { throw new Error(`indexedDB.${String(k)} touched`); } });
     globalThis.indexedDB = trip;
-    const store = new Map([['noteroot-static-v1', new Map()], ['noteroot-offline-v1', new Map([['/n/a/note', new Response('n')]])]]);
+    const store = new Map([['noteroot-static-v1', new Map()], ['noteroot-offline-v2', new Map([['/n/a/note', new Response('n')]])]]);
     const sw = loadSw({ cacheStore: store });
     sw.self.indexedDB = trip;
     let waited;
@@ -292,7 +312,7 @@ describe('upgrade safety and cache hygiene (#160)', () => {
     await waited;
     sw.listeners.message({ data: { type: 'SKIP_WAITING' } });
     expect(store.has('noteroot-static-v1')).toBe(false);
-    expect(store.get('noteroot-offline-v1').has('/n/a/note')).toBe(true);
+    expect(store.get('noteroot-offline-v2').has('/n/a/note')).toBe(true);
   });
 
   test.each(['POST', 'PUT', 'PATCH', 'DELETE'])('%s is never intercepted or cached, for a note, an api and a static URL', async (method) => {
@@ -325,7 +345,10 @@ describe('upgrade safety and cache hygiene (#160)', () => {
     const live = await respond(second);
     expect(live).toBe(login);
     expect(await live.text()).toContain('login');
-    expect(await (await sw.caches.match(second.request, { cacheName: sw.OFFLINE_CACHE })).text()).toBe('# Note');
+    // Still the sealed copy (#357): the text is not readable in Cache Storage.
+    const kept = await sw.caches.match(second.request, { cacheName: sw.OFFLINE_CACHE });
+    expect(kept.headers.get('X-Noteroot-Sealed')).toBe('1');
+    expect(await kept.text()).not.toContain('# Note');
 
     sw.fetchFn.mockImplementation(async () => { throw new TypeError('offline'); });
     const third = fetchEvent('/n/a/note?path=x.md');
@@ -333,6 +356,73 @@ describe('upgrade safety and cache hygiene (#160)', () => {
     const served = await respond(third);
     expect(served.headers.get('X-Noteroot-Served-From')).toBe('offline-cache');
     expect(await served.text()).toBe('# Note');
+  });
+
+  test.each(['/n/a/note?path=x.md', '/n/a/tree', '/n/a/tags', '/n/a/raw?path=x.md', '/n/a/resources/' + 'a'.repeat(64) + '/thumb?w=64', '/api/v1/notebooks'])('what is kept in Cache Storage for %s is sealed, and served opened offline (#357)', async (path) => {
+    const sw = loadSw();
+    const secret = 'TOP SECRET MERGER NOTES';
+    sw.fetchFn.mockImplementation(async () => new Response(secret, { headers: { 'Content-Type': 'text/markdown', 'Last-Modified': 'Wed, 01 Jan 2025 00:00:00 GMT' } }));
+    const online = fetchEvent(path);
+    sw.listeners.fetch(online);
+    expect(await (await respond(online)).text()).toBe(secret);
+
+    const entry = [...sw.cacheStore.get(sw.OFFLINE_CACHE).values()][0];
+    expect(entry.headers.get('X-Noteroot-Sealed')).toBe('1');
+    expect(entry.headers.get('Last-Modified')).toBe('Wed, 01 Jan 2025 00:00:00 GMT');
+    expect(Buffer.from(await entry.clone().arrayBuffer()).toString('latin1')).not.toContain('SECRET');
+
+    sw.fetchFn.mockImplementation(async () => { throw new TypeError('offline'); });
+    const offline = fetchEvent(path);
+    sw.listeners.fetch(offline);
+    const served = await respond(offline);
+    expect(served.headers.get('X-Noteroot-Served-From')).toBe('offline-cache');
+    expect(served.headers.get('X-Noteroot-Sealed')).toBeNull();
+    expect(await served.text()).toBe(secret);
+  });
+
+  test('without a device key nothing is kept and an earlier copy is dropped (#357)', async () => {
+    const sw = loadSw({ keyStore: memoryKeyStore({ withKey: false }) });
+    sw.cacheStore.set(sw.OFFLINE_CACHE, new Map([['/n/a/note', new Response('old')]]));
+    sw.fetchFn.mockImplementation(async () => new Response('# Note', { headers: { 'Content-Type': 'text/markdown' } }));
+    const ev = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(ev);
+    expect(await (await respond(ev)).text()).toBe('# Note');
+    expect(sw.cacheStore.get(sw.OFFLINE_CACHE).has('/n/a/note')).toBe(false);
+  });
+
+  test('a failure while sealing or storing does not turn the live answer into an offline one (#357)', async () => {
+    const sw = loadSw({ keyStore: { read: async () => { throw new Error('idb blocked'); }, add: async () => {} } });
+    sw.cacheStore.set(sw.OFFLINE_CACHE, new Map([['/n/a/note', new Response('stale sealed copy')]]));
+    sw.fetchFn.mockImplementation(async () => new Response('# Fresh', { headers: { 'Content-Type': 'text/markdown' } }));
+    const ev = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(ev);
+    const answer = await respond(ev);
+    expect(answer.headers.get('X-Noteroot-Served-From')).toBeNull();
+    expect(await answer.text()).toBe('# Fresh');
+    expect(sw.cacheStore.get(sw.OFFLINE_CACHE).has('/n/a/note')).toBe(false);
+  });
+
+  test('a cache that cannot be written leaves the live answer alone too (#357)', async () => {
+    const sw = loadSw();
+    sw.caches.open.mockImplementation(async () => { throw new Error('quota'); });
+    sw.fetchFn.mockImplementation(async () => new Response('# Live', { headers: { 'Content-Type': 'text/markdown' } }));
+    const ev = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(ev);
+    expect(await (await respond(ev)).text()).toBe('# Live');
+  });
+
+  test('a sealed copy that cannot be opened is not served offline (#357)', async () => {
+    const sw = loadSw();
+    sw.fetchFn.mockImplementation(async () => new Response('# Note', { headers: { 'Content-Type': 'text/markdown' } }));
+    const first = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(first);
+    await respond(first);
+    // The device key was lost and made anew: the old copy no longer opens.
+    const other = loadSw({ cacheStore: sw.cacheStore });
+    other.fetchFn.mockImplementation(async () => { throw new TypeError('offline'); });
+    const ev = fetchEvent('/n/a/note?path=x.md');
+    other.listeners.fetch(ev);
+    await expect(respond(ev)).rejects.toThrow('cannot be opened');
   });
 
   test.each(['/n/a/note', '/n/a/tree', '/n/a/tags', '/api/v1/notebooks'])('an HTML answer (no redirect flag) for %s is not stored', async (path) => {

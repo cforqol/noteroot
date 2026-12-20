@@ -118,16 +118,25 @@ test.beforeEach(async ({ page }) => {
 });
 
 // Condition waits for what the service worker and the app write in the background (#326).
-// The offline cache holds a response whose URL contains `fragment` (and, when given, whose body contains `text`).
-async function waitCached(page, fragment, text = '') {
-  await expect.poll(() => page.evaluate(async ([f, t]) => {
-    const cache = await caches.open('noteroot-offline-v1');
-    for (const r of await cache.keys()) {
-      if (!r.url.includes(f)) continue;
-      if (!t || (await (await cache.match(r)).clone().text()).includes(t)) return true;
-    }
+// The offline cache holds a response whose URL contains `fragment`. Its body is sealed (#357), so
+// what it says is checked by reading the note offline, not here.
+async function waitCached(page, fragment) {
+  await expect.poll(() => page.evaluate(async (f) => {
+    const cache = await caches.open('noteroot-offline-v2');
+    for (const r of await cache.keys()) if (r.url.includes(f)) return true;
     return false;
-  }, [fragment, text])).toBe(true);
+  }, fragment)).toBe(true);
+}
+
+// The sealed bytes of the cached response whose URL contains `fragment` (they change when the copy is refreshed).
+async function cachedBytes(page, fragment) {
+  return page.evaluate(async (f) => {
+    const cache = await caches.open('noteroot-offline-v2');
+    for (const r of await cache.keys()) {
+      if (r.url.includes(f)) return Array.from(new Uint8Array(await (await cache.match(r)).arrayBuffer())).join(',');
+    }
+    return null;
+  }, fragment);
 }
 
 // The local store holds a copy of the note.
@@ -172,7 +181,7 @@ test('deleting a notebook removes its notes from the offline cache and leaves th
   await page.selectOption('#notebooks', '__delete__');
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect.poll(() => page.evaluate(async () => {
-    const cache = await caches.open('noteroot-offline-v1');
+    const cache = await caches.open('noteroot-offline-v2');
     return (await cache.keys()).filter((r) => r.url.includes('/n/doomednb/')).length;
   })).toBe(0);
   await waitCached(page, 'cached.md');
@@ -232,7 +241,7 @@ test('Settings > Offline > Clear cache empties the offline copy, and the cached-
   await expect(page.locator('#note')).toContainText('opened while online');
   await waitCached(page, 'cached.md');
 
-  const keysBefore = await page.evaluate(async () => (await caches.open('noteroot-offline-v1')).keys());
+  const keysBefore = await page.evaluate(async () => (await caches.open('noteroot-offline-v2')).keys());
   expect(keysBefore.length).toBeGreaterThan(0);
 
   await page.click('#settingsbtn');
@@ -247,13 +256,13 @@ test('Settings > Offline > Clear cache empties the offline copy, and the cached-
   await expect(page.locator('#offline-cache-size')).toHaveText('0 B');
   await page.click('#settings-close');
 
-  const keysAfter = await page.evaluate(async () => (await caches.open('noteroot-offline-v1')).keys());
+  const keysAfter = await page.evaluate(async () => (await caches.open('noteroot-offline-v2')).keys());
   expect(keysAfter.length).toBe(0);
 });
 
 test('a note behind a content lock is never kept for offline reading', async ({ page, context }) => {
   const cachedSecret = () => page.evaluate(async () => {
-    const keys = await (await caches.open('noteroot-offline-v1')).keys();
+    const keys = await (await caches.open('noteroot-offline-v2')).keys();
     return keys.filter((r) => r.url.includes('secret.md')).length;
   });
   const lockApi = (fn, ...args) => page.evaluate(
@@ -292,19 +301,67 @@ test('a note behind a content lock is never kept for offline reading', async ({ 
   await context.setOffline(false);
 });
 
+test('the offline cache and the crash pad hold no readable note text, and both still work (#357)', async ({ page, context }) => {
+  await openApp(page);
+  await page.locator('#tree [data-path="cached.md"]').click();
+  await expect(page.locator('#note')).toContainText('opened while online');
+  await waitCached(page, 'cached.md');
+
+  // Every kept response is sealed: marker header, ciphertext body.
+  const kept = await page.evaluate(async () => {
+    const cache = await caches.open('noteroot-offline-v2');
+    const out = [];
+    for (const r of await cache.keys()) {
+      const res = await cache.match(r);
+      out.push({ url: r.url, sealed: res.headers.get('X-Noteroot-Sealed'), text: await res.text() });
+    }
+    return out;
+  });
+  expect(kept.length).toBeGreaterThan(0);
+  for (const e of kept) {
+    expect(e.sealed, e.url).toBe('1');
+    expect(e.text, e.url).not.toContain('opened while online');
+  }
+
+  // The crash pad of an unsaved edit is sealed too; the next start imports it as an unsynced local copy.
+  await put('pad357.md', '# Pad\n\nsaved text\n');
+  await page.reload();
+  await selectNotebookAndWaitForTree(page);
+  await page.locator('#tree [data-path="pad357.md"]').click();
+  await expect(page.locator('#note')).toContainText('saved text');
+  await page.click('#editbtn');
+  const secret = 'PADSECRET unsaved words';
+  await page.fill('#editbody', secret);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('nr.pad.')).length)).toBe(1);
+  const pads = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('nr.pad.')).map(([, v]) => v));
+  expect(pads.join('')).not.toContain('PADSECRET');
+
+  await context.setOffline(true);
+  await page.reload();
+  await selectNotebookAndWaitForTree(page);
+  await page.locator('#tree [data-path="pad357.md"]').click();
+  await expect(page.locator('#note')).toContainText('PADSECRET unsaved words');
+  await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('nr.pad.')).length)).toBe(0);
+  await context.setOffline(false);
+});
+
 test('Reload fetches the open note again and refreshes its offline copy', async ({ page, context }) => {
   await put('reload.md', '# Reload\n\nFirst version.\n');
   await openApp(page);
   await page.locator('#tree [data-path="reload.md"]').click();
   await expect(page.locator('#note')).toContainText('First version.');
   await expect(page.locator('#notereloadbtn')).toBeVisible();
+  await waitCached(page, 'reload.md');
+  const before = await cachedBytes(page, 'reload.md');
 
   // Changed elsewhere: the open note only learns of it on Reload.
   await put('reload.md', '# Reload\n\nSecond version.\n');
   await page.click('#notereloadbtn');
   await expect(page.locator('#note')).toContainText('Second version.');
   await expect(page.locator('#notereloadbtn')).toBeEnabled();
-  await waitCached(page, 'reload.md', 'Second version.');
+  // The copy was replaced: its sealed bytes are not the old ones.
+  await expect.poll(() => cachedBytes(page, 'reload.md')).not.toBe(before);
 
   await context.setOffline(true);
   await page.reload();
@@ -483,7 +540,7 @@ test('opening a note deterministically caches it — no race with the service wo
 
   const isCached = (path) => page.evaluate(
     async ([s, p]) => {
-      const cache = await caches.open('noteroot-offline-v1');
+      const cache = await caches.open('noteroot-offline-v2');
       const req = new Request(`/n/${s}/note?path=${encodeURIComponent(p)}`);
       return (await cache.match(req)) !== undefined;
     },
@@ -528,7 +585,7 @@ test('a note opened on the very first page load still gets cached, whether or no
   await expect(page.locator('#note')).toContainText('no pre-reload trick');
 
   const cached = await page.evaluate(async (s) => {
-    const cache = await caches.open('noteroot-offline-v1');
+    const cache = await caches.open('noteroot-offline-v2');
     const req = new Request(`/n/${s}/note?path=first-load.md`);
     return (await cache.match(req)) !== undefined;
   }, SLUG);

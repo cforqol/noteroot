@@ -21,6 +21,8 @@
  * or too eager in practice.
  */
 
+import './cache-seal.js'; // globalThis.NoterootCacheSeal, shared with the service worker (#357)
+
 let online = navigator.onLine !== false;
 const listeners = new Set();
 
@@ -80,7 +82,16 @@ export class OfflineError extends Error {
  * with the literal in sw.js; it can't import this module (classic,
  * not module, worker script).
  */
-export const OFFLINE_CACHE_NAME = 'noteroot-offline-v1';
+export const OFFLINE_CACHE_NAME = 'noteroot-offline-v2';
+/** The plain-text cache of releases before #357; the new worker deletes it on activate, these callers do not wait for that. */
+export const LEGACY_OFFLINE_CACHE_NAME = 'noteroot-offline-v1';
+
+/** Delete the offline read cache and the plain one an older worker may still be writing. True when the current one existed. */
+export async function deleteOfflineCaches(cacheStorage = globalThis.caches) {
+  if (!cacheStorage) return false;
+  await cacheStorage.delete(LEGACY_OFFLINE_CACHE_NAME);
+  return cacheStorage.delete(OFFLINE_CACHE_NAME);
+}
 
 /**
  * Drop every offline copy the service worker holds for one notebook:
@@ -96,11 +107,14 @@ export async function purgeOfflineNotebook(slug, cacheStorage = globalThis.cache
   const prefix = `/n/${encodeURIComponent(slug)}/`;
   let purged = 0;
   try {
-    const cache = await cacheStorage.open(OFFLINE_CACHE_NAME);
-    for (const req of await cache.keys()) {
-      if (!new URL(req.url).pathname.startsWith(prefix)) continue;
-      await cache.delete(req);
-      purged++;
+    for (const name of [OFFLINE_CACHE_NAME, LEGACY_OFFLINE_CACHE_NAME]) {
+      if (name === LEGACY_OFFLINE_CACHE_NAME && !(await cacheStorage.has?.(name))) continue; // never opens a cache just to look
+      const cache = await cacheStorage.open(name);
+      for (const req of await cache.keys()) {
+        if (!new URL(req.url).pathname.startsWith(prefix)) continue;
+        await cache.delete(req);
+        purged++;
+      }
     }
   } catch {
     /* best effort */
@@ -276,14 +290,18 @@ export function stopHeartbeat() {
  * — including `response.clone` not existing, e.g. a test's bare
  * response-like object — is swallowed rather than thrown.
  */
-export async function cacheIfUncontrolled(url, response, cacheStorage = globalThis.caches) {
+export async function cacheIfUncontrolled(url, response, cacheStorage = globalThis.caches, seal = globalThis.NoterootCacheSeal) {
   if (!cacheStorage) return;
   if (navigator.serviceWorker?.controller) return;
   // Content from behind a lock is never kept (#158), same rule as sw.js.
   if (response?.status === 423 || response?.headers?.get?.('X-Noteroot-Offline-Cache') === 'deny') return;
   try {
+    // Sealed with the device key like the worker's own entries (#357); without
+    // a key (no WebCrypto, an http page) nothing is kept.
+    const sealed = await seal.sealResponse(response.clone(), { create: true });
+    if (!sealed) return;
     const cache = await cacheStorage.open(OFFLINE_CACHE_NAME);
-    await cache.put(url, response.clone());
+    await cache.put(url, sealed);
   } catch {
     /* best effort */
   }

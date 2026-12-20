@@ -23,7 +23,11 @@ const PLUGIN_ASSETS = [
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
 const STATIC_CACHE = `noteroot-static-v14-${PLUGIN_VERSION}`;
-const OFFLINE_CACHE = "noteroot-offline-v1";
+// v2 (#357): entries are sealed with the device key; the v1 cache held plain
+// bodies and is deleted on activate.
+const OFFLINE_CACHE = "noteroot-offline-v2";
+// NoterootCacheSeal: seals and opens the bodies kept in OFFLINE_CACHE (#357).
+importScripts("/lib/cache-seal.js");
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
 // file on that graph has to be listed here or the whole shell fails to
@@ -57,6 +61,7 @@ const STATIC_ASSETS = [
   "/lib/encryption.js",
   "/lib/autoscroll.js",
   "/lib/blocked-images.js",
+  "/lib/cache-seal.js",
   "/lib/d2-diagrams.js",
   "/lib/device-codec.js",
   "/lib/error-log.js",
@@ -78,6 +83,7 @@ const STATIC_ASSETS = [
   "/lib/offline-writes.js",
   "/lib/offline.js",
   "/lib/pad-policy.js",
+  "/lib/pad-store.js",
   "/lib/conflicts.js",
   "/lib/exclusion-sync.js",
   "/lib/session-sync.js",
@@ -240,6 +246,24 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+async function keepSealed(request, copy) {
+  // Sealed with the device key (#357); without a key, or when sealing or the
+  // write fails, nothing is kept and an older copy is dropped. The live answer
+  // still goes to the page: a failure here is not an offline answer.
+  try {
+    const sealed = await NoterootCacheSeal.sealResponse(copy);
+    const cache = await caches.open(OFFLINE_CACHE);
+    if (sealed) await cache.put(request, sealed);
+    else await cache.delete(request);
+  } catch {
+    try {
+      await (await caches.open(OFFLINE_CACHE)).delete(request);
+    } catch {
+      /* nothing more to do */
+    }
+  }
+}
+
 /**
  * Network-first with a tagged offline fallback: fetch, cache the
  * response on success, and on failure serve whatever this exact
@@ -264,16 +288,21 @@ async function networkFirstOffline(request) {
     } else if (response.ok && response.status !== 202 && isKeepable(response)) {
       // 202 is a progress answer (tags while the index builds, #222),
       // not content worth serving offline.
-      const cache = await caches.open(OFFLINE_CACHE);
-      await cache.put(request, response.clone());
+      await keepSealed(request, response.clone());
     }
     return response;
   } catch {
     const cached = await caches.match(request, { cacheName: OFFLINE_CACHE });
     if (!cached) throw new Error("offline and not cached");
-    const headers = new Headers(cached.headers);
+    let plain;
+    try {
+      plain = await NoterootCacheSeal.openResponse(cached);
+    } catch {
+      throw new Error("offline and the cached copy cannot be opened");
+    }
+    const headers = new Headers(plain.headers);
     headers.set(OFFLINE_HEADER, OFFLINE_HEADER_VALUE);
-    return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
+    return new Response(plain.body, { status: plain.status, statusText: plain.statusText, headers });
   }
 }
 

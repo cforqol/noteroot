@@ -280,11 +280,11 @@ async function warm(page, path, text) {
 
 // The service worker's cached tree and tags answers of the test notebook.
 const cachedStructure = (page) => page.evaluate(async () => {
-  const cache = await caches.open('noteroot-offline-v1');
+  const cache = await caches.open('noteroot-offline-v2');
   return (await cache.keys()).filter((r) => /^\/n\/syncnb\/(tree|tags)$/.test(new URL(r.url).pathname)).length;
 });
 const dropCachedStructure = (page) => page.evaluate(async () => {
-  const cache = await caches.open('noteroot-offline-v1');
+  const cache = await caches.open('noteroot-offline-v2');
   for (const r of await cache.keys()) {
     if (/^\/n\/syncnb\/(tree|tags)$/.test(new URL(r.url).pathname)) await cache.delete(r);
   }

@@ -1045,8 +1045,9 @@ drafts (`nr.pad.*`), sessionStorage and unknown keys in the file are counted
 as skipped and ignored. **Reset preferences** still only clears the listed
 keys in the current browser.
 
-The offline copies (see Offline mode, above) are not `localStorage` keys: they
-live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
+Unsaved drafts (`nr.pad.*`) are sealed with the browser's device key since 0.7.0, like the offline store: the
+text is not readable in `localStorage` (the note name in the key is). The offline copies (see Offline mode, above) are not `localStorage` keys: they
+live in the browser's Cache Storage, with sealed bodies (`noteroot-offline-v2` for notes and
 images, `noteroot-static-v14-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.

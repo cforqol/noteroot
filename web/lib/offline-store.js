@@ -844,7 +844,9 @@ function makeStore({ db, codec, now, newId, log }) {
     for (const d of listDrafts(pads)) {
       let pad;
       try {
-        pad = JSON.parse(pads.getItem(d.key));
+        const raw = pads.getItem(d.key);
+        // A pad sealed by the device codec (#357) opens here; a plain one parses.
+        pad = typeof codec.openText === 'function' ? await codec.openText(raw) : JSON.parse(raw);
       } catch {
         pad = null;
       }
