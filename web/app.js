@@ -115,6 +115,7 @@ import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/
 import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
 import { createD2Renderer } from '/lib/d2-diagrams.js';
+import { createHighlighter } from '/lib/highlight-ui.js';
 import { createKeyManager, LockedError, MIN_LENGTH as PASSPHRASE_MIN } from '/lib/passphrase-lock.js';
 import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
@@ -2525,7 +2526,11 @@ function tagChips(tags) {
   return box;
 }
 
+// The note the reader was last drawn from (path and the version it showed), for the highlighter (#362).
+let renderedNote = null;
+
 function renderRead(n) {
+  renderedNote = n.offlineCopy || n.unsynced || !n.sha ? null : { path: n.path, sha: n.sha };
   const parts = [];
   if (n.unsynced) parts.push(`<div class="warn" id="unsynced-banner" role="status">Showing your unsynced edit. It is saved on this device and will sync when you are back online; the formatted view returns after that.</div>`);
   if (n.offlineCopy) parts.push(`<div class="warn" id="offline-copy-banner" role="status">Showing the copy of this note kept on this device, as source. The formatted view returns when you are back online.</div>`);
@@ -2599,6 +2604,20 @@ function toggleNthCheckbox(src, idx, checked) {
     return match;
   });
 }
+
+// Highlights (#362): select text in the reader and mark it as ==text== in the source.
+createHighlighter({
+  root: $("note"),
+  context: () => (current && !editing && slug && renderedNote?.path === current ? { slug, path: current, sha: renderedNote.sha } : null),
+  readSource: (s, p) => notesApi.getSource(s, p),
+  saveSource: (s, p, text, opts) => notesApi.saveNote(s, p, text, opts),
+  refresh: async () => {
+    const top = $("note").scrollTop;
+    await openNote(current, null);
+    $("note").scrollTop = top;
+  },
+  toast: (msg, isError) => toast(msg, isError),
+});
 
 // --- read-mode side panel: contents, tags, links -----------------------
 //

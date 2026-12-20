@@ -77,7 +77,7 @@ func etagOf(src []byte) string {
 // nil when no link data is available; wikilinks then render as visible
 // dead spans, never as literal [[brackets]] and never silently dropped.
 var renderNote = func(src []byte, resolve func(string) (string, bool)) ([]byte, error) {
-	return markdown.New().RenderWithResolver(src, resolve)
+	return markdown.New().RenderWith(src, markdown.Options{Resolve: resolve, SourceLines: true})
 }
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {

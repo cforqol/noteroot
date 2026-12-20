@@ -69,6 +69,8 @@ const STATIC_ASSETS = [
   "/lib/frame.js",
   "/lib/frontmatter.js",
   "/lib/help.js",
+  "/lib/highlight-ui.js",
+  "/lib/highlight.js",
   "/lib/import-attachments.js",
   "/lib/install.js",
   "/lib/local-search.js",

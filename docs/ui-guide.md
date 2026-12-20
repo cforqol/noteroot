@@ -1185,6 +1185,28 @@ when the page is hidden, when you open another note and when you start editing.
 It does nothing on a note that fits on the screen. The speed is a per-browser
 preference and is part of the preferences export.
 
+## Highlights (#362)
+
+`==text==` in a note is drawn as a highlight (a `<mark>`) in the reader, the second
+pane and the note panel. It is plain markdown, so it survives editing, export,
+import and git. A run of exactly two `=` opens or closes it, with the same rules as
+emphasis: `a == b` and `===` stay as typed, and code spans, code blocks and the
+frontmatter are never touched.
+
+To highlight, select text in the reader: a small bar appears next to the selection
+with **Highlight**. Clicking an existing highlight (or selecting over it) offers
+**Remove highlight**, which takes the `==` out and leaves the text. The change is
+saved like any edit (conditional write, queued offline, a conflict is reported).
+
+- A selection must stay inside one paragraph, heading or list item. Table cells,
+  code and text already highlighted are not marked.
+- Across bold, italics or a link the highlight is made piece by piece
+  (`==a== **==b==**`), so it never crosses the markup.
+- The place in the source is found from the paragraph's own lines, so the same
+  words elsewhere in the note are not touched. If the note changed since it was
+  drawn, or the text cannot be placed, nothing is saved and the page says so.
+- Comments on a selection are a separate feature (#363).
+
 ## D2 diagrams (#353)
 
 A fenced code block with the language `d2` is drawn as a diagram, in the reader,
