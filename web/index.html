@@ -194,6 +194,15 @@
         <button id="split-done" class="btn small primary" hidden>Done</button>
       </div>
     </section>
+    <section id="pdf-pane" hidden aria-label="PDF reader">
+      <div id="pdf-divider" class="pdf-divider" role="separator" tabindex="0" aria-label="Resize the PDF reader" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50"></div>
+      <div class="split-head">
+        <span id="pdf-title" class="split-path">PDF</span>
+        <span class="spacer"></span>
+        <button id="pdf-close" class="btn small icon-btn ghost" aria-label="Close the PDF reader" title="Close the PDF reader">✕</button>
+      </div>
+      <iframe id="pdf-frame" title="PDF"></iframe>
+    </section>
     <aside id="readpane" hidden aria-label="Note panel">
       <div class="rp-head">
         <span class="rp-title">Note panel</span>

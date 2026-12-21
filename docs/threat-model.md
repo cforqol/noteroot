@@ -524,3 +524,21 @@ loaded only for notes that contain a `d2` block.
   "unauthenticated" when no key is configured; the signing key is used both as
   an HMAC key and as input to the platform snapshot key derivation; restoring a
   platform snapshot checks for an existing file and then renames (not atomic).
+
+## PDF reader pane (#364)
+
+The pane frames a PDF in the app's origin, so what may be framed is limited on
+both sides. The client opens only a same-origin `/n/<notebook>/resources/<64 hex>`
+of the open notebook (`pdfSrc`), also when it comes back from `localStorage`
+(a tampered `nr.pdfPane` record is ignored); `javascript:`, `data:`, other
+origins, other notebooks and app pages are refused. The frame sends no
+referrer. The server serves only `application/pdf` inline from that route as a
+non-HTML type under `nosniff`; every other type (html, svg, script, unknown) is
+a download with a sandbox CSP, so an attachment cannot become a same-origin
+document. The browser's own PDF viewer runs the document. The pane adds no
+script origin and no new CSP source (`frame-src 'self'` already holds); the
+remembered document is the resource path only (not the attachment's name, which
+is note text), is cleared on sign-out, and is restored only once a locked or
+encrypted notebook is open; locking a scope or the notebook closes the pane.
+Protected and encrypted notebooks serve the resource under the same checks as
+any attachment.

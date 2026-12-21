@@ -116,6 +116,8 @@ import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
 import { createD2Renderer } from '/lib/d2-diagrams.js';
 import { createHighlighter } from '/lib/highlight-ui.js';
+import { createPdfPane } from '/lib/pdf-pane-ui.js';
+import { createPdfPrefs } from '/lib/pdf-pane.js';
 import { createKeyManager, LockedError, MIN_LENGTH as PASSPHRASE_MIN } from '/lib/passphrase-lock.js';
 import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
@@ -626,6 +628,7 @@ $("signout")?.addEventListener("click", async () => {
   }
   await dropLocalCopies(null);
   clearDrafts(); // crash pads hold unsaved text in plaintext
+  pdfPrefs.clear();
   resetExclusions();
   await deleteOfflineCache();
   sessionSync.announceSignOut();
@@ -2539,6 +2542,7 @@ function renderRead(n) {
   parts.push(rewriteImageThumbs(n.html || "", slug, { maxWidth: 800, maxHeight: 600 }));
   $("note").innerHTML = parts.join("");
   applyExternalLinkTargets($("note"));
+  pdfPane.decorate($("note"));
   renderMermaid($("note"));
   renderD2($("note"));
   renderCodeHighlighting($("note"));
@@ -2617,6 +2621,30 @@ createHighlighter({
     $("note").scrollTop = top;
   },
   toast: (msg, isError) => toast(msg, isError),
+});
+
+/** Bring back the PDF open in a notebook, once the notebook itself is open: a locked or encrypted one waits for its unlock (#364). */
+async function restorePdfPane(forSlug) {
+  if (forSlug !== slug || pdfPane.isOpen()) return;
+  await refreshNotebookLock();
+  if (forSlug !== slug) return;
+  if (notebookLock.locked && !notebookLock.unlocked) return;
+  if (encryptionState && encryptionState.enabled && encryptionState.locked) return;
+  pdfPane.restore();
+}
+
+// The PDF reader pane (#364): a PDF beside the note, below it on a phone. It and the second pane share the room, so one closes the other.
+const pdfPrefs = createPdfPrefs();
+const pdfPane = createPdfPane({
+  prefs: pdfPrefs,
+  content: $("content"),
+  pane: $("pdf-pane"),
+  frame: $("pdf-frame"),
+  title: $("pdf-title"),
+  closeBtn: $("pdf-close"),
+  divider: $("pdf-divider"),
+  getSlug: () => slug,
+  onOpen: () => { if (splitOpen) setSplitOpen(false); },
 });
 
 // --- read-mode side panel: contents, tags, links -----------------------
@@ -2821,6 +2849,7 @@ function setSplitSaveState(text, state) {
 /** Show or hide the second pane. Hiding it saves what it holds. */
 async function setSplitOpen(on) {
   if (on === splitOpen) return;
+  if (on) pdfPane.close({ forget: false });
   splitOpen = on;
   $("content").classList.toggle("split", on);
   $("split-pane").hidden = !on;
@@ -3609,6 +3638,7 @@ async function loadTree(s) {
     return;
   }
   destroyAllUiPlugins();
+  pdfPane.close({ forget: false }); // the document belongs to the notebook being left
   closeSplitEditor();
   closeSplitPane();
   splitOpen = false;
@@ -3660,7 +3690,8 @@ async function loadTree(s) {
   // Full sidebar refresh: tree already fetched above; these update
   // everything else (lock, trash, plugins, tags, daily notes).
   const lockKnown = refreshNotebookLock();
-  refreshEncryption({ promptIfLocked: true });
+  const encKnown = refreshEncryption({ promptIfLocked: true });
+  Promise.all([lockKnown, encKnown]).then(() => restorePdfPane(s));
   refreshPluginPanels(s);
   syncPlugins(s);
   refreshTrashSection();
@@ -6572,6 +6603,7 @@ async function actionRelock(path, kind) {
   if (!(await confirmLocalDiscard(slug, path, "Locking keeps this out of the browser's offline storage."))) return;
   try {
     await notesApi.relock(slug, path, kind);
+    pdfPane.close({ forget: false }); // a locked scope must not stay on screen
     excludeScope(slug, path, "lock");
     await dropLocalCopies(slug, path);
     // Any session-unlocked paths inside the relocked scope are locked again.
@@ -7089,6 +7121,7 @@ async function promptEncryptionUnlockOnce() {
       // The folder decorations were sealed while the notebook was locked.
       try { decorations = await notesApi.getFolderPrefs(slug); } catch (_) { /* keep what is shown */ }
       await globalRefresh();
+      restorePdfPane(slug);
       return true;
     } catch (e) {
       if (e.status === 429) { toast("Too many wrong attempts; wait a minute.", true); return false; }
@@ -7237,6 +7270,7 @@ async function actionLockEncryption() {
   if (!(await confirmLocalDiscard(slug, "", "Locking keeps this out of the browser's offline storage."))) return;
   await guarded(async () => {
     encryptionState = await notesApi.lockEncryption(slug);
+    pdfPane.close({ forget: false });
     excludeScope(slug, "", "encryption");
     await dropLocalCopies(slug);
     syncEncryptionSettings();
@@ -7363,6 +7397,7 @@ async function lockNotebook() {
   if (!slug) return;
   await actionLock({ path: "", isDir: true }, "notebook");
   await refreshNotebookLock();
+  if (notebookLock.locked && !notebookLock.unlocked) pdfPane.close({ forget: false });
 }
 
 async function relockNotebook() {
@@ -7380,6 +7415,7 @@ async function unlockNotebook() {
   // only a full refreshTree() (inside globalRefresh) does.
   await globalRefresh();
   await openHomepage();
+  restorePdfPane(slug);
   return true;
 }
 

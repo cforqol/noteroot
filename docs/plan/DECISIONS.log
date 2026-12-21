@@ -29,3 +29,4 @@
 2026-12-20T00:00Z build (#356): optional passphrase lock (PBKDF2 600000, resumable switches, forgot = wipe) (0.7.0+3).
 2026-12-20T00:00Z build (#362): ==text== highlights, data-sl source lines, reader popover (0.7.0+4). Comments (#363) stay open.
 2026-12-20T00:00Z release health (#369): 0.6.0 healthy (CI, govulncheck, npm audit), closed.
+2026-12-20T00:00Z build (#364): PDF reader pane beside the note (below on phones), divider, per-browser memory, exclusive with the second pane; EPUB left as a follow-up (0.7.0+5).

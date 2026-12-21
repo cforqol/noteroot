@@ -1615,3 +1615,23 @@ mark { background: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px;
 #note mark { cursor: pointer; }
 .hl-pop { position: fixed; z-index: 60; display: flex; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
 .hl-pop[hidden] { display: none; }
+
+/* --- PDF reader pane (#364) ---------------------------------------------- */
+/* A PDF beside the note, below it on a phone. The grid tracks come from the
+   script (the divider changes them); this places the pieces. */
+#pdf-pane {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative;
+  background: var(--surface);
+}
+#content.pdf-on { display: grid; }
+#content.pdf-on > #note-bar { grid-column: 1; grid-row: 1; min-width: 0; flex-wrap: wrap; }
+#content.pdf-on > #note-bar .split-path { flex: 1 1 4em; min-width: 0; }
+#content.pdf-on > #note, #content.pdf-on > #editor { grid-column: 1; grid-row: 2; min-width: 0; min-height: 0; }
+#content.pdf-on[data-pdf-layout="side"] > #pdf-pane { grid-column: 2; grid-row: 1 / span 2; border-left: 1px solid var(--line); }
+#content.pdf-on[data-pdf-layout="stack"] > #pdf-pane { grid-column: 1; grid-row: 3; border-top: 1px solid var(--line); }
+#pdf-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--bg); }
+.pdf-divider { position: absolute; z-index: 5; background: transparent; touch-action: none; }
+.pdf-divider:hover, .pdf-divider:focus-visible { background: var(--accent-soft); outline: none; }
+#content[data-pdf-layout="side"] .pdf-divider { left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; }
+#content[data-pdf-layout="stack"] .pdf-divider { top: 0; left: 0; right: 0; height: 14px; cursor: row-resize; }
+.embed-pdf-open { margin: 0 0 1em; }

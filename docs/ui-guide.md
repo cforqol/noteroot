@@ -357,6 +357,26 @@ the frame itself ever fails to render (e.g. a browser or proxy that blocks
 even same-origin framing). **Epub** links render as a small icon-and-name
 row instead of an embed; there is no in-browser reader for them yet.
 
+**PDF reader pane (#364).** Each PDF embed in the note panel has an **Open
+beside note** button. It opens the document in a reader pane (`#pdf-pane`):
+on a screen wider than 720 px the PDF sits to the right of the note, on a
+phone it sits below it. The note stays readable and editable while the PDF is
+open. The divider (`#pdf-divider`, `role="separator"`) is dragged with a
+pointer or moved 5 % at a time with the arrow keys (left/right side by side,
+up/down stacked); the PDF takes 20 % to 80 % of the area. The divider position
+is remembered per browser, and so is the open document per notebook (its path,
+not its name): it returns when the notebook is opened again and is open (a
+locked or encrypted notebook brings it back after the unlock), until the ✕
+closes it or you sign out. Locking a scope or the notebook closes the pane.
+Home and End on the divider give the PDF its smallest and largest share. The second
+pane and the reader share the room: opening one closes the other. Only the
+notebook's own attachment URLs (`/n/<notebook>/resources/<sha>`) can be shown;
+the frame carries no referrer, and the server serves a PDF as a passive
+`application/pdf` (any other type is a download), so a document cannot run
+script in the app. The same notebook rules apply as for any attachment
+(protected and encrypted notebooks need their sign-in or password). Covered by
+`web/e2e/pdf-pane.spec.js`. EPUB is a follow-up.
+
 **Manager**: Settings → *Attachments* → **Open manager…** lists every
 committed attachment as a scrollable, full-width row (not a fixed-width card
 grid, so long filenames no longer get clipped), 50 rows per page. Each row

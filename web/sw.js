@@ -91,6 +91,8 @@ const STATIC_ASSETS = [
   "/lib/exclusion-sync.js",
   "/lib/session-sync.js",
   "/lib/panels.js",
+  "/lib/pdf-pane-ui.js",
+  "/lib/pdf-pane.js",
   "/lib/paste.js",
   "/lib/plugin-registry.js",
   "/lib/prefs.js",
