@@ -56,7 +56,7 @@ func newLocalEnv(t *testing.T) *localEnv {
 			t.Fatal(err)
 		}
 	}
-	put(filepath.Join(nb.Layout.Vault(), "subdir", "b.md"), "# b")
+	put(filepath.Join(nb.Layout.Vault(), "sub dir", "my note é.md"), "# b")
 	put(filepath.Join(nb.Layout.Trash(), "old.md"), "# old")
 	put(filepath.Join(nb.Layout.Trash(), "old.md.json"), `{"name":"old.md"}`)
 	sum := sha256.Sum256([]byte("picture"))
@@ -129,7 +129,7 @@ func TestToExternal_planCountsWhatWouldMoveAndWritesNothing(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("%d %v", code, resp)
 	}
-	// index.md, note.md, subdir/b.md, trash note and record, one attachment
+	// index.md, note.md, "sub dir/my note é.md", trash note and record, one attachment
 	if resp["objects"] != float64(6) || resp["bytes"] != float64(len("# Test SECRET-TITLE")+3+5+len(`{"name":"old.md"}`)+7+7) {
 		t.Fatalf("%v", resp)
 	}
@@ -168,7 +168,7 @@ func TestToExternal_startCopiesVerifiesAndQueuesTheSwitchWithoutTouchingTheSourc
 	if got := e.object(t, m.DstID+"/work/vault/index.md"); got != "# Test SECRET-TITLE" {
 		t.Fatalf("note %q", got)
 	}
-	if got := e.object(t, m.DstID+"/work/vault/subdir/b.md"); got != "# b" {
+	if got := e.object(t, m.DstID+"/work/vault/sub%20dir/my%20note%20%C3%A9.md"); got != "# b" {
 		t.Fatalf("folder note %q", got)
 	}
 	if got := e.object(t, m.DstID+"/work/trash/old.md"); got != "# old" {
@@ -455,7 +455,7 @@ func TestToExternal_aKilledRunResumesAtStartWithoutCopyingAgain(t *testing.T) {
 func TestToExternal_aFailingDestinationStopsTheRunAndStartResumesIt(t *testing.T) {
 	e := newLocalEnv(t)
 	e.s3.Inject = func(r *http.Request) int {
-		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "b.md") {
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, ".md") && strings.Contains(r.URL.Path, "sub%20dir/") {
 			return 500
 		}
 		return 0
@@ -480,14 +480,14 @@ func TestToExternal_aFailingDestinationStopsTheRunAndStartResumesIt(t *testing.T
 		t.Fatalf("%d %v", code, resp)
 	}
 	m := e.wait(t, storecfg.MigrationComplete)
-	if got := e.object(t, m.DstID+"/work/vault/subdir/b.md"); got != "# b" {
+	if got := e.object(t, m.DstID+"/work/vault/sub%20dir/my%20note%20%C3%A9.md"); got != "# b" {
 		t.Fatalf("%q", got)
 	}
 }
 
 func TestToExternal_aSourceFileRemovedMidCopyFailsTheRunAndTheResumeSkipsIt(t *testing.T) {
 	e := newLocalEnv(t)
-	gone := filepath.Join(e.nb.Layout.Vault(), "subdir", "b.md")
+	gone := filepath.Join(e.nb.Layout.Vault(), "sub dir", "my note é.md")
 	e.srv.migr.hook = func(n int64) error {
 		if n == 1 {
 			return os.Remove(gone)
@@ -504,7 +504,7 @@ func TestToExternal_aSourceFileRemovedMidCopyFailsTheRunAndTheResumeSkipsIt(t *t
 		t.Fatal(code)
 	}
 	m := e.wait(t, storecfg.MigrationComplete)
-	if _, ok := e.s3.Object(m.DstID + "/work/vault/subdir/b.md"); ok {
+	if _, ok := e.s3.Object(m.DstID + "/work/vault/sub%20dir/my%20note%20%C3%A9.md"); ok {
 		t.Fatal("a removed note was copied")
 	}
 	e.object(t, m.DstID+"/work/vault/index.md")

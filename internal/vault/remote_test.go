@@ -455,3 +455,29 @@ func err2s(b []byte, err error) string {
 	}
 	return string(b)
 }
+
+// #370: a note path with spaces, unicode, "%" and reserved characters is
+// stored by the S3 server under exactly its vault-path key and reads back
+// from a fresh local copy.
+func TestRemote_againstFakeS3NotesWithSpacesAndUnicodeKeepTheirExactKey(t *testing.T) {
+	f := objstoretest.NewFakeS3("bkt")
+	t.Cleanup(f.Close)
+	st := newFakeS3Store(t, f)
+	ks := testKeys(t)
+	v := Open(t.TempDir()).WithRemote(context.Background(), &Remote{Store: st, Keys: ks})
+	for _, rel := range []string{"sub dir/my note.md", "ünï/é 100%.md", "x#y?z+w.md", "a%20b.md"} {
+		if _, err := v.Write(rel, []byte("body "+rel), WriteOpts{}); err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		key, _ := ks.VaultPath(rel)
+		if got, ok := f.Object(key); !ok || string(got) != "body "+rel {
+			t.Errorf("%s not stored as %s: %q", rel, key, f.Keys())
+		}
+		if got := remoteBytes(t, st, key); string(got) != "body "+rel {
+			t.Errorf("%s reads %q", rel, got)
+		}
+	}
+	if got := len(remoteKeys(t, st, ks)); got != 4 {
+		t.Errorf("listing has %d keys, want 4: %q", got, f.Keys())
+	}
+}

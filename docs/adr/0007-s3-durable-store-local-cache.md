@@ -330,10 +330,49 @@ file is compared by size and hash with the store's copy first, vault notes and
 record deletions in git). Nothing is ever deleted from the object store.
 Attachments follow today's behaviour: with S3 configured, new attachments
 already go to object storage, so declining the move concerns the notes only
-(the ticket's acceptance criterion is reworded accordingly). Known
-limit: notes whose path has a space or a non-ASCII character do not verify on a
-real S3 backend until #370 is fixed; the move then stops safely with reason
-`verify`.
+(the ticket's acceptance criterion is reworded accordingly).
+
+## Decisions for #370 (object names are the keys, exactly)
+
+The S3 client used to put the key into the request URL unescaped, so a key
+with a percent escape (`my%20note.md`, from `Keyspace.VaultPath`) was decoded
+once by the server and stored as `my note.md`; listing returned the decoded
+name and Head/List disagreed (migration and reconcile failed with reason
+`verify` for notes with a space or a non-ASCII character). Now every key is
+escaped for the URL path (`escapeKey` in `internal/resources/s3.go`: every
+byte outside `A-Za-z0-9-_.~` is `%XX`-encoded, `/` is kept), in both
+addressing styles; the presigned and the signed (PUT) canonical URI is that
+same escaped path, so the server stores the object under the key byte for
+byte. Nothing else builds object URLs and listing returns the `<Key>` text
+unchanged.
+
+**Legacy objects.** Notes written in S3 mode before the fix sit under the
+decoded name. The adapter (`internal/objstore/s3`) reads them through a
+fallback with two conditions. The key must contain a percent escape and decode
+to a different, valid key D. And D must not itself be a key the current scheme
+could have produced: per path segment, `u = PathUnescape(seg)` and the segment
+is current-scheme-shaped iff `PathEscape(u) == seg`; the fallback applies only
+if at least one segment of D is not. This matters because `a b.md` has key
+`vault/a%20b.md` and `a%20b.md` has key `vault/a%2520b.md`, whose decoded name
+`a%20b.md` is the exact key of the other note: without the second condition
+deleting, overwriting or reading one note would hit the other (QA/security
+finding, data loss). When D is current-scheme-shaped there is no fallback at
+all (no read, no put-time delete, no delete-time delete). Where it applies:
+Get/Head that find no exact object try D; Put writes the exact key and then
+deletes D; Delete removes both so a deleted note cannot come back through the
+fallback. The delete of D is best effort and logged without the key: after the
+exact write or delete succeeded, a failure there does not fail the call, and a
+failed rewrite never loses the only copy. Cost: one extra request for a miss,
+a trailing DELETE per Put or Delete of such a key, nothing for other keys.
+List is not remapped: a legacy object is listed under its decoded name until
+its note is next written or deleted, and reading it through its exact key still
+works. PutIfAbsent does not look at, or retire, the legacy name.
+
+**Residual edge.** An old-scheme object of a note whose name contains a literal
+`%` (for example `100%.md`, key `100%25.md`) was stored under a decoded name
+that is itself current-scheme-shaped or looks like another note's key, so it is
+not reachable by the fallback: it stays listed under its decoded name and needs
+a manual rename or re-save. This is the price of never aliasing two notes.
 
 ## Open points
 

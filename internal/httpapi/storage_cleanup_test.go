@@ -109,7 +109,7 @@ func TestCleanup_statusReportsUnreadableDirectoriesWithoutAPath(t *testing.T) {
 
 func TestCleanup_equalCopiesAreRemovedTheOfferEndsAndNothingElseChanges(t *testing.T) {
 	e := cleanupEnv(t)
-	note := filepath.Join(e.nb.Layout.Vault(), "subdir", "b.md")
+	note := filepath.Join(e.nb.Layout.Vault(), "sub dir", "my note é.md")
 	trash := filepath.Join(e.nb.Layout.Trash(), "old.md")
 	e.writes.Store(0)
 	code, resp := e.post(t, cleanupPath, `{"confirm":true}`)
