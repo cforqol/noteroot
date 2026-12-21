@@ -312,6 +312,17 @@ works in both the plain and Vim editors):
   OS file) carries only a generic placeholder name (`image`/`image.png`);
   the editor recovers the source's real filename from the page's `<img>`
   tag and uploads under that name instead.
+- **Draw…** (#354) — a freehand drawing pad. Pen and eraser, seven colours,
+  three line sizes, **Undo** and **Redo** (buttons, `Ctrl/⌘+Z`, with
+  `Shift` for redo) and **Clear** (which Redo takes back). It works with a
+  mouse, a finger or a pen (pointer events, `touch-action: none`, so the
+  page does not scroll while drawing) and the sheet fits a phone screen
+  (4:3, at most 800 px wide). **Insert** saves the picture as a PNG
+  (`drawing-YYYYMMDD-HHMMSS.png`) through the normal upload and puts
+  `![drawing-….png](/n/<notebook>/resources/<sha>)` at the cursor; an empty
+  sheet is refused. No SVG is ever stored. A saved drawing is a plain image
+  attachment: it cannot be re-opened in the pad yet. Covered by
+  `web/e2e/drawing.spec.js`.
 - **Insert link (URL)…** — a validated link: `http`, `https`, `mailto` or a
   relative path (`/n/…`, `../x.md`, `#anchor`). `javascript:`/`data:` URLs are
   rejected. The dialog previews the exact markdown as you type; spaces and

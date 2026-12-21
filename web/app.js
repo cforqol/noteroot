@@ -118,6 +118,7 @@ import { createD2Renderer } from '/lib/d2-diagrams.js';
 import { createHighlighter } from '/lib/highlight-ui.js';
 import { createPdfPane } from '/lib/pdf-pane-ui.js';
 import { createPdfPrefs } from '/lib/pdf-pane.js';
+import { drawDialog } from '/lib/drawing-ui.js';
 import { createKeyManager, LockedError, MIN_LENGTH as PASSPHRASE_MIN } from '/lib/passphrase-lock.js';
 import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
@@ -5365,6 +5366,12 @@ $("attachbtn")?.addEventListener("click", (e) => {
   const r = e.currentTarget.getBoundingClientRect();
   showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 160), [
     { label: "Upload file…", onSelect: () => $("attach-file")?.click() },
+    { label: "Draw…", onSelect: async () => {
+      const f = await drawDialog();
+      if (!f) { refocusVim(); return; }
+      if (!editing) { toast("The editor was closed, so the drawing was not inserted.", true); return; }
+      handleFileUpload(f);
+    } },
     { label: "Attach existing resource…", onSelect: () => openAttachmentsModal() },
     { label: "Insert link (URL)…", onSelect: () => attachUrlDialog() },
     { label: "Link to note…", onSelect: () => attachNoteDialog() },

@@ -63,6 +63,8 @@ const STATIC_ASSETS = [
   "/lib/blocked-images.js",
   "/lib/cache-seal.js",
   "/lib/d2-diagrams.js",
+  "/lib/drawing-ui.js",
+  "/lib/drawing.js",
   "/lib/device-codec.js",
   "/lib/error-log.js",
   "/lib/expiry.js",

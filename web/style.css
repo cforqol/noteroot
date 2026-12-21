@@ -1635,3 +1635,17 @@ mark { background: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px;
 #content[data-pdf-layout="side"] .pdf-divider { left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; }
 #content[data-pdf-layout="stack"] .pdf-divider { top: 0; left: 0; right: 0; height: 14px; cursor: row-resize; }
 .embed-pdf-open { margin: 0 0 1em; }
+
+/* --- Freehand drawing pad (#354) ----------------------------------------- */
+.draw-pad { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.draw-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.draw-bar button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); outline: 2px solid var(--accent); outline-offset: -2px; }
+.draw-swatch { width: 28px; height: 28px; min-width: 28px; padding: 0; border: 1px solid var(--line-strong); border-radius: 50%; cursor: pointer; }
+.draw-swatch[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: 1px; }
+.draw-size { display: inline-flex; align-items: center; justify-content: center; width: 32px; }
+.draw-dot { display: block; border-radius: 50%; background: currentColor; }
+.draw-canvas {
+  display: block; width: 100%; height: auto; max-width: 100%; background: #fff;
+  border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: crosshair;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}

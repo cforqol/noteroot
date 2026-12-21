@@ -542,3 +542,17 @@ is note text), is cleared on sign-out, and is restored only once a locked or
 encrypted notebook is open; locking a scope or the notebook closes the pane.
 Protected and encrypted notebooks serve the resource under the same checks as
 any attachment.
+
+## Freehand drawing (#354)
+
+The pad draws on a canvas in the page and hands the browser's own PNG encoding
+(`canvas.toBlob('image/png')`) to the existing upload, so it adds no server
+route and no new parser. The resource policy still decides what is stored: the
+file is `image/png`, SVG stays refused, and the size limits apply as for any
+upload. Strokes are numbers only (colour and size are picked from fixed lists;
+anything else falls back), they are capped (2000 strokes, 5000 points each),
+and nothing is kept in `localStorage` or sent anywhere before the user presses
+Insert. An unsaved drawing is lost on cancel; it is not written to the crash
+pads. After Insert a drawing is uploaded like any image, so it goes to Slink when
+that integration is on for images.
+

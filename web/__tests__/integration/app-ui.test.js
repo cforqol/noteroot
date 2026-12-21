@@ -850,10 +850,10 @@ describe('attach', () => {
 
     const items = await openAttachMenu();
     expect(items.map((b) => b.textContent)).toEqual([
-      'Upload file…', 'Attach existing resource…', 'Insert link (URL)…', 'Link to note…',
+      'Upload file…', 'Draw…', 'Attach existing resource…', 'Insert link (URL)…', 'Link to note…',
     ]);
 
-    items[2].click();
+    items[3].click();
     await until(() => q('.dialog form'), 'url dialog');
     setField('url', 'javascript:alert(1)');
     submitOpenDialog();
@@ -873,7 +873,7 @@ describe('attach', () => {
   test('the note picker filters, resolves and inserts a wikilink', async () => {
     await openEditor();
     const items = await openAttachMenu();
-    items[3].click();
+    items[4].click();
     await until(() => q('.attach-note-list'), 'note dialog');
 
     // The tree at this point holds welcome.md and fresh-start.md (the
@@ -909,9 +909,9 @@ describe('attach', () => {
     await openEditor();
     const items = await openAttachMenu();
     expect(items.map((b) => b.textContent)).toEqual([
-      'Upload file…', 'Attach existing resource…', 'Insert link (URL)…', 'Link to note…',
+      'Upload file…', 'Draw…', 'Attach existing resource…', 'Insert link (URL)…', 'Link to note…',
     ]);
-    items[1].click(); // opens the attachments manager modal
+    items[2].click(); // opens the attachments manager modal
     await until(() => !$('attachments-modal').hidden, 'attachments modal open');
     await until(() => qa('#attachments-grid .attach-row').length === 2, 'rows loaded');
 
