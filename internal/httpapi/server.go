@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"noteroot/internal/config"
@@ -97,6 +98,12 @@ type Server struct {
 	reconcileGrace time.Duration
 	// notesRemote is the object store of the S3-primary note mode (#251).
 	notesRemote notesRemote
+	// notesFresh is set when a fresh install chose the object store at start
+	// (#358): cfg is a value read without a lock, so the decision taken after
+	// Load is an atomic flag beside it.
+	notesFresh atomic.Bool
+	// askCache holds the expensive part of the ask state of the storage mode.
+	askCache askCache
 	// migr is the recorded migration to a new store location (#253).
 	migr migrationRun
 	// storeHealth is the read-only switch of the notes store (#231).
@@ -170,6 +177,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		breakerCooldown = notebooks.DefaultBreakerCooldown
 	}
 	s.breakers = notebooks.NewBreakers(cfg.BreakerThreshold, breakerCooldown)
+	s.initStorageMode() // before anything asks where the notes live
 
 	mux := http.NewServeMux()
 	authMW := s.authMiddleware()
@@ -214,6 +222,12 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/storage/change", auth(s.storageChangeStatus))
 	mux.Handle("POST /api/v1/storage/change", mutating(s.checkStorageChange))
 	mux.Handle("DELETE /api/v1/storage/change", mutating(s.cancelStorageChange))
+	mux.Handle("GET /api/v1/storage/mode", auth(s.storageModeStatus))
+	mux.Handle("POST /api/v1/storage/to-external/plan", mutating(s.toExternalPlan))
+	mux.Handle("POST /api/v1/storage/to-external/start", mutating(s.toExternalStart))
+	mux.Handle("POST /api/v1/storage/to-external/decline", mutating(s.toExternalDecline))
+	mux.Handle("POST /api/v1/storage/cleanup", mutating(s.cleanupRun))
+	mux.Handle("POST /api/v1/storage/cleanup/decline", mutating(s.cleanupDecline))
 	mux.Handle("POST /api/v1/storage/change/confirm", mutating(s.confirmStorageChange))
 	mux.Handle("GET /api/v1/user/sidebar", auth(s.getUserSidebar))
 	mux.Handle("PUT /api/v1/user/sidebar", mutating(s.putUserSidebar))

@@ -26,7 +26,7 @@ type notesRemote struct {
 // S3 is configured and the opt-in is set. Otherwise no note ever causes an
 // object-store call.
 func (s *Server) noteRemoteEnabled() bool {
-	return s.cfg.S3Notes && s.cfg.S3Enabled()
+	return (s.cfg.S3Notes || s.notesFresh.Load()) && s.cfg.S3Enabled()
 }
 
 // remoteStore returns the store and its id after the start check. The

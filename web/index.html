@@ -838,6 +838,21 @@
           <p class="help-text"><strong>Upload limit:</strong> a server-wide cap, applied to each notebook separately. It is not set here: put
             <code>NOTEROOT_QUOTA_BYTES=1073741824</code> (1 GiB; <code>0</code> or unset means no limit) in the server's environment — for Docker,
             the <code>environment:</code> list in <code>deploy/compose.yaml</code> — and restart noteroot. Once a notebook is full, uploads are refused.</p>
+          <h4 class="settings-subheading settings-subheading--spaced">Notes in object storage</h4>
+          <p id="sl-status" class="help-text" role="status"></p>
+          <div class="setting"><button id="sl-plan" class="btn" type="button" hidden>Review the move</button></div>
+          <p id="sl-plan-text" class="help-text" role="status"></p>
+          <div class="setting"><button id="sl-start" class="btn primary" type="button" hidden>Copy the notes now</button></div>
+          <div id="sl-progress" hidden>
+            <progress id="sl-bar" max="100" value="0" aria-label="Copy progress"></progress>
+            <p id="sl-progress-text" class="help-text" role="status"></p>
+            <button id="sl-resume" class="btn" type="button" hidden>Resume the copy</button>
+          </div>
+          <div id="sl-cleanup" hidden>
+            <p id="sl-cleanup-text" class="help-text"></p>
+            <button id="sl-cleanup-run" class="btn" type="button" hidden>Remove the local attachment copies</button>
+            <button id="sl-cleanup-keep" class="btn ghost" type="button">Keep them</button>
+          </div>
           <h4 class="settings-subheading settings-subheading--spaced">Object storage location</h4>
           <p class="help-text">Point NoteRoot at another S3 location. Checking only reads it. Nothing changes until you pick start fresh or attach, and then only after a restart; the previous location is never touched or deleted. Credentials stay in the server's environment.</p>
           <div id="storage-change-pending" class="help-text" hidden></div>

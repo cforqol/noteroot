@@ -106,6 +106,7 @@ const STATIC_ASSETS = [
   "/lib/stats.js",
   "/lib/storage-capabilities.js",
   "/lib/storage-change.js",
+  "/lib/storage-local.js",
   "/lib/storage-status.js",
   "/lib/sw-update.js",
   "/lib/sync-engine.js",

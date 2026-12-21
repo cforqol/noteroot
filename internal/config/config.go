@@ -90,6 +90,12 @@ type Config struct {
 	// holds attachments and backups only, so an upgrade never changes where
 	// notes are written.
 	S3Notes bool
+	// DataLocal is set when storage-mode.json says the notes live on this
+	// server's disks (#359); it is the owner's explicit choice, so the
+	// environment cannot turn S3Notes back on.
+	DataLocal bool
+	// modeOverrides is set when the mode file contradicts NOTEROOT_S3_NOTES.
+	modeOverrides bool
 	// S3FailAfter, S3RecoverAfter and S3ProbeSeconds tune the read-only
 	// switch of the notes store (#231): consecutive failed calls that make
 	// notes read-only, consecutive successes that bring writes back, and the
@@ -467,6 +473,15 @@ func applyStorageChoice(c *Config) error {
 	if ok {
 		c.S3Endpoint, c.S3Bucket, c.S3Region, c.S3PathStyle = loc.Endpoint, loc.Bucket, loc.Region, loc.PathStyle
 	}
+	mode, ok, err := storecfg.ReadMode(c.DataDir)
+	if err != nil {
+		return fmt.Errorf("storage mode file: %w", err)
+	}
+	if ok && mode.Mode != "" {
+		want := mode.Mode == storecfg.ModeExternal
+		c.modeOverrides = c.S3Notes != want && os.Getenv("NOTEROOT_S3_NOTES") != ""
+		c.S3Notes, c.DataLocal = want, !want
+	}
 	return nil
 }
 
@@ -488,6 +503,10 @@ func (c Config) Warnings() []string {
 			"requests whose Host is not localhost, a loopback address or the listen host get 421; "+
 			"if you reach noteroot by a hostname (nas.local:8080) or a proxy forwards the Host header, "+
 			"set NOTEROOT_PUBLIC_ORIGIN or add the name to NOTEROOT_ALLOWED_HOSTS")
+	}
+	if c.modeOverrides {
+		out = append(out, "NOTEROOT_S3_NOTES disagrees with "+storecfg.ModeFile+", which wins; "+
+			"unset NOTEROOT_S3_NOTES to match what the file says")
 	}
 	return out
 }

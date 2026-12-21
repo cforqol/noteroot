@@ -229,9 +229,16 @@ func BuildPlan(ctx context.Context, d Deps, srcID string) (Plan, error) {
 // Start records a new migration (state running) and returns it. The caller
 // has checked that the destination is empty.
 func Start(d Deps, dest storecfg.Location, srcID, dstID string, p Plan) (storecfg.Migration, error) {
+	return StartKind(d, "", nil, dest, srcID, dstID, p)
+}
+
+// StartKind is Start for a migration of a direction (storecfg.KindToExternal
+// and KindToLocal): the kind and the notebook slugs it is limited to are in
+// the first record, so a resume after a kill rebuilds the same view.
+func StartKind(d Deps, kind string, books []string, dest storecfg.Location, srcID, dstID string, p Plan) (storecfg.Migration, error) {
 	d = d.defaults()
 	m := storecfg.Migration{
-		Dest: dest, SrcID: srcID, DstID: dstID, Units: p.Units,
+		Kind: kind, Books: books, Dest: dest, SrcID: srcID, DstID: dstID, Units: p.Units,
 		TotalObjects: p.Objects, TotalBytes: p.Bytes,
 		State: storecfg.MigrationRunning, StartedAt: d.Now().UTC(),
 	}
@@ -618,5 +625,9 @@ func (d Deps) finalize(ctx context.Context, m *storecfg.Migration) error {
 	default:
 		return ErrVerify // someone else's marker is in the destination
 	}
-	return storecfg.WritePending(d.Dir, storecfg.Pending{Location: m.Dest, StoreID: m.DstID, Choice: storecfg.ChoiceMigrate})
+	p := storecfg.Pending{Location: m.Dest, StoreID: m.DstID, Choice: storecfg.ChoiceMigrate}
+	if m.Kind == storecfg.KindToExternal {
+		p.Notes = storecfg.ModeExternal // the notes live in the store from the next start
+	}
+	return storecfg.WritePending(d.Dir, p)
 }

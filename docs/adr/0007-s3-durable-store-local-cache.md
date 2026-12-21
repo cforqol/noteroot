@@ -313,6 +313,28 @@ Plain notebooks leak vault paths in commit messages and the tree to the bucket o
 
 `platform.db` holds secrets, so snapshots are never stored in plain text. The server-held key is derived (HKDF-SHA256, label `noteroot platform.db snapshot v1`) from `NOTEROOT_BACKUP_SIGNING_KEY`; no new key to manage, but snapshots need S3 and that key. Rotating the signing key makes old snapshots unreadable: restore logs a hint and reports `no_valid_snapshot`. Keep the old key or accept losing the secrets.
 
+## Decisions for #358 (local disk to object storage)
+
+Owner decision (#105): reuse the #253 migration with the local disk as the
+source. The source is a read-only view of the notebooks (`storemigrate.LocalStore`),
+so verification, resume and the write pause are the same code. Notes, trash and
+attachments are copied; git bundles, the platform snapshot and the indexes are
+regenerated from what stays on the disk; folder prefs and collections stay local
+(follow-up). The owner is asked once when object storage is configured and notes
+are on the disk; "keep them here" is remembered (`declinedAt`) and nothing
+changes, the move stays available in Settings. A fresh install (no notes) with
+object storage configured and a passing connection test uses it from the start.
+After the verified switch the owner may remove the local attachment copies; each
+file is compared by size and hash with the store's copy first, vault notes and
+`.git` stay (they are the cache of the durable store, and deleting them would
+record deletions in git). Nothing is ever deleted from the object store.
+Attachments follow today's behaviour: with S3 configured, new attachments
+already go to object storage, so declining the move concerns the notes only
+(the ticket's acceptance criterion is reworded accordingly). Known
+limit: notes whose path has a space or a non-ASCII character do not verify on a
+real S3 backend until #370 is fixed; the move then stops safely with reason
+`verify`.
+
 ## Open points
 
 - Defaults for N, M and the backoff, to be tuned in #231.

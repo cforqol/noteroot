@@ -543,6 +543,35 @@ encrypted notebook is open; locking a scope or the notebook closes the pane.
 Protected and encrypted notebooks serve the resource under the same checks as
 any attachment.
 
+## Moving notes to object storage (#358)
+
+The move reads the notebooks' files and writes them to the configured object
+store with the server's own credentials, so it adds no new network peer and no
+new credential. Only the owner's authenticated, CSRF-protected requests start it
+(`confirm` is required), the plan and the progress carry counts and reason codes
+only (no key, endpoint or bucket), and writes answer 423 while it runs so the
+copy cannot drift. Every object is read back and compared by size and sha256
+before the switch is queued; the source is never modified. Encrypted notebooks
+are copied as the ciphertext they already are (never decrypted, no key needed).
+The local cleanup removes only regular attachment files under a notebook's
+resource directory, rebuilds each path from a validated 64-hex name, never
+follows a symlink, and unlinks a file only when the store's copy has the same
+size and both sides hash equal (sealed files of encrypted notebooks never hash
+to their name, so the name is not the test); the object store is never written
+by it. A symlink planted in the notebook directory is skipped by the source view
+and the cleanup. A FIFO or other special file put where an attachment is
+expected cannot block a read: the files are opened non-blocking and only a
+regular file that is still the one checked is read. The fresh-install rule
+fails closed: a vault that cannot be read counts as having notes, so the notes
+are never sent to the object store on the strength of a failed read. Cancelling
+a move leaves the notes already copied in the bucket; NoteRoot never deletes
+from the object store, so the owner removes them there if unwanted. The cheap
+checks behind the ask state of `GET /api/v1/storage/mode` (the walk of the
+notebooks and the request to the store) are cached for about 15 seconds so a
+polling page cannot make the server walk the disks and call the store on
+every request. "Keep them here" and the fresh-install rule are recorded in
+`storage-mode.json` (0600), which holds no secret.
+
 ## Freehand drawing (#354)
 
 The pad draws on a canvas in the page and hands the browser's own PNG encoding

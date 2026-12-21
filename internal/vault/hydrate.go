@@ -31,6 +31,14 @@ type HydrateResult struct {
 
 var opaqueObject = regexp.MustCompile(`^([0-9a-f]{2})/([0-9a-f]{32})$`)
 
+// IsOpaqueObject reports whether rel, a vault-relative path, is the file of a
+// note of the opaque layout: <ab>/<id> with id starting with ab. It is the
+// shape Hydrate restores; whoever copies a vault by file must use the same one.
+func IsOpaqueObject(rel string) bool {
+	m := opaqueObject.FindStringSubmatch(rel)
+	return m != nil && strings.HasPrefix(m[2], m[1])
+}
+
 // cacheWrite stores fetched bytes in the cache atomically: a temp file in
 // the target directory, then a rename. No failure leaves a partial file that
 // looks valid.
@@ -111,7 +119,7 @@ func (v *Vault) Hydrate() (HydrateResult, error) {
 			report(slog.LevelWarn, "vault: hydrate skipped an object with an unusable key")
 			return nil
 		}
-		if m := opaqueObject.FindStringSubmatch(rel); m != nil && strings.HasPrefix(m[2], m[1]) {
+		if IsOpaqueObject(rel) {
 			res.Opaque = true
 			// The layout is marked before the first object lands, so a run that
 			// stops halfway still leaves an opaque notebook, never a plain

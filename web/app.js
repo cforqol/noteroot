@@ -75,6 +75,7 @@ import {
   checkStorageChange, confirmStorageChange, readStorageChange, cancelStorageChange,
   renderChangeOptions,
 } from '/lib/storage-change.js';
+import { createStoragePanel, askToMove } from '/lib/storage-local.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -8468,6 +8469,18 @@ $("sc-cancel")?.addEventListener("click", async () => {
 
 refreshStorageChangePending();
 
+// Notes on the disk or in object storage (#358): status, plan, progress, cleanup.
+const storagePanel = createStoragePanel({
+  status: $("sl-status"), planBtn: $("sl-plan"), planText: $("sl-plan-text"), start: $("sl-start"),
+  progress: $("sl-progress"), bar: $("sl-bar"), progressText: $("sl-progress-text"), resume: $("sl-resume"),
+  cleanup: $("sl-cleanup"), cleanupText: $("sl-cleanup-text"), cleanupRun: $("sl-cleanup-run"), cleanupKeep: $("sl-cleanup-keep"),
+}, { toast: (m, e) => toast(m, e) });
+storagePanel.refresh().then((m) => askToMove(m, formDialog)).then((review) => {
+  if (!review) return;
+  openSettingsModal("set-server");
+  storagePanel.plan();
+}).catch(() => {});
+
 function humanBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "—";
   if (n < 1024) return `${n} B`;
@@ -8520,6 +8533,7 @@ function meterFor(used, quota) {
 
 function openSettingsModal(section) {
   $("settings-modal").hidden = false;
+  storagePanel.refresh();
   syncSettingsForm();
   if (section) focusSettingsSection(section);
 }

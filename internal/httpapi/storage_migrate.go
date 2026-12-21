@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"noteroot/internal/objstore"
 	"noteroot/internal/storecfg"
@@ -29,6 +30,10 @@ const (
 type migrationRun struct {
 	mu     sync.Mutex
 	active atomic.Bool
+	// sleep and hook are for tests: the retry wait of the copy and a "kill"
+	// after each verified object.
+	sleep  func(context.Context, time.Duration) error
+	hook   func(verified int64) error
 	cancel context.CancelFunc
 	done   chan struct{}
 	m      storecfg.Migration
@@ -43,6 +48,9 @@ func migrationProgress(m storecfg.Migration) map[string]any {
 	}
 	if m.Reason != "" {
 		out["reason"] = m.Reason
+	}
+	if m.Kind != "" {
+		out["kind"] = m.Kind
 	}
 	return out
 }
@@ -151,10 +159,20 @@ func (s *Server) launchMigration(m storecfg.Migration) error {
 		s.failMigration(m, "not_configured")
 		return errors.New("object storage is not configured")
 	}
-	src, err := s.openOffsiteStore()
-	if err != nil {
-		s.failMigration(m, "unavailable")
-		return err
+	var src objstore.Store
+	switch m.Kind {
+	case "":
+		var err error
+		if src, err = s.openOffsiteStore(); err != nil {
+			s.failMigration(m, "unavailable")
+			return err
+		}
+	case storecfg.KindToExternal:
+		// the notebooks on disk, under the id recorded with the run
+		src = s.localSource(m.SrcID, m.Books)
+	default:
+		s.failMigration(m, "unsupported")
+		return errors.New("unsupported migration kind")
 	}
 	dst, err := s.openStoreAt(m.Dest)
 	if err != nil {
@@ -162,6 +180,11 @@ func (s *Server) launchMigration(m storecfg.Migration) error {
 		return err
 	}
 	deps := s.migrationDeps(src, dst)
+	if len(m.Books) > 0 {
+		books := m.Books
+		deps.Notebooks = func() []string { return books }
+	}
+	deps.Sleep = s.migr.sleep
 	ctx, cancel := context.WithCancel(s.encCtx)
 	done := make(chan struct{})
 	s.migr.mu.Lock()
@@ -173,10 +196,13 @@ func (s *Server) launchMigration(m storecfg.Migration) error {
 		defer s.encWG.Done()
 		defer close(done)
 		defer cancel()
-		deps.Hook = func(int64) error {
+		deps.Hook = func(n int64) error {
 			s.migr.mu.Lock()
 			s.migr.m = m
 			s.migr.mu.Unlock()
+			if s.migr.hook != nil {
+				return s.migr.hook(n)
+			}
 			return nil
 		}
 		err := storemigrate.Run(ctx, deps, &m)
