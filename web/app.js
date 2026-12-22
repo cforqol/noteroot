@@ -117,6 +117,9 @@ import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
 import { createD2Renderer } from '/lib/d2-diagrams.js';
 import { createHighlighter } from '/lib/highlight-ui.js';
+import { createCommentUi, decorateComments, registerCommentActions } from '/lib/comment-ui.js';
+import { renderCommentsList, summarizeComments, splitCommentLinks } from '/lib/comments-view.js';
+import { isCommentPath, withoutCommentFolders } from '/lib/comment.js';
 import { createPdfPane } from '/lib/pdf-pane-ui.js';
 import { createPdfPrefs } from '/lib/pdf-pane.js';
 import { drawDialog } from '/lib/drawing-ui.js';
@@ -1071,7 +1074,7 @@ function drawTagsCollapsed() {
 let tagsTimer = 0;
 function scheduleTags() {
   clearTimeout(tagsTimer);
-  tagsTimer = setTimeout(() => { refreshTags(); refreshCollectionView(); }, 800);
+  tagsTimer = setTimeout(() => { refreshTags(); refreshCollectionView(); refreshComments(); }, 800);
 }
 
 async function refreshTags() {
@@ -1719,6 +1722,54 @@ $("daily-notes-toggle")?.addEventListener("click", () => {
   drawDailyNotesCollapsed();
 });
 
+// --- sidebar: comments (#363) ---
+
+let commentsData = [];
+let commentsSeq = 0;
+let commentsFolded = false;
+
+function drawComments() {
+  const { total, orphans } = summarizeComments(commentsData);
+  $("comments-count").textContent = `(${total}${orphans ? `, ${orphans} not linked` : ""})`;
+  renderCommentsList($("comments-list"), commentsData, { current, onOpen: (path) => openNote(path, null) });
+}
+
+function drawCommentsFolded() {
+  const on = commentsFolded && !isPhone(); // the phone dock shows it whole (ADR 0011)
+  $("comments-list").hidden = on;
+  $("comments-caret").textContent = on ? "▸" : "▾";
+  $("comments-toggle").setAttribute("aria-expanded", String(!on));
+}
+
+$("comments-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return;
+  commentsFolded = !commentsFolded;
+  drawCommentsFolded();
+});
+document.addEventListener("noteread", () => { if (!$("comments-section")?.hidden) drawComments(); });
+
+/** The notebook's comments, for the sidebar section; it stays out of sight when there are none or the list cannot be had. */
+async function refreshComments() {
+  const section = $("comments-section");
+  if (!section) return;
+  // See refreshTags(): a locked notebook must never show this section.
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { section.hidden = true; return; }
+  const seq = ++commentsSeq;
+  const mine = slug;
+  let comments = [];
+  try {
+    comments = await notesApi.listComments(mine);
+  } catch (e) {
+    console.warn(`[comments] list failed for "${mine}"`, e?.status);
+  }
+  if (seq !== commentsSeq || mine !== slug) return;
+  if (notebookLock.locked && !notebookLock.unlocked) { section.hidden = true; return; }
+  commentsData = comments;
+  drawComments();
+  section.hidden = comments.length === 0;
+  drawCommentsFolded();
+}
+
 // --- sidebar section reordering (#115) ---
 //
 // Pins and the notebook tree are fixed; Daily Notes/Tags/Trash can be
@@ -1729,7 +1780,7 @@ $("daily-notes-toggle")?.addEventListener("click", () => {
 // section's fold as before, since dragstart only fires once the
 // pointer actually moves while held down.
 
-const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", collections: "collections-toggle", trash: "trash-toggle" };
+const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", collections: "collections-toggle", comments: "comments-toggle", trash: "trash-toggle" };
 
 let sidebarDragKey = null;
 
@@ -2025,6 +2076,7 @@ function drawTree() {
     $("daily-notes-section")?.setAttribute("hidden", "");
     $("tags-section")?.setAttribute("hidden", "");
     $("collections-section")?.setAttribute("hidden", "");
+    $("comments-section")?.setAttribute("hidden", "");
     $("trash-section")?.setAttribute("hidden", "");
     return;
   }
@@ -2042,7 +2094,7 @@ function drawTree() {
   }
   drawBookmarks();
   const displayData = withoutHiddenFolders(
-    treeWithoutDailyFolder(treeData), parseHiddenFolders(getSetting('hiddenFolders')),
+    withoutCommentFolders(treeWithoutDailyFolder(treeData)), parseHiddenFolders(getSetting('hiddenFolders')),
     [current, splitOpen ? splitPath : null]);
   const totals = renderTree($("tree"), displayData, {
     current,
@@ -2552,6 +2604,7 @@ function renderRead(n) {
   attachImgLightbox($("note"));
   attachBrokenImageRecovery($("note"), n.path || current);
   setupHeadingFolds($("note"));
+  decorateComments($("note"));
   activateTaskCheckboxes($("note"), n);
   // The note body stays the note: contents, tags and links live in the
   // panel beside it.
@@ -2611,10 +2664,13 @@ function toggleNthCheckbox(src, idx, checked) {
   });
 }
 
+// The open note when the reader can edit it, with the version the reader was drawn from; else null.
+const readerContext = () => (current && !editing && slug && renderedNote?.path === current ? { slug, path: current, sha: renderedNote.sha } : null);
+
 // Highlights (#362): select text in the reader and mark it as ==text== in the source.
-createHighlighter({
+const highlighter = createHighlighter({
   root: $("note"),
-  context: () => (current && !editing && slug && renderedNote?.path === current ? { slug, path: current, sha: renderedNote.sha } : null),
+  context: readerContext,
   readSource: (s, p) => notesApi.getSource(s, p),
   saveSource: (s, p, text, opts) => notesApi.saveNote(s, p, text, opts),
   refresh: async () => {
@@ -2622,6 +2678,36 @@ createHighlighter({
     await openNote(current, null);
     $("note").scrollTop = top;
   },
+  toast: (msg, isError) => toast(msg, isError),
+});
+
+// Comments (#363): the highlight popover gets Comment and Attach comment; a comment link opens its popup.
+registerCommentActions(highlighter, {
+  api: {
+    createNote: (s, p, text) => notesApi.createNote(s, p, text),
+    listComments: (s) => notesApi.listComments(s),
+    lockStatus: (s, p) => notesApi.lockStatus(s, p, "note"),
+  },
+  toast: (msg, isError) => toast(msg, isError),
+});
+createCommentUi({
+  roots: [$("note"), $("readpane"), $("split-note")].filter(Boolean),
+  reader: $("note"),
+  getSlug: () => slug,
+  context: readerContext,
+  api: {
+    getNote: (s, p) => notesApi.getNote(s, p),
+    getSource: (s, p) => notesApi.getSource(s, p),
+    saveNote: (s, p, text, opts) => notesApi.saveNote(s, p, text, opts),
+    deleteNote: (s, p) => notesApi.deleteNote(s, p),
+  },
+  refresh: async () => {
+    const top = $("note").scrollTop;
+    await openNote(current, null);
+    $("note").scrollTop = top;
+  },
+  onChange: () => { refreshComments(); refreshTrashSection(); },
+  openNote: (path) => openNote(path, null),
   toast: (msg, isError) => toast(msg, isError),
 });
 
@@ -2730,16 +2816,23 @@ function renderReadPane(n) {
   if (chips) tagBox.append(chips);
   tagsSec.hidden = !chips;
 
-  // Outgoing links and backlinks.
+  // Comments (#363), outgoing links and backlinks. Comment notes are listed under Comments only.
+  const { comments, rest } = splitCommentLinks(n.outgoing);
+  const comSec = pane.querySelector("#rp-comments");
+  comSec.querySelector(".rp-list").replaceChildren(...comments.map(commentLinkItem));
+  decorateComments(comSec);
+  comSec.hidden = comments.length === 0;
+
   const outSec = pane.querySelector("#rp-out");
   const outUl = outSec.querySelector(".rp-list");
-  outUl.replaceChildren(...(n.outgoing || []).map(outgoingItem));
-  outSec.hidden = !(n.outgoing && n.outgoing.length);
+  outUl.replaceChildren(...rest.map(outgoingItem));
+  outSec.hidden = rest.length === 0;
 
+  const backs = (n.backlinks || []).filter((l) => !isCommentPath(l.path));
   const backSec = pane.querySelector("#rp-back");
   const backUl = backSec.querySelector(".rp-list");
-  backUl.replaceChildren(...(n.backlinks || []).map(backlinkItem));
-  backSec.hidden = !(n.backlinks && n.backlinks.length);
+  backUl.replaceChildren(...backs.map(backlinkItem));
+  backSec.hidden = backs.length === 0;
 
   // Frontmatter — every field besides id/title/tags, which have their
   // own panel sections already.
@@ -2757,7 +2850,7 @@ function renderReadPane(n) {
   fmSec.hidden = fmEntries.length === 0;
 
   const empty = pane.querySelector(".rp-empty");
-  if (empty) empty.hidden = ![sourceSec, tocSec, tagsSec, outSec, backSec, fmSec].every((s) => s.hidden);
+  if (empty) empty.hidden = ![sourceSec, tocSec, tagsSec, comSec, outSec, backSec, fmSec].every((s) => s.hidden);
 }
 
 /** Render an arbitrary YAML frontmatter value as a short display string. */
@@ -2940,6 +3033,7 @@ function renderSplitRead(n) {
   attachBrokenImageRecovery($("split-note"), n.path || splitPath);
   setupHeadingFolds($("split-note"));
   $("split-note").append(linksPanels(n));
+  decorateComments($("split-note"));
   $("split-note").scrollTop = 0;
 }
 
@@ -3192,11 +3286,21 @@ function noteLink(path, text) {
 
 function linksPanels(n) {
   const frag = document.createDocumentFragment();
-  const out = panel("Outgoing links", n.outgoing, outgoingItem);
-  const back = panel("Backlinks", n.backlinks, backlinkItem);
+  const { comments, rest } = splitCommentLinks(n.outgoing);
+  const com = panel("Comments", comments, commentLinkItem);
+  const out = panel("Outgoing links", rest, outgoingItem);
+  const back = panel("Backlinks", (n.backlinks || []).filter((l) => !isCommentPath(l.path)), backlinkItem);
+  if (com) frag.append(com);
   if (out) frag.append(out);
   if (back) frag.append(back);
   return frag;
+}
+
+/** One comment of the open note: a link showing the commented text, which opens the comment popup. */
+function commentLinkItem(l) {
+  const li = document.createElement("li");
+  li.append(noteLink(l.path, l.label || l.title || l.target));
+  return li;
 }
 
 /** One outgoing link: a note link with its path, or dead-link text. */
@@ -3700,7 +3804,7 @@ async function loadTree(s) {
   refreshTags();
   // Collections wait for the lock state: a locked notebook must not even
   // be asked for its names.
-  lockKnown.then(() => refreshCollections());
+  lockKnown.then(() => { refreshCollections(); refreshComments(); });
   refreshDailyNotes();
 }
 
@@ -7971,6 +8075,7 @@ const dockBySheet = {
       { id: "daily-notes", label: "Daily", icon: "📅", els: [$("daily-notes-section")] },
       { id: "tags", label: "Tags", icon: "🏷", els: [$("tags-section")] },
       { id: "collections", label: "Collections", icon: "🗂", els: [$("collections-section")] },
+      { id: "comments", label: "Comments", icon: "💬", els: [$("comments-section")] },
       { id: "trash", label: "Trash", icon: "🗑", els: [$("trash-section")] },
     ],
   }),
@@ -7979,7 +8084,7 @@ const dockBySheet = {
     label: "Note panel views",
     views: [
       { id: "contents", label: "Contents", icon: "☰", els: [$("rp-toc")] },
-      { id: "links", label: "Links", icon: "🔗", els: [$("rp-out"), $("rp-back")] },
+      { id: "links", label: "Links", icon: "🔗", els: [$("rp-comments"), $("rp-out"), $("rp-back")] },
       { id: "tags", label: "Tags", icon: "🏷", els: [$("rp-tags")] },
       { id: "info", label: "Info", icon: "ⓘ", els: [$("rp-source"), $("rp-frontmatter")] },
     ],

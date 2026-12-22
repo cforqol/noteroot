@@ -43,7 +43,7 @@ func (s *Server) putNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, rel) {
+	if !s.lockGuard(w, r, slug, rel) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), rel) {
 		return
 	}
 	v, err := s.vaultForWrite(r.Context(), nb)

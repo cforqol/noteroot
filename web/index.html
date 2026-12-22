@@ -108,6 +108,12 @@
       </div>
       <div id="collections-list" class="collections-list" role="list" aria-label="Collections"></div>
     </div>
+    <div id="comments-section" class="comments-section sidebar-section" data-sidebar-section="comments" hidden>
+      <button id="comments-toggle" type="button" class="comments-header" aria-expanded="true" aria-controls="comments-list">
+        <span id="comments-caret" class="caret">▾</span><span>Comments</span><span id="comments-count" class="count"></span>
+      </button>
+      <div id="comments-list" class="comments-list" role="list" aria-label="Comments"></div>
+    </div>
     <div id="trash-section" class="trash-section sidebar-section" data-sidebar-section="trash" hidden>
       <div class="trash-header">
         <button id="trash-toggle" type="button" class="trash-toggle" aria-expanded="true" aria-controls="trash-sidebar-list">
@@ -219,6 +225,10 @@
       <section class="rp-sec" id="rp-tags" hidden>
         <h2>Tags</h2>
         <div class="rp-tags" aria-label="Tags"></div>
+      </section>
+      <section class="rp-sec" id="rp-comments" hidden>
+        <h2>Comments</h2>
+        <ul class="rp-list"></ul>
       </section>
       <section class="rp-sec" id="rp-out" hidden>
         <h2>Outgoing links</h2>

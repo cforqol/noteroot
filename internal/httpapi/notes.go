@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -136,11 +137,13 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 	walk = func(n *vault.Node) {
 		keep := n.Children[:0]
 		for _, c := range n.Children {
-			childPath := c.Path
+			// a folder is looked up in its folder form, so a lock on the
+			// folder itself covers it (SEC-13: canonPath never adds the slash)
+			blocked := lockBlocked
 			if c.IsDir {
-				childPath += "/"
+				blocked = lockBlockedDir
 			}
-			locked, err := lockBlocked(ls, r, childPath)
+			locked, err := blocked(ls, r, c.Path)
 			if err != nil {
 				keep = append(keep, c)
 				continue
@@ -171,6 +174,15 @@ func lockBlocked(ls *lockState, r *http.Request, target string) (bool, error) {
 	return !allowed, nil
 }
 
+// lockBlockedDir is lockBlocked for a folder this server lists itself.
+func lockBlockedDir(ls *lockState, r *http.Request, dir string) (bool, error) {
+	allowed, err := ls.allowsDir(r, dir)
+	if err != nil {
+		return false, err
+	}
+	return !allowed, nil
+}
+
 func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	v, ok := s.vaultFor(r.Context(), slug)
@@ -179,7 +191,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := r.URL.Query().Get("path")
-	if !s.lockGuard(w, r, slug, rel) {
+	if !s.lockGuard(w, r, slug, rel) || !s.commentGuard(w, r, slug, v, rel) {
 		return
 	}
 
@@ -222,13 +234,18 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 			if uerr := h.RefreshNote(r.Context(), v, rel); uerr != nil {
 				s.log.Error("index update failed", "notebook", slug, "err", uerr)
 			}
+			// the panels name notes by path and title: a comment hidden
+			// from this request must not show up in them (#363)
+			hider := s.lazyCommentHider(r, nb, v)
 			if back, berr := idx.Backlinks(r.Context(), rel); berr == nil {
-				resp["backlinks"] = back
+				resp["backlinks"] = slices.DeleteFunc(back, func(l index.Link) bool { return hider.hide(l.Path) })
 			}
 			if out, oerr := idx.Outgoing(r.Context(), rel); oerr == nil {
+				out = slices.DeleteFunc(out, func(l index.Link) bool { return hider.hide(l.Path) })
 				resp["outgoing"] = out
 				resolve = outgoingResolver(slug, out)
 			}
+			hider.close()
 			_ = h.Close()
 		}
 	}
@@ -276,7 +293,7 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 	}
 	slug := r.PathValue("slug")
 	rel := r.URL.Query().Get("path")
-	if !s.lockGuard(w, r, slug, rel) {
+	if !s.lockGuard(w, r, slug, rel) || !s.commentGuard(w, r, slug, v, rel) {
 		return
 	}
 	src, err := v.Read(rel)
@@ -440,7 +457,7 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) {
+	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 
@@ -516,7 +533,7 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "diff is not available for encrypted notebooks"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) {
+	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 

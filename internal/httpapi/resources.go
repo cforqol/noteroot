@@ -860,6 +860,8 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	v := vault.Open(nb.Layout.Vault())
+	hider := s.lazyCommentHider(r, nb, v)
+	defer hider.close()
 	needle := []byte(sha)
 	var refs []string
 	scanned := 0
@@ -880,7 +882,7 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 		if rerr != nil {
 			return nil
 		}
-		if bytes.Contains(data, needle) {
+		if bytes.Contains(data, needle) && !hider.hide(rel) {
 			refs = append(refs, rel)
 		}
 		return nil

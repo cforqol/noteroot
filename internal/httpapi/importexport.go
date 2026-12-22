@@ -22,7 +22,9 @@ import (
 	"strings"
 
 	"noteroot/internal/crypt"
+	"noteroot/internal/frontmatter"
 	"noteroot/internal/git"
+	"noteroot/internal/index"
 	rlog "noteroot/internal/log"
 	"noteroot/internal/markdown"
 	"noteroot/internal/notebooks"
@@ -166,9 +168,67 @@ func noteResourceSHAs(content []byte, store resources.Store, journal *resources.
 	return out
 }
 
+// maxArchiveComments bounds how many comment notes (#363) one single-note
+// archive carries.
+var maxArchiveComments = 1000
+
+// linkedCommentPaths lists the comment notes the note at rel links to, by the
+// index's resolved links, so a note moved away from its comments still brings
+// them along. A comment behind an unopened content lock is left out. Index
+// trouble is logged and answers no comments: the note itself still exports.
+func (s *Server) linkedCommentPaths(r *http.Request, nb *notebooks.Notebook, v *vault.Vault, rel string) []string {
+	ctx := r.Context()
+	slug := nb.Manifest.Slug
+	h, err := s.idxc.open(ctx, nb)
+	if err != nil {
+		s.log.Warn("note export: comments unavailable, index open failed", "notebook", slug, "reason", "index_open")
+		return nil
+	}
+	defer func() { _ = h.Close() }()
+	if err := h.Refresh(ctx, v, refreshThrottled); err != nil {
+		s.log.Warn("note export: comments unavailable, index refresh failed", "notebook", slug, "reason", "index_refresh")
+		return nil
+	}
+	links, err := h.Index().Outgoing(ctx, rel)
+	if err != nil {
+		s.log.Warn("note export: comments unavailable, index query failed", "notebook", slug, "reason", "index_query")
+		return nil
+	}
+	ls, lok := s.openLockState(r, slug)
+	if lok {
+		defer ls.close()
+	}
+	var out []string
+	seen := map[string]bool{rel: true}
+	for _, l := range links {
+		if !index.IsCommentPath(l.Path) || seen[l.Path] {
+			continue
+		}
+		seen[l.Path] = true
+		if lok {
+			// an unreadable lock state leaves the comment out
+			if blocked, berr := lockBlocked(ls, r, l.Path); berr != nil || blocked {
+				continue
+			}
+			if commentHidden(ctx, ls, r, h.Index(), l.Path) {
+				continue // another note that links to it is locked
+			}
+		}
+		if len(out) == maxArchiveComments {
+			s.log.Warn("note export: too many comments, the rest are left out", "notebook", slug, "max", maxArchiveComments)
+			break
+		}
+		out = append(out, l.Path)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // exportNoteArchive handles GET /n/{slug}/note/export/archive?path=... —
 // streams a .tar.gz containing the note's markdown plus any attachment blobs
-// it references (same layout as the notebook-level export).
+// it references (same layout as the notebook-level export) and the comment
+// notes it links to (#363), so the [[id|text]] links keep their targets when
+// the archive is imported elsewhere.
 func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	nb, ok := s.reg.Get(slug)
@@ -181,15 +241,31 @@ func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) {
+	v := vault.Open(nb.Layout.Vault())
+	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, v, path) {
 		return
 	}
 
-	v := vault.Open(nb.Layout.Vault())
 	content, err := v.Read(path)
 	if err != nil {
 		s.vaultError(w, r, err)
 		return
+	}
+
+	// Comments are read before the response starts: an unreadable one is
+	// logged and skipped like an unreadable attachment.
+	type commentEntry struct {
+		path    string
+		content []byte
+	}
+	var comments []commentEntry
+	for _, cp := range s.linkedCommentPaths(r, nb, v, path) {
+		cc, cerr := v.Read(cp)
+		if cerr != nil {
+			s.log.Warn("note export: comment unreadable", "notebook", slug, "reason", "vault_read")
+			continue
+		}
+		comments = append(comments, commentEntry{cp, cc})
 	}
 
 	baseName := strings.TrimSuffix(filepath.Base(path), ".md")
@@ -203,6 +279,11 @@ func (s *Server) exportNoteArchive(w http.ResponseWriter, r *http.Request) {
 	// Write the note itself.
 	_ = tw.WriteHeader(&tar.Header{Name: path, Mode: 0o644, Size: int64(len(content))})
 	_, _ = tw.Write(content)
+	for _, c := range comments {
+		if tw.WriteHeader(&tar.Header{Name: c.path, Mode: 0o644, Size: int64(len(c.content))}) == nil {
+			_, _ = tw.Write(c.content)
+		}
+	}
 
 	// Write referenced attachments (best-effort: failures are logged and skipped).
 	store, journal, cleanup, resErr := s.openResources(r.Context(), nb)
@@ -280,6 +361,8 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v := vault.Open(nb.Layout.Vault())
+	hidden, releaseComments := s.commentHider(r, nb, v)
+	defer releaseComments()
 	var notePaths []string
 	_ = v.WalkNotes(func(rel string) error {
 		if !matches(rel) {
@@ -289,6 +372,9 @@ func (s *Server) exportSelection(w http.ResponseWriter, r *http.Request) {
 		// excludes it silently — a bulk download must not be a way to
 		// read around a lock the tree already hides the note behind.
 		if allowed, aerr := ls.allows(r, rel); aerr != nil || !allowed {
+			return nil
+		}
+		if hidden(rel) { // a comment of a locked note (#363)
 			return nil
 		}
 		notePaths = append(notePaths, rel)
@@ -417,6 +503,9 @@ var (
 	maxImportUpload       int64 = 2 << 30 // request body
 	maxNoteArchiveEntries       = 10000   // tar entries read
 	maxNoteArchiveBytes   int64 = 1 << 30 // sum of declared entry sizes
+	// maxArchiveCommentBytes bounds the comment notes (#363) one archive
+	// stages, in total, before anything is written.
+	maxArchiveCommentBytes int64 = 16 << 20
 )
 
 func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
@@ -459,8 +548,11 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 		path    string
 		content []byte
 		sha     string
+		result  int // index of its entry in results
 	}
 	var validNote *staged
+	var commentNotes []*staged // comment notes (#363) travel beside the note
+	var commentBytes int64
 	var results []importEntry
 	var archiveEntries int
 	var archiveBytes int64
@@ -546,6 +638,14 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, tr)
 			continue
 		}
+		isComment := index.IsCommentPath(cleanRel)
+		if isComment && (len(commentNotes) >= maxArchiveComments || commentBytes+hdr.Size > maxArchiveCommentBytes) {
+			entry.Status = "error"
+			entry.Message = "too many comments in the archive"
+			results = append(results, entry)
+			_, _ = io.Copy(io.Discard, tr)
+			continue
+		}
 		content, readErr := io.ReadAll(io.LimitReader(tr, maxEntrySize+1))
 		if readErr != nil {
 			entry.Status = "error"
@@ -556,8 +656,27 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 		sum := sha256.Sum256(content)
 		entry.SHA = hex.EncodeToString(sum[:])
 		entry.Size = int64(len(content))
-		validNote = &staged{path: cleanRel, content: content, sha: entry.SHA}
+		if isComment && strings.TrimSuffix(pathBase(cleanRel), ".md") != frontmatter.Parse(content).ID {
+			// a comment is addressed by its id: a file named otherwise
+			// could overwrite another comment or hide behind a false name
+			entry.Status = "error"
+			entry.Message = "comment file name must equal its id"
+			results = append(results, entry)
+			continue
+		}
+		st := &staged{path: cleanRel, content: content, sha: entry.SHA, result: len(results)}
+		if isComment {
+			commentBytes += int64(len(content))
+			commentNotes = append(commentNotes, st)
+		} else {
+			validNote = st
+		}
 		results = append(results, entry)
+	}
+	if validNote == nil && len(commentNotes) > 0 {
+		// an archive of comments only: the last one stands in as the note
+		validNote = commentNotes[len(commentNotes)-1]
+		commentNotes = commentNotes[:len(commentNotes)-1]
 	}
 
 	if validNote == nil {
@@ -571,64 +690,72 @@ func (s *Server) importNoteArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v := vault.Open(nb.Layout.Vault())
-	noteIdx := -1
-	for i := range results {
-		if results[i].Kind == "" && results[i].SHA == validNote.sha {
-			noteIdx = i
-			break
+	// Every staged path, the note and its comments, must be one the request
+	// may read: a blocked one is an error entry and is not written. The check
+	// runs before the vault is looked at, so a blocked path answers the same
+	// whether or not its content is identical (no oracle on locked content).
+	// An unreadable lock state blocks too: a write is refused, not guessed.
+	var notes []*staged
+	ls, lok := s.openLockState(r, nb.Manifest.Slug)
+	if lok {
+		defer ls.close()
+	}
+	for _, n := range append([]*staged{validNote}, commentNotes...) {
+		if lok {
+			if blocked, berr := lockBlocked(ls, r, n.path); berr != nil || blocked {
+				results[n.result].Status = "error"
+				results[n.result].Message = "locked: unlock it before importing here"
+				continue
+			}
 		}
+		notes = append(notes, n)
 	}
 
 	if dryRun {
-		for i := range results {
-			if results[i].Status != "" {
-				continue
-			}
-			if i == noteIdx {
-				existing, readErr := v.Read(validNote.path)
-				switch {
-				case readErr == nil && sha256Hex(existing) == validNote.sha:
-					results[i].Status = "skipped"
-					results[i].Message = "identical content"
-				case readErr == nil:
-					results[i].Status = "updated"
-				case errors.Is(readErr, vault.ErrNotFound):
-					results[i].Status = "created"
-				default:
-					results[i].Status = "error"
-					results[i].Message = s.importVaultFailure(r, nb.Manifest.Slug, "read", validNote.path, readErr)
-				}
+		for _, n := range notes {
+			existing, readErr := v.Read(n.path)
+			e := &results[n.result]
+			switch {
+			case readErr == nil && sha256Hex(existing) == n.sha:
+				e.Status = "skipped"
+				e.Message = "identical content"
+			case readErr == nil:
+				e.Status = "updated"
+			case errors.Is(readErr, vault.ErrNotFound):
+				e.Status = "created"
+			default:
+				e.Status = "error"
+				e.Message = s.importVaultFailure(r, nb.Manifest.Slug, "read", n.path, readErr)
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "entries": results})
 		return
 	}
 
-	// Apply the note.
-	if !dryRun {
-		wv, err := s.vaultForWrite(r.Context(), nb)
-		if err != nil {
-			s.vaultError(w, r, err)
-			return
-		}
-		v = wv
+	// Apply the note and its comments.
+	wv, err := s.vaultForWrite(r.Context(), nb)
+	if err != nil {
+		s.vaultError(w, r, err)
+		return
 	}
-	if noteIdx >= 0 {
-		existing, readErr := v.Read(validNote.path)
-		if readErr == nil && sha256Hex(existing) == validNote.sha {
-			results[noteIdx].Status = "skipped"
-			results[noteIdx].Message = "identical content"
-		} else {
-			_, writeErr := v.Write(validNote.path, validNote.content, vault.WriteOpts{})
-			switch {
-			case writeErr != nil:
-				results[noteIdx].Status = "error"
-				results[noteIdx].Message = s.importVaultFailure(r, nb.Manifest.Slug, "write", validNote.path, writeErr)
-			case errors.Is(readErr, vault.ErrNotFound):
-				results[noteIdx].Status = "created"
-			default:
-				results[noteIdx].Status = "updated"
-			}
+	v = wv
+	for _, n := range notes {
+		e := &results[n.result]
+		existing, readErr := v.Read(n.path)
+		if readErr == nil && sha256Hex(existing) == n.sha {
+			e.Status = "skipped"
+			e.Message = "identical content"
+			continue
+		}
+		_, writeErr := v.Write(n.path, n.content, vault.WriteOpts{})
+		switch {
+		case writeErr != nil:
+			e.Status = "error"
+			e.Message = s.importVaultFailure(r, nb.Manifest.Slug, "write", n.path, writeErr)
+		case errors.Is(readErr, vault.ErrNotFound):
+			e.Status = "created"
+		default:
+			e.Status = "updated"
 		}
 	}
 
@@ -659,9 +786,10 @@ func (s *Server) exportNotebook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	includeHistory := r.URL.Query().Get("include_history") != "false"
+	skip := s.hiddenCommentSet(r, nb, vault.Open(nb.Layout.Vault()))
 	// Headers are already sent, so the client just sees a truncated
 	// archive; the log is the only place the failure surfaces.
-	s.logExportResult(nb.Manifest.Slug, s.buildExportArchive(r.Context(), nb, w, includeHistory))
+	s.logExportResult(nb.Manifest.Slug, s.buildExportArchive(r.Context(), nb, w, includeHistory, skip))
 }
 
 func (s *Server) logExportResult(slug string, err error) {
@@ -677,13 +805,18 @@ func (s *Server) logExportResult(slug string, err error) {
 // once bytes are already on the wire), and the export job builder
 // (transfer.go), which streams to a file on disk and reports a write
 // failure — e.g. disk full — as the job's error state instead of
-// silently producing a truncated archive.
-func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook, out io.Writer, includeHistory bool) error {
+// silently producing a truncated archive. skip names the comment notes
+// (#363) left out because a locked note links to them; the git history
+// bundle is not filtered (see docs/threat-model.md).
+func (s *Server) buildExportArchive(ctx context.Context, nb *notebooks.Notebook, out io.Writer, includeHistory bool, skip map[string]bool) error {
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 
 	v := vault.Open(nb.Layout.Vault())
 	walkErr := v.WalkNotes(func(rel string) error {
+		if skip[rel] {
+			return nil
+		}
 		content, readErr := v.ReadNote(rel)
 		if errors.Is(readErr, crypt.ErrLocked) {
 			return readErr
@@ -809,6 +942,7 @@ func (s *Server) importArchiveStream(w http.ResponseWriter, r *http.Request, nb 
 		path    string
 		content []byte
 		sha     string
+		result  int // index of its entry in results
 	}
 	var validEntries []staged
 	var results []importEntry
@@ -1172,11 +1306,11 @@ func (s *Server) exportNoteHTML(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) {
+	v := vault.Open(nb.Layout.Vault())
+	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, v, path) {
 		return
 	}
 
-	v := vault.Open(nb.Layout.Vault())
 	content, err := v.Read(path)
 	if err != nil {
 		s.vaultError(w, r, err)
@@ -1266,8 +1400,12 @@ func (s *Server) exportNotebookHTML(w http.ResponseWriter, r *http.Request) {
 	defer s.closeExportZip(zw, slug)
 
 	v := vault.Open(nb.Layout.Vault())
+	skip := s.hiddenCommentSet(r, nb, v)
 
 	err := v.WalkNotes(func(rel string) error {
+		if skip[rel] {
+			return nil
+		}
 		content, readErr := v.ReadNote(rel)
 		if readErr != nil {
 			return nil

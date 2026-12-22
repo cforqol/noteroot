@@ -70,6 +70,29 @@ func (ls *lockState) allows(r *http.Request, target string) (bool, error) {
 // that is allowed *because a lock was opened* is still lock-protected
 // content, which matters to whoever might keep a copy of the response.
 func (ls *lockState) check(r *http.Request, target string) (protected, allowed bool, err error) {
+	// the lock is looked up on the path the vault will resolve (SEC-11); a
+	// path it refuses is an error, which every caller treats as blocked
+	target, err = canonPath(target)
+	if err != nil {
+		return false, false, err
+	}
+	return ls.checkCanon(r, target)
+}
+
+// allowsDir is allows for a folder operand: "dir/" is looked up, so a lock on
+// dir itself counts, not only the locks of what lies inside it.
+func (ls *lockState) allowsDir(r *http.Request, dir string) (bool, error) {
+	dir, err := canonDir(dir)
+	if err != nil {
+		return false, err
+	}
+	_, allowed, err := ls.checkCanon(r, dir)
+	return allowed, err
+}
+
+// checkCanon is check on a target that is already canonical (canonPath or
+// canonDir).
+func (ls *lockState) checkCanon(r *http.Request, target string) (protected, allowed bool, err error) {
 	locks, err := ls.db.LocksFor(r.Context(), target)
 	if err != nil {
 		return false, false, err
@@ -165,6 +188,20 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return false
 	}
+	// The decision is made on the canonical path, the one the vault reads
+	// or writes (never in folder form, SEC-13); a path it would refuse is a
+	// bad request, never a guess.
+	target, err := canonPath(target)
+	if err != nil {
+		s.log.Warn("lock check: invalid path", "notebook", slug)
+		writeInvalidPath(w)
+		return false
+	}
+	return s.lockGuardCanon(w, r, slug, target)
+}
+
+// lockGuardCanon is lockGuard on a canonical target (canonPath or canonDir).
+func (s *Server) lockGuardCanon(w http.ResponseWriter, r *http.Request, slug, target string) bool {
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
 		// Locks are advisory and stored in the same durable database the
@@ -176,7 +213,7 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 		return true
 	}
 	defer ls.close()
-	protected, allowed, err := ls.check(r, target)
+	protected, allowed, err := ls.checkCanon(r, target)
 	if err != nil {
 		s.log.Warn("lock check skipped: read failed", "notebook", slug, "err", err)
 		return true
@@ -189,6 +226,22 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
 	}
 	return true
+}
+
+// lockGuardDir is lockGuard for a folder operand (create, move, delete a
+// folder): the target gets the folder form "dir/", so a folder lock on dir
+// itself covers the operation, not only what lies inside it.
+func (s *Server) lockGuardDir(w http.ResponseWriter, r *http.Request, slug, dir string) bool {
+	if _, ok := s.reg.Get(slug); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return false
+	}
+	c, err := canonDir(dir)
+	if err != nil {
+		writeInvalidPath(w)
+		return false
+	}
+	return s.lockGuardCanon(w, r, slug, c)
 }
 
 // writeLocked answers 423 Locked so the client can prompt for the path
@@ -249,7 +302,11 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ls.close()
-	if allowed, err := ls.allows(r, rel); err != nil {
+	allows := ls.allows
+	if kind == "folder" {
+		allows = ls.allowsDir // rel is "dir/": a lock on the folder itself counts
+	}
+	if allowed, err := allows(r, rel); err != nil {
 		s.stateFailed(w, slug, "lock check failed")
 		return
 	} else if !allowed {
@@ -303,7 +360,11 @@ func (s *Server) deleteContentLock(w http.ResponseWriter, r *http.Request) {
 		s.vaultError(w, r, err)
 		return
 	}
-	if !s.lockGuard(w, r, slug, norm) {
+	guard := s.lockGuard
+	if k == "folder" {
+		guard = s.lockGuardDir
+	}
+	if !guard(w, r, slug, norm) {
 		return
 	}
 	ls, ok := s.openLockState(r, slug)

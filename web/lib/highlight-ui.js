@@ -66,7 +66,7 @@ function selectionBlock(range, root) {
 
 /**
  * What a selection (or a click on a mark) amounts to inside one block, or null.
- * @returns {{block: Element, sl: string, rendered: string, skip: boolean[], selStart: number, selEnd: number,
+ * @returns {{block: Element, sl: string, rendered: string, skip: boolean[], link: boolean[], selStart: number, selEnd: number,
  *   marks: number[], markCount: number}|null}
  */
 export function describeSelection(range, root, { mark = null } = {}) {
@@ -76,12 +76,14 @@ export function describeSelection(range, root, { mark = null } = {}) {
   const allMarks = ownMarks(block);
   let rendered = '';
   const skip = [];
+  const link = [];
   let selStart = -1;
   let selEnd = -1;
   for (const node of texts) {
     const len = node.data.length;
     const code = Boolean(node.parentElement.closest('code'));
     const inMark = Boolean(node.parentElement.closest('mark'));
+    const inLink = Boolean(node.parentElement.closest('a'));
     let from = 0;
     let to = 0;
     if (range.intersectsNode(node)) {
@@ -91,6 +93,7 @@ export function describeSelection(range, root, { mark = null } = {}) {
     for (let i = 0; i < len; i += 1) {
       const at = rendered.length + i;
       skip[at] = code || inMark;
+      link[at] = inLink;
       if (i >= from && i < to) {
         if (selStart < 0) selStart = at;
         selEnd = at + 1;
@@ -106,7 +109,7 @@ export function describeSelection(range, root, { mark = null } = {}) {
     allMarks.forEach((m, i) => { if (range.intersectsNode(m)) marks.push(i); });
   }
   if (selStart < 0 && !marks.length) return null;
-  return { block, sl: block.getAttribute('data-sl'), rendered, skip, selStart, selEnd, marks, markCount: allMarks.length };
+  return { block, sl: block.getAttribute('data-sl'), rendered, skip, link, selStart, selEnd, marks, markCount: allMarks.length };
 }
 
 const MESSAGES = {
@@ -145,6 +148,7 @@ export function createHighlighter({ root, context, readSource, saveSource, refre
   let current = null; // what the popover would act on
   let timer = null;
   let busy = false;
+  const actions = []; // buttons added by addAction: {button, spec}
 
   const hide = () => { pop.hidden = true; current = null; };
 
@@ -154,7 +158,8 @@ export function createHighlighter({ root, context, readSource, saveSource, refre
       && /\S/.test(info.rendered.slice(info.selStart, info.selEnd));
     add.hidden = !canAdd;
     del.hidden = !info.marks.length;
-    if (add.hidden && del.hidden) { hide(); return; }
+    for (const a of actions) a.button.hidden = !a.spec.canShow(info, context());
+    if (add.hidden && del.hidden && actions.every((a) => a.button.hidden)) { hide(); return; }
     pop.hidden = false;
     const coarse = win.matchMedia?.('(pointer: coarse)').matches;
     const height = pop.offsetHeight || 36;
@@ -174,12 +179,17 @@ export function createHighlighter({ root, context, readSource, saveSource, refre
     show(info, range.getBoundingClientRect());
   }
 
-  async function act(plan) {
+  async function act(plan, { prepare, beforeSave, failure } = {}) {
     const ctx = context();
     if (!ctx || busy || !current) return;
     busy = true;
     const info = current;
     try {
+      let given;
+      if (prepare) {
+        given = await prepare(info, ctx);
+        if (given === null) return; // cancelled: nothing is read, created or saved
+      }
       const src = await readSource(ctx.slug, ctx.path);
       const { text, sha } = src;
       // The line tags belong to the version that was drawn: another text (an unsynced local edit, a newer
@@ -188,19 +198,21 @@ export function createHighlighter({ root, context, readSource, saveSource, refre
         toast(MESSAGES.stale, true);
         return;
       }
-      const r = plan(text, info);
+      const r = plan(text, info, given);
       if (!r.ok) {
         toast(MESSAGES[r.reason] ?? MESSAGES.place, true);
         return;
       }
+      if (beforeSave) await beforeSave(given, r, ctx);
       const saved = await saveSource(ctx.slug, ctx.path, r.text, { baseSha: sha });
       win.getSelection?.()?.removeAllRanges();
       hide();
       if (saved?.queued) toast('Saved on this device; it will sync when you are back online.');
       else await refresh();
     } catch (e) {
+      if (e?.toasted) return; // the action has already told the user why
       console.error('[highlight] could not save', e);
-      toast('Could not save the highlight.', true);
+      toast(failure ?? 'Could not save the highlight.', true);
     } finally {
       busy = false;
     }
@@ -210,6 +222,23 @@ export function createHighlighter({ root, context, readSource, saveSource, refre
   for (const b of [add, del]) b.addEventListener('mousedown', (e) => e.preventDefault());
   add.addEventListener('click', () => act((text, i) => planHighlight(text, i.sl, i.rendered, i.selStart, i.selEnd, i.skip)));
   del.addEventListener('click', () => act((text, i) => planRemove(text, i.sl, i.markCount, i.marks)));
+
+  /**
+   * Add a button to this popover (no second popover): shown when `canShow(info, ctx)`; pressed, it runs
+   * `prepare(info, ctx)` (null cancels), then plans on the source it reads, `beforeSave(given, plan, ctx)`
+   * (an error with `toasted` set stops quietly) and saves the planned text with the same stale-version guard as Highlight.
+   */
+  function addAction(spec) {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'btn';
+    button.textContent = spec.label;
+    button.hidden = true;
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    button.addEventListener('click', () => act(spec.plan, spec));
+    pop.append(button);
+    actions.push({ button, spec });
+  }
 
   doc.addEventListener('selectionchange', () => {
     win.clearTimeout(timer);
@@ -232,5 +261,5 @@ export function createHighlighter({ root, context, readSource, saveSource, refre
     if (!pop.contains(e.target) && !e.target.closest?.('mark')) hide();
   });
 
-  return { hide, element: pop, inspect: inspectSelection };
+  return { hide, element: pop, inspect: inspectSelection, addAction };
 }

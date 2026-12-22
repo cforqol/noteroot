@@ -228,6 +228,18 @@ export async function listTags(slug, f, { onProgress, cancelled, sleep = (ms) =>
 }
 
 /**
+ * The comment notes of a notebook (#363): [{path, id, title, linkedFrom, orphan}]. Polls the
+ * server's 202 build answer like listTags.
+ */
+export async function listComments(slug, f, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (;;) {
+    const data = await request('GET', `/n/${enc(slug)}/comments`, {}, f);
+    if (!data?.building) return data?.comments || [];
+    await sleep(TAGS_POLL_MS);
+  }
+}
+
+/**
  * Near-duplicate report: {distance, groups: [{size, notes: [{path, title,
  * distance}]}]} (#262). Like listTags it polls the server's 202 build
  * answer, handing each progress body to `onProgress`; when `cancelled()`

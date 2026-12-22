@@ -630,6 +630,68 @@ non-regular file in the place of a note.
 - **What a notebook on disk still shows the store.** No note, attachment or key reaches the store client for it. The slug and the key fingerprint (a hash, not the key) of each encrypted notebook are recorded under its slug when the client is first opened, because a later attach of a location checks them; this includes notebooks kept on disk.
 - **Residual (accepted).** The mode file lists notebook ids next to `external` or `local`; it is private (0600) and holds no secret. A guard keyed on the URL covers the documented write routes; a future route that takes a notebook slug in its body must be added to `notebookOfWrite`. `TestNotebookOfWrite_coversEveryWriteRouteOfTheMux` walks the routes of `server.go` and fails when a write route with `{slug}` is not recognised, or a write route without it is not on the list of notebook-free routes.
 
+## Path canonicalisation before a lock decision (#363 review, SEC-10, SEC-11)
+
+Older releases (before 0.7.0+11) looked a content lock up on the raw `path` the
+client sent, while the vault resolves the file with `vault.Rel` (trim, `\` to `/`,
+`path.Clean`). Any spelling that differs, `a/./secret.md`, `a/secret.md ` (trailing
+space), a leading space, a tab or newline at either end, `a\secret.md`,
+`a/x/../secret.md`, answered 200 with the content of a note-locked note while the
+canonical path answered 423 (SEC-11, High, present in older releases). The same
+spelling defeated the comment checks, which tested `_comments` on the raw string
+(SEC-10). Folder and notebook locks were not affected by dot segments, only by the
+spellings that changed the lookup key.
+
+Decision: one function, `canonPath` (`internal/httpapi/canonpath.go`), applies
+`vault.Rel` and is the only way a lock decision gets its path: `lockState.check`
+(so `allows`, `lockBlocked`, the export, search, tree and import filters),
+`lockGuard`, `lockGuardDir`, `commentGuard`, `commentHidden`, `lazyHider.hide` and
+the closed hider. `""` stays the notebook root. A path the vault refuses is never looked up under its raw form: a request
+answers `400 invalid path`, a filter hides the path (fail closed). A middleware
+(`canonicalQueryPaths`) also rewrites the `path` query parameter of every
+`/n/{slug}/` and `/api/v1/n/{slug}/` route before routing, so the bearer scope
+check, git history and diff and the vault see the string the lock saw; a path it
+cannot canonicalise is passed on as sent and refused downstream. Whitespace and
+backslashes are not rejected: the vault treats them as the same file, so the
+lock treats them the same way. A name that really differs (`a/ b.md` with a space
+inside a segment, a literal `%2e` segment, another letter case) is another file.
+Folder routes now check `dir/`, so a folder lock also covers deleting, moving or
+creating that folder itself and deleting it from the trash (these were checked as
+`dir` or not at all). A matrix test (`canonpath_test.go`) runs about 25 spellings
+across note, raw, history, diff, versions, note export, archive, selection, put,
+delete, edit lock, move and folder routes for a note, a folder and a notebook lock,
+and the comments of a locked note: every answer is 423, 404 or 400 and never the
+content. Search also hides every comment when the lock state cannot be read
+(SEC-12, fail closed, as the comments list does).
+
+Trailing slash rule (SEC-13, High, found in the r3 fix itself): the first
+`canonPath` kept a trailing `/` as the folder-lock marker, so `a/secret.md/`,
+`a/secret.md/./`, `a/secret.md//`, `a/secret.md/ ` and `a/secret.md/x/../` were
+looked up as a folder (the note lock `a/secret.md` is not an ancestor of a folder
+target) while `vault.Rel` strips the slash and reads the file: note, raw and
+exports answered 200 with the locked text, and the comment checks passed the same
+way for `a/_comments/ID.md/`. Rule now: `canonPath` never returns a trailing `/`,
+so every request-supplied note path (lockGuard, `allows`/`check`, `lockBlocked`,
+commentGuard, commentHidden, lazyHider, search and export filters, import entries,
+the `path` rewritten by `canonicalQueryPaths`) is decided on the file the vault
+reads. The folder form `dir/` comes only from `canonDir`, used by `lockGuardDir`
+(folder create, move, delete, trash delete), the tree walk (`lockBlockedDir`)
+and the lock routes for a folder lock (`allowsDir`, `lockGuardDir`): a client
+cannot make a note take that form. A slash spelling of a note is therefore not
+rejected, it gets exactly the answer the plain path gets (423 locked, 200 once the
+session opened it), which also keeps the status git answers the same for every
+spelling. The matrix adds `/`, `/./`, `//`, `/ `, `/x/../`, `\` and `\\` suffixes
+and runs on every route including the comment path of a locked note and the
+writes (PUT, DELETE, move, rename), on a server whose notebook breaker cannot
+open, so a 500 cannot mask later results. The same matrix found that a hidden
+comment could be moved to an unlocked path and read there, or written or deleted
+without opening the lock of its note: move, PUT and DELETE now run `commentGuard`
+(404) too.
+
+Residual: the foreign archive import (`POST /n/{slug}/import/archive`) writes
+under `dest` without a content-lock check; the tree walk keeps a node whose name
+the vault refuses (it cannot be opened anyway).
+
 ## Freehand drawing (#354)
 
 The pad draws on a canvas in the page and hands the browser's own PNG encoding
@@ -648,3 +710,81 @@ Decision (#359 QA-2.1): a same-size local file whose bytes differ from the store
 Residuals of the #359 security review (Low, accepted): emptying a sealed notebook's `.nr-manifest` after a move back can lose explicit empty folders and may pick another winner for notes that share a path (the index is rebuilt from the sealed headers); `resetNames` and `SweepTemps` act on paths a local actor with write access to the vault could redirect by swapping a parent directory or the manifest for a symlink within the notebook; the manifest is not marked when an existing sealed note is replaced, so its cached index stays stale until the next rebuild.
 
 During a scoped move (#360) only writes about a notebook in scope are paused; writes that name no notebook (creating a notebook, the sidebar and S3 probe endpoints, the Karakeep and Slink handlers) stay open, as they touch none of the notebooks being copied. A move of every notebook with no per-notebook modes is the whole-server move and pauses every write as before.
+
+## Comments on selected text (#363)
+
+A comment is an ordinary note (`DIR/_comments/ID.md`) linked by a wikilink, so it
+adds no new input path. Its body goes through the same Markdown renderer and
+bluemonday policy as every note; the popup inserts only that server-rendered,
+sanitised HTML, and everything else (editing, titles, quotes, list rows) is set
+with `textContent` or `textarea.value`. The class and `data-comment` of a link
+come from a validated path through DOM APIs, never from an HTML string.
+
+The `quote` (at most 200 characters of the commented text) is copied into the
+comment's frontmatter, the index and search. It sits in the same notebook under
+the same protection (encryption, locks, offline exclusions) as the note it came
+from. Logs carry counts only, never quotes, titles or paths.
+
+Content locks are path based and a comment lives in `DIR/_comments`, outside a
+note-level lock on the commented note, so a comment does not inherit that lock
+(the folder case only works while the comment stays in the locked folder).
+Decision: comments are not available on a note covered by any content lock
+(note, folder or notebook), opened or not. The browser checks the lock status
+before it offers Comment and Attach comment and again when it saves, and writes
+neither quote nor comment text for a locked note (toast "Comments are not
+available on locked notes"). The server backs this up for a comment that exists
+anyway (moved, imported, made before the lock): a comment is hidden from the
+comments list, from search, from `GET note` and `GET raw`, and left out of a
+single-note export when any note that links to it, per the index backlinks, is
+behind a lock this session has not opened (a session that opened the lock sees
+it). A hidden comment answers 404 like a missing note; an index that cannot be
+read fails closed whenever the notebook holds a lock. A comment nothing links to
+is an orphan and is not covered.
+
+Round 2 (read route audit). The same rule (`commentGuard`, or `commentHider` for
+a walker, right after `lockGuard`) now holds on every other reader of a comment:
+note history and diff, the single-note HTML and archive export, a trashed note's
+preview, the multi-select export, the notebook exports (tar, HTML zip and the
+archive an export job builds, which skips the hidden comments as they are when the
+job is created), the `outgoing` and `backlinks` panels of a note, the tags
+listing, the duplicates list, the attachment refs and the Karakeep bookmark list.
+`TestCommentLock_everyGetRouteIsCheckedOrClassified` parses the GET routes of
+`server.go` and fails when a new one is neither checked nor classified. A trashed
+comment has lost its links, so its preview is hidden while any content lock of the
+notebook is closed; a note from the trash is also held to the lock of the place it
+came from. When the lock state, the lock list or the index cannot be read, every
+comment is hidden and the comments list is empty (fail closed, unlike a plain
+note, which lockGuard serves when the state database is unreadable). The index
+check is throttled (`indexRefreshTTL`, 2 s): a link added to a locked note by a
+file edit behind the server's back can leave its comment readable for up to 2 s;
+every write through the API refreshes first, so the window only matters for edits
+on disk.
+
+Residual after the audit: backups, the git history bundle of a notebook export
+(`include_history`) and a plugin's own note reads carry the plain files by design
+(the lock is advisory, see above); the notebook-level exports leave out hidden
+comments but, as before, check only the notebook lock for the notes themselves,
+so a note behind a folder or note lock is exported by a session that has not
+opened it (an open item of #363); the wikilink resolver answers a path only. These
+read routes carry no note text and stay as they are: `GET /n/{slug}/trash` (lists
+the original path of a trashed note, a comment as its id, no title or text),
+`GET /n/{slug}/plugins/panels` (specs a plugin computes), and the attachment
+routes `GET /n/{slug}/resources`, `GET /n/{slug}/resources/stats`,
+`GET /n/{slug}/resources/{sha}`, `GET /n/{slug}/resources/{sha}/thumb`,
+`GET /n/{slug}/resources/{sha}/poster`, `GET /n/{slug}/resources/{sha}/presign-read`
+and `GET /n/{slug}/resources/{sha}/verify` (attachment bytes and names, not
+notes). The comments list and the per-comment checks cost one indexed backlinks
+query per comment in a notebook that holds a lock.
+
+Residual that remains: a comment moved out of a locked folder is guarded where the
+server follows backlinks (all of the above); moving a single note
+out of a locked folder leaves its comments in the old folder. Importing a single
+note archive applies the lock to the note and to every comment in it, in a dry
+run too; a blocked path is an error entry and is not written, and answers the
+same whether or not its content is identical. An archive carries at most
+`maxArchiveComments` comments and a bounded number of bytes of them, and a
+comment file must be named after the `id` in its frontmatter. The comments
+endpoint checks the lock per path. An encrypted notebook covers comments
+like any other note.
+
+Known gaps (tracked in #372, to be closed before 0.7.0 ships): notebook import and import jobs do not check content locks on their entries; moving or deleting a folder checks only the folder and its ancestors, not locks below it; the whole-notebook export (tar, HTML zip, export jobs) checks only a notebook-level lock; the plugin note store and folder preferences ignore content locks. Statements above that a lock covers "every route" do not hold for these until #372 is fixed.

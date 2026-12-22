@@ -1238,6 +1238,33 @@ saved like any edit (conditional write, queued offline, a conflict is reported).
   drawn, or the text cannot be placed, nothing is saved and the page says so.
 - Comments on a selection are a separate feature (#363).
 
+## Comments on selected text (#363)
+
+Select plain text in the reader: the bar next to the selection offers
+**Comment** and **Attach comment** beside **Highlight**.
+
+- **Comment** opens a small dialog for the text (Markdown). Saving creates the
+  comment as a note, `_comments/<id>.md` in the commented note's folder, and then
+  turns the selection into a link `[[<id>|selected text]]`. Cancel creates nothing.
+  The two writes are saved in that order, also offline.
+- **Attach comment** links the selection to a comment that already exists
+  (comments no text links to are listed first); only the link is written.
+- A commented text is underlined with a dotted line. Hover it (after a short
+  delay), focus it with the keyboard, or tap it: a popup shows the comment as
+  rendered text, without its frontmatter. Click or tap pins it; Esc closes it.
+  Buttons: **Edit** (a text box with the comment only; a conflicting change is
+  reported and nothing is overwritten), **Open** (the comment note), **Remove
+  link** (the text stays, the comment note is kept and becomes "not linked"),
+  **Delete comment** (to the trash; restore it from there; its links keep their text).
+- The sidebar **Comments** section lists the notebook's comments with a "not
+  linked" badge for orphans; like the other sections it can be hidden in
+  Settings. The note panel has a **Comments** heading for the open note, and the
+  Outgoing links and Backlinks lists leave comment notes out.
+- The `_comments` folders are not shown in the notebook tree. Comment notes are
+  indexed and searchable, and are exported and imported with the notebook.
+- A selection across bold, links, highlights or code cannot be commented
+  ("Select plain text inside one paragraph").
+
 ## D2 diagrams (#353)
 
 A fenced code block with the language `d2` is drawn as a diagram, in the reader,

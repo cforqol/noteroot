@@ -348,6 +348,71 @@ Logging: DEBUG records the notebook slug and counts, WARN records a bad
 parameter, ERROR records an index failure. Paths and titles are never
 logged.
 
+## Notebook comments (browser API)
+
+`GET /n/{slug}/comments` (#363) lists the comment notes of a notebook. A
+comment is an ordinary note at `DIR/_comments/ID.md` (`DIR` is the folder of the
+commented note), linked from the commented note by the wikilink
+`[[ID|selected text]]`; this endpoint reads the index to list them. It uses the
+same authentication as the tags endpoint, is read only, and never returns a
+comment's body (open the note for that).
+
+Query parameter, optional: `limit`, 1 to 500, default 500, the largest number
+of comment notes returned. A value outside the range answers `400`
+`{"error": ...}`.
+
+```
+200 OK
+{"comments": [
+  {"path": "a/_comments/01HV...XYZ.md", "id": "01HV...XYZ",
+   "title": "Comment: the selected text",
+   "linkedFrom": ["a/note.md"], "orphan": false},
+  {"path": "_comments/01HW...ABC.md", "id": "01HW...ABC",
+   "title": "Comment: another quote", "linkedFrom": [], "orphan": true}]}
+```
+
+- A comment note is a markdown file directly in a folder named `_comments`,
+  at any depth. The list is in path order; `[]` when there are none.
+- `linkedFrom` names the notes that link to the comment. `orphan` is true when
+  no note links to it (the link text was deleted or unlinked; the note is
+  kept).
+- Content locks: comments are not available on a note covered by any content
+  lock (the browser does not offer them). A comment behind an unopened lock is
+  left out of the list, and so is a comment that any note linking to it, found by
+  the index's backlinks, has behind an unopened lock; so no name of a locked note
+  is listed. Every route that answers with the text or title of one requested
+  path applies the same rule and answers `404` like a missing note: `GET note`,
+  `GET raw`, `GET note/history`, `GET note/diff`, `GET note/export`,
+  `GET note/export/archive` and `GET trash/note` (a trashed comment is hidden
+  while any content lock of the notebook is closed, because the links into the
+  trash are gone). Routes that list notes leave a hidden comment out: search and
+  collection results, `GET export/selection`, `GET export` and `GET export/html`
+  (and the archive an export job builds), the `outgoing` and `backlinks` of a note,
+  `GET tags`, `GET duplicates` (a group that falls below two notes is dropped),
+  `GET resources/{sha}/refs` and `GET integrations/karakeep/bookmarks`. A comment
+  nothing links to is not covered. If the lock state, the lock list or the index
+  cannot be read, every comment is treated as locked (the list is empty, a read is
+  `404`). The index is refreshed at most every 2 s on these checks: a link written
+  behind the server's back (a file edited on disk) shows after up to 2 s, while
+  every write through the API refreshes at once. The git history bundle in a
+  notebook export and the backups are not filtered (advisory lock, see
+  [threat-model.md](threat-model.md)).
+- Importing a single-note archive (`POST /n/{slug}/note/import`) applies the lock
+  to every path in it, the note and its comments, dry run included: a blocked path
+  is an entry with status `error` and is not written, with one message whether or
+  not its content is identical. At most 1000 comment notes and 16 MiB of them are
+  taken (extras are error entries), and a comment file name must equal the `id`
+  in its frontmatter.
+- Not filtered here: `outgoing` and `backlinks` of the note endpoint still
+  list comment paths; the browser separates them.
+
+While the first index build is still running the endpoint answers `202
+Accepted` with `Retry-After: 1` and `{"building": true, "indexed": ..,
+"total": ..}`, like the tags endpoint. A locked encrypted notebook answers
+`423` `{"error":"notebook is locked","code":"encryption_locked"}`; an unknown
+notebook `404`. Logging: DEBUG records the slug and a count, WARN a bad limit,
+ERROR an index failure; paths, titles and quotes are never logged.
+
 ## Collections (saved searches)
 
 A collection (#259, parent #40) is a saved search: per notebook, `{id, name,
@@ -462,6 +527,21 @@ is never a service credential. Every route above answers `423 Locked`
 (`{"error":"locked","path":...}`) for locked content, or leaves it out of
 the response. `internal/httpapi/api_lock_audit_test.go` asserts this for
 every route in the table with a token holding every scope.
+
+Paths and locks: every `path` (query, or `path`, `from` and `to` in a JSON
+body) is canonicalised with the function the vault resolves files with
+(`vault.Rel`: surrounding whitespace trimmed, `\` read as `/`, dot segments and
+repeated separators collapsed) before a lock is looked up, so `a/./b.md`,
+`a//b.md`, `a\b.md` and `a/b.md ` get exactly the answer `a/b.md` gets, `423`
+included. A path the vault refuses (absolute, `..` out of the vault, `.git`, a
+control character, a reserved or trailing-dot or trailing-space segment, more
+than 5 levels) answers `400 {"error":"invalid path"}` on a note, raw, history,
+diff, export, write, delete, move, rename and folder route; a bearer token
+whose scope does not cover it answers `403` first. Folder routes (create, move,
+delete, delete from trash) check the folder form, so a lock on a folder also
+covers deleting or moving that folder itself. A trailing `/` on a note path
+(`a/b.md/`, `a/b.md/./`, `a/b.md//`) is dropped like the other spellings: it names
+the note, never a folder, and answers what `a/b.md` answers.
 
 Offline cache header: a response carrying content from behind an opened
 content lock, or any note-content `GET /n/{slug}/...` read (note, raw, tree,
@@ -915,3 +995,5 @@ curl -H "Authorization: Bearer $NR_TOKEN" \
 ```
 
 Scoped moves (#360): while a run names only some notebooks, `423` applies to writes about those notebooks; writes that name no notebook (creating a notebook, the storage endpoints, Karakeep and Slink handlers) stay open. A run of every notebook with no per-notebook modes pauses every write.
+
+Known gaps (tracked in #372, to be closed before 0.7.0 ships): notebook import and import jobs do not check content locks on their entries; moving or deleting a folder checks only the folder and its ancestors, not locks below it; the whole-notebook export (tar, HTML zip, export jobs) checks only a notebook-level lock; the plugin note store and folder preferences ignore content locks. Statements above that a lock covers "every route" do not hold for these until #372 is fixed.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"noteroot/internal/notebooks"
+	"noteroot/internal/vault"
 )
 
 // Resumable notebook import/export jobs.
@@ -111,7 +112,8 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 	includeHistory := r.URL.Query().Get("include_history") != "false"
 	// The build outlives this request: keep its id for the traces, not
 	// its cancellation.
-	go s.runExportJob(context.WithoutCancel(r.Context()), nb, dir, includeHistory)
+	skip := s.hiddenCommentSet(r, nb, vault.Open(nb.Layout.Vault()))
+	go s.runExportJob(context.WithoutCancel(r.Context()), nb, dir, includeHistory, skip)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": "building"})
 }
@@ -119,14 +121,14 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 // runExportJob builds the archive into dir in the background. It always
 // writes to the ".part" name first and renames into place on success, so
 // a status check never observes a half-written archive as "done".
-func (s *Server) runExportJob(ctx context.Context, nb *notebooks.Notebook, dir string, includeHistory bool) {
+func (s *Server) runExportJob(ctx context.Context, nb *notebooks.Notebook, dir string, includeHistory bool, skip map[string]bool) {
 	partPath := filepath.Join(dir, exportPartName)
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		s.failExportJob(dir, err)
 		return
 	}
-	buildErr := s.buildExportArchive(ctx, nb, f, includeHistory)
+	buildErr := s.buildExportArchive(ctx, nb, f, includeHistory, skip)
 	closeErr := f.Close()
 	if buildErr == nil {
 		buildErr = closeErr

@@ -249,6 +249,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/note/diff", nbAuth(s.noteDiff))
 	mux.Handle("GET /n/{slug}/tags", nbAuth(s.listTags))
 	mux.Handle("GET /n/{slug}/duplicates", nbAuth(s.listDuplicates))
+	mux.Handle("GET /n/{slug}/comments", nbAuth(s.listComments))
 	mux.Handle("GET /n/{slug}/search", nbAuth(s.search))
 	mux.Handle("GET /n/{slug}/collections", nbAuth(s.listCollections))
 	mux.Handle("GET /n/{slug}/collections/{id}/notes", nbAuth(s.collectionNotes))
@@ -473,7 +474,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		mws = append(mws, hostGuard(cfg.ListenAddr, cfg.AllowedHosts))
 	}
 	mws = append(mws, s.conversionGuard, s.migrationGuard, SharedArrayBuffer, secHdrs, s.hsts, Gzip)
-	h := Chain(mux, mws...)
+	h := Chain(canonicalQueryPaths(mux), mws...)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,

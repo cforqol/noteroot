@@ -15,6 +15,8 @@ export const ROW_SELECTOR = [
   '#tags-list .tag-item',
   '#collections-toggle',
   '#collections-list .collection-item',
+  '#comments-toggle',
+  '#comments-list .comment-item-link',
   '#trash-toggle',
   '#trash-sidebar-list .trash-item',
 ].join(', ');

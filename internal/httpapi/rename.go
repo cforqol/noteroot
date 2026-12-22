@@ -46,6 +46,11 @@ func (s *Server) moveNote(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, slug, req.From) || !s.lockGuard(w, r, slug, req.To) {
 		return
 	}
+	// moving a hidden comment out of its folder would read it (#363)
+	rv := s.vaultForRead(r.Context(), nb)
+	if !s.commentGuard(w, r, slug, rv, req.From) || !s.commentGuard(w, r, slug, rv, req.To) {
+		return
+	}
 
 	v, err := s.vaultForWrite(r.Context(), nb)
 	if err != nil {
