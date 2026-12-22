@@ -11,6 +11,15 @@ Two things that are *not* front-end plugins:
   `.notebook/plugins/<dir>/` (`plugin.toml` and `plugin.lua`) and have their own
   sandbox and permissions. They are a different kind of plugin; see
   [architecture](architecture.md#plugins-vs-integrations).
+  **Content locks:** a Lua plugin runs without a session and cannot enter a
+  password, so its note store sees only the paths that no content lock covers,
+  open or closed: a covered note reads as missing and a write to a covered path
+  is refused, even while the person who triggered the plugin has the lock open
+  (what a plugin reads or writes could otherwise carry locked text to someone
+  who has not opened the lock). A plugin that works on a locked folder gets
+  "not found" there; unlock-and-run is not possible by design. When the lock
+  list cannot be read, reads and writes fail with an error. See
+  [api.md](api.md#content-locks-and-bulk-routes).
 - **Integrations** (webhooks, Karakeep, Slink, S3) are server-configured
   connections with external services. They are never plugins. A plugin can
   *need* one (see `capabilities`), it cannot *be* one.

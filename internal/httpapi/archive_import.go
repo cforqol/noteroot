@@ -74,6 +74,10 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 		}
 		dest = clean
 	}
+	gate, gok := s.importGateFor(w, r, slug)
+	if !gok {
+		return
+	}
 	s.log.Info("import archive: start", "notebook", slug, "dest", dest, "dry_run", dryRun, "request_id", reqID)
 
 	scratch, err := s.importStaging(nb)
@@ -119,7 +123,7 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 	s.log.Debug("import archive: extracted", "notebook", slug, "format", format,
 		"files", len(res.Files), "ignored", res.Ignored, "request_id", reqID)
 
-	imp := &foreignImport{s: s, r: r, nb: nb, root: root, dryRun: dryRun, index: archiveimport.NewIndex(res.Files),
+	imp := &foreignImport{s: s, r: r, nb: nb, root: root, dryRun: dryRun, gate: gate, index: archiveimport.NewIndex(res.Files),
 		v: vault.Open(nb.Layout.Vault()), taken: map[string]bool{}, shas: map[string]string{}, bad: map[string]string{}}
 	defer imp.close()
 	if !dryRun {
@@ -254,6 +258,7 @@ type foreignImport struct {
 	root   string
 	dryRun bool
 	index  *archiveimport.Index
+	gate   importGate // the paths the request may not write (SEC-14)
 
 	taken map[string]bool   // vault paths claimed by this import
 	shas  map[string]string // archive member -> committed sha
@@ -329,7 +334,17 @@ func (f *foreignImport) note(member, dest string) archiveNoteResult {
 		nr.Path = archiveimport.NotePath(dest, member)
 		return fail("invalid path")
 	}
+	// Where the note would go is decided before the vault is asked for a free
+	// name: a locked folder, notebook or note answers the same whether or not
+	// the name is taken, so the import is no way to probe or write behind a lock.
+	if f.gate.blocked(rel) {
+		nr.Path = rel
+		return fail(importLockedMessage)
+	}
 	nr.Path = f.freePath(rel)
+	if f.gate.blocked(nr.Path) { // a numbered name can sit behind a lock of its own
+		return fail(importLockedMessage)
+	}
 	raw, err := os.ReadFile(filepath.Join(f.root, filepath.FromSlash(member)))
 	if err != nil {
 		return fail("read failed")

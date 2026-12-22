@@ -128,39 +128,70 @@ func hideAllComments(rel string) bool {
 
 // commentHider returns hidden(rel), true for a comment note that stays hidden
 // from this request (see commentHidden), and the release func the caller defers.
-// It opens the lock state and, only when the notebook holds a lock, the index
-// once for any number of paths, so a walker pays for it once. Everything it
-// cannot read hides every comment path (fail closed): the lock state, the lock
-// list, the index and its refresh. A notebook without locks hides nothing.
-// The index refresh is throttled (refreshThrottled), so an edit made behind
-// the server's back may show for up to indexRefreshTTL before a link from a
-// locked note is seen; every write through the API refreshes at once.
+// It opens the lock state and, only when the notebook holds a lock this request
+// has not opened, the index once for any number of paths, so a walker pays for
+// it once. Everything it cannot read hides every comment path (fail closed): the
+// lock state, the lock list, the index and its refresh. A notebook without
+// closed locks hides nothing. The index refresh is throttled (refreshThrottled),
+// so an edit made behind the server's back may show for up to indexRefreshTTL
+// before a link from a locked note is seen; every write through the API
+// refreshes at once.
 func (s *Server) commentHider(r *http.Request, nb *notebooks.Notebook, v *vault.Vault) (hidden func(string) bool, release func()) {
+	h := s.hiderFor(r, nb, v, false)
+	return h.hidden, h.release
+}
+
+// readHider is commentHider for the routes that name notes by path or title
+// (SEC-17, SEC-16): hidden(rel) is also true for a note behind a note, folder or
+// notebook lock this request has not opened. idle reports that nothing can be
+// hidden, because no lock stays closed: the caller may skip its per-note work.
+// An unreadable lock state hides every path.
+func (s *Server) readHider(r *http.Request, nb *notebooks.Notebook, v *vault.Vault) (hidden func(string) bool, idle bool, release func()) {
+	h := s.hiderFor(r, nb, v, true)
+	return h.hidden, h.idle, h.release
+}
+
+// pathHider is what hiderFor builds.
+type pathHider struct {
+	hidden  func(string) bool
+	release func()
+	idle    bool // no lock is closed: hidden is false for every path
+}
+
+// hiderFor opens the lock state once and answers which paths are hidden. With
+// locks set, a path behind a closed lock is hidden as well as a comment of one;
+// the lock decision is made in memory on the lock list read once (lockGate), so
+// the cost does not grow with the number of notes.
+func (s *Server) hiderFor(r *http.Request, nb *notebooks.Notebook, v *vault.Vault, locks bool) pathHider {
 	slug := nb.Manifest.Slug
 	ctx := r.Context()
-	closed := func(reason string) (func(string) bool, func()) {
+	closed := func(reason string) pathHider {
 		s.log.WarnContext(ctx, "comment read: hidden, cannot check locks", "notebook", slug, "reason", reason)
-		return hideAllComments, func() {}
+		hide := hideAllComments
+		if locks {
+			hide = func(string) bool { return true }
+		}
+		return pathHider{hidden: hide, release: func() {}}
 	}
 	ls, lok := s.openLockState(r, slug)
 	if !lok {
 		return closed("lock_state")
 	}
-	configs, err := ls.db.LockConfigs(ctx)
+	g, err := ls.gate()
 	if err != nil {
 		ls.close()
 		return closed("lock_configs")
 	}
-	if len(configs) == 0 {
+	if !g.anyClosed() {
 		ls.close()
-		return func(string) bool { return false }, func() {} // no lock: nothing to carry over
+		return pathHider{hidden: func(string) bool { return false }, release: func() {}, idle: true} // nothing to carry over
 	}
 	h, err := s.idxc.open(ctx, nb)
 	if err != nil {
 		ls.close()
 		return closed("index_open")
 	}
-	release = func() {
+	release := func() {
 		_ = h.Close()
 		ls.close()
 	}
@@ -168,19 +199,23 @@ func (s *Server) commentHider(r *http.Request, nb *notebooks.Notebook, v *vault.
 		release()
 		return closed("index_refresh")
 	}
-	return func(rel string) bool {
+	return pathHider{release: release, hidden: func(rel string) bool {
+		if locks && g.blocks(rel) {
+			return true
+		}
 		return commentHidden(ctx, ls, r, h.Index(), rel)
-	}, release
+	}}
 }
 
-// lazyHider is a commentHider opened on the first comment path it is asked
-// about, for the routes that list many paths of which few are comments: a
-// notebook without comments pays nothing.
+// lazyHider is a hider opened on the first path it is asked about, for the
+// routes that list many paths of which few are comments: a notebook without
+// comments pays nothing. With locks set it hides notes behind closed locks too.
 type lazyHider struct {
 	s       *Server
 	r       *http.Request
 	nb      *notebooks.Notebook
 	v       *vault.Vault
+	locks   bool
 	hidden  func(string) bool
 	release func()
 }
@@ -189,14 +224,23 @@ func (s *Server) lazyCommentHider(r *http.Request, nb *notebooks.Notebook, v *va
 	return &lazyHider{s: s, r: r, nb: nb, v: v}
 }
 
-// hide reports whether rel is a comment note hidden from this request.
+// lazyReadHider is lazyCommentHider that also hides a note behind a note,
+// folder or notebook lock this request has not opened (SEC-17).
+func (s *Server) lazyReadHider(r *http.Request, nb *notebooks.Notebook, v *vault.Vault) *lazyHider {
+	return &lazyHider{s: s, r: r, nb: nb, v: v, locks: true}
+}
+
+// hide reports whether rel is hidden from this request.
 func (l *lazyHider) hide(rel string) bool {
-	c, err := canonPath(rel)
-	if err == nil && !index.IsCommentPath(c) {
-		return false
+	if !l.locks {
+		c, err := canonPath(rel)
+		if err == nil && !index.IsCommentPath(c) {
+			return false
+		}
 	}
 	if l.hidden == nil {
-		l.hidden, l.release = l.s.commentHider(l.r, l.nb, l.v)
+		h := l.s.hiderFor(l.r, l.nb, l.v, l.locks)
+		l.hidden, l.release = h.hidden, h.release
 	}
 	return l.hidden(rel)
 }
@@ -235,17 +279,24 @@ func (s *Server) commentGuard(w http.ResponseWriter, r *http.Request, slug strin
 	return true
 }
 
-// hiddenCommentSet lists the comment notes of the notebook that stay hidden
-// from this request, for a job that outlives it (the export job).
-func (s *Server) hiddenCommentSet(r *http.Request, nb *notebooks.Notebook, v *vault.Vault) map[string]bool {
-	hidden, release := s.commentHider(r, nb, v)
+// unreadableNoteSet lists the notes of the notebook the request may not read,
+// for an export that outlives it (the export job) or that has to say how many it
+// left out: a note behind a closed note, folder or notebook lock, and a comment
+// of one (#363). lockClosed reports that some lock stays shut, which is also
+// when the git history, that holds every note, cannot go with the export. A
+// notebook without closed locks answers an empty set without walking its notes.
+func (s *Server) unreadableNoteSet(r *http.Request, nb *notebooks.Notebook, v *vault.Vault) (set map[string]bool, lockClosed bool) {
+	hidden, idle, release := s.readHider(r, nb, v)
 	defer release()
-	set := map[string]bool{}
+	set = map[string]bool{}
+	if idle {
+		return set, false
+	}
 	_ = v.WalkNotes(func(rel string) error {
 		if hidden(rel) {
 			set[rel] = true
 		}
 		return nil
 	})
-	return set
+	return set, true
 }

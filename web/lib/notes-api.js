@@ -664,10 +664,44 @@ export function purgeTrash(slug, { all = false } = {}, f) {
   return request('POST', `/n/${enc(slug)}/trash/purge${q}`, { headers: JSON_TYPE }, f);
 }
 
-/** The whole notebook (notes + notebook.toml) as a .tar.gz Blob. */
-export async function exportNotebook(slug, f = globalThis.fetch) {
+/**
+ * What a streamed export left out because of a content lock the request has not
+ * opened, from the response headers: {skipped, historyOmitted}. A count only; the
+ * server never names a skipped note.
+ */
+export function exportLeftOut(r) {
+  const h = r.headers;
+  const n = Number.parseInt(h?.get?.('X-Noteroot-Export-Skipped'), 10);
+  return {
+    skipped: Number.isFinite(n) && n > 0 ? n : 0,
+    historyOmitted: h?.get?.('X-Noteroot-Export-History') === 'omitted',
+  };
+}
+
+/**
+ * The sentence for what an export left out ("" when it left nothing out), shared
+ * by the streamed exports and the export job: "3 notes behind a closed lock were
+ * left out; the git history was left out".
+ */
+export function exportLeftOutMessage({ skipped = 0, historyOmitted = false } = {}) {
+  const parts = [];
+  if (skipped > 0) {
+    parts.push(skipped === 1
+      ? '1 note behind a closed lock was left out'
+      : `${skipped} notes behind a closed lock were left out`);
+  }
+  if (historyOmitted) parts.push('the git history was left out');
+  return parts.join('; ');
+}
+
+/**
+ * The whole notebook (notes + notebook.toml) as a .tar.gz Blob. `onLeftOut`, when
+ * given, is called with {skipped, historyOmitted} before the blob is returned.
+ */
+export async function exportNotebook(slug, f = globalThis.fetch, { onLeftOut } = {}) {
   const r = await f(`/n/${enc(slug)}/export`);
   if (!r.ok) throw await failure(r);
+  if (onLeftOut) onLeftOut(exportLeftOut(r));
   return r.blob();
 }
 
@@ -677,12 +711,13 @@ export async function exportNotebook(slug, f = globalThis.fetch) {
  * every note beneath them. `attachments` adds every referenced resource
  * blob, deduplicated across the selection.
  */
-export async function exportSelection(slug, paths, { attachments = false } = {}, f = globalThis.fetch) {
+export async function exportSelection(slug, paths, { attachments = false, onLeftOut } = {}, f = globalThis.fetch) {
   const q = new URLSearchParams();
   for (const p of paths) q.append('path', p);
   if (attachments) q.set('attachments', '1');
   const r = await f(`/n/${enc(slug)}/export/selection?${q.toString()}`);
   if (!r.ok) throw await failure(r);
+  if (onLeftOut) onLeftOut(exportLeftOut(r));
   return r.blob();
 }
 
@@ -713,7 +748,7 @@ export function createExportJob(slug, f) {
   return request('POST', `/n/${enc(slug)}/export/jobs`, { headers: JSON_TYPE }, f);
 }
 
-/** One export job's state: {status, size?, error?}. */
+/** One export job's state: {status, size?, error?, skipped?, historyOmitted?}. */
 export function exportJobStatus(slug, id, f) {
   return request('GET', `/n/${enc(slug)}/export/jobs/${enc(id)}`, {}, f);
 }
@@ -738,7 +773,9 @@ async function pollExportJob(slug, id, f, intervalMs) {
 }
 
 /**
- * Build a notebook export and resolve once it is ready: {id, url, size}.
+ * Build a notebook export and resolve once it is ready: {id, url, size,
+ * skipped, historyOmitted} (what a closed content lock kept out, see
+ * exportLeftOutMessage).
  * `url` is a direct link the caller can hand to the browser (anchor
  * click, `window.open`, drop into a download manager) to stream the
  * finished archive without ever holding it in page memory.
@@ -746,7 +783,13 @@ async function pollExportJob(slug, id, f, intervalMs) {
 export async function exportNotebookReady(slug, f = globalThis.fetch, { intervalMs = 300 } = {}) {
   const created = await createExportJob(slug, f);
   const info = await pollExportJob(slug, created.id, f, intervalMs);
-  return { id: created.id, url: exportJobDownloadUrl(slug, created.id), size: info.size };
+  return {
+    id: created.id,
+    url: exportJobDownloadUrl(slug, created.id),
+    size: info.size,
+    skipped: info.skipped || 0,
+    historyOmitted: info.historyOmitted === true,
+  };
 }
 
 /** Start a resumable import upload session: {id, offset: 0}. */

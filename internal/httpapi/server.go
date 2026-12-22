@@ -63,6 +63,9 @@ type Server struct {
 	// server the guard would otherwise block (loopback).
 	fetchClient *http.Client
 
+	// pluginLocks caches the lock paths the plugin note store checks.
+	pluginLocks pluginLockCache
+
 	// idxc holds one open search index per plain notebook (#137).
 	idxc *indexCache
 
@@ -565,8 +568,23 @@ func (s *Server) purgeNotebookTrash(ctx context.Context, nb *notebooks.Notebook)
 			"reason", offsiteReason(err))
 		return 0
 	}
+	// An entry whose original place is under a content lock (open or closed:
+	// the sweep has no session) is not destroyed by the clock; it expires once
+	// the lock is removed (QA-2.1). An unreadable lock list skips the sweep.
+	locks, lerr := s.pluginLockPaths(nb)
+	if lerr != nil {
+		s.log.Warn("trash purge skipped: lock state unavailable", "notebook", nb.Manifest.Slug,
+			"reason", lockStateReason(lerr))
+		return 0
+	}
 	tr := vault.OpenTrash(v, nb.Layout.Trash())
-	n, err := tr.Purge(cutoff)
+	n, err := tr.PurgeUnless(cutoff, func(e vault.TrashEntry) bool {
+		if len(locks) == 0 {
+			return false
+		}
+		c, cerr := canonPath(e.OrigPath)
+		return cerr != nil || coveredByAny(locks, c)
+	})
 	if err != nil {
 		s.log.Warn("trash purge failed", "notebook", nb.Manifest.Slug, "err", err)
 	} else if n > 0 {

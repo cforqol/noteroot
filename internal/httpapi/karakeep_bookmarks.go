@@ -51,7 +51,7 @@ func (s *Server) listKarakeepBookmarks(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	v := vault.Open(nb.Layout.Vault())
-	hider := s.lazyCommentHider(r, nb, v)
+	hider := s.lazyReadHider(r, nb, v)
 	defer hider.close()
 	byKey := make(map[string]*karakeepBookmark)
 	order := make([]string, 0)

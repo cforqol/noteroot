@@ -56,10 +56,27 @@ func plainText(body []byte) string {
 
 // #91: a service holding a token with every scope still cannot read
 // through a content lock. There is no way to unlock over the token API,
-// so every route must answer 423 or leave the locked text out.
+// so every route must answer 423 or leave the locked text out. The lock is
+// set at each level, not only on the notebook (#372): a note lock and a
+// folder lock must hold on the whole-notebook routes too.
 func TestAPI_tokenCannotReadThroughAContentLock(t *testing.T) {
-	c := newLockClient(t, map[string]string{"secret.md": "# s\n\n" + lockedSecret + "\n", "open.md": "open\n"})
-	if rec := c.setLock("", "notebook", "opensesame"); rec.Code != http.StatusOK {
+	secret := "# s\n\n" + lockedSecret + "\n"
+	cases := []struct {
+		name, lockPath, kind, secretPath string
+		files                            map[string]string
+	}{
+		{"notebook", "", "notebook", "secret.md", map[string]string{"secret.md": secret, "open.md": "open\n"}},
+		{"note", "secret.md", "note", "secret.md", map[string]string{"secret.md": secret, "open.md": "open\n"}},
+		{"folder", "d", "folder", "d/secret.md", map[string]string{"d/secret.md": secret, "open.md": "open\n"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { tokenAuditCase(t, tc.files, tc.lockPath, tc.kind, tc.secretPath) })
+	}
+}
+
+func tokenAuditCase(t *testing.T, files map[string]string, lockPath, kind, secretPath string) {
+	c := newLockClient(t, files)
+	if rec := c.setLock(lockPath, kind, "opensesame"); rec.Code != http.StatusOK {
 		t.Fatalf("lock = %d %s", rec.Code, rec.Body)
 	}
 	patterns, scopes := bearerRoutes(t)
@@ -74,13 +91,13 @@ func TestAPI_tokenCannotReadThroughAContentLock(t *testing.T) {
 	for _, p := range patterns {
 		method, path := p[0], p[1]
 		path = strings.NewReplacer("{slug}", "work", "{sha}", sha, "{id}", "deadbeef").Replace(path)
-		target := path + "?path=secret.md&name=secret.md&q=" + lockedSecret
+		target := path + "?path=" + secretPath + "&name=secret.md&q=" + lockedSecret
 		body := ""
 		if method == http.MethodPut {
 			body = "overwrite attempt\n"
 		}
 		if method == http.MethodPatch {
-			body = `{"from":"secret.md","to":"moved.md"}`
+			body = `{"from":"` + secretPath + `","to":"moved.md"}`
 		}
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		for k, v := range bearer {
@@ -98,7 +115,7 @@ func TestAPI_tokenCannotReadThroughAContentLock(t *testing.T) {
 		}
 	}
 	// The locked note is untouched by the write attempts.
-	if got := c.srv.mustRead(t, "work", "secret.md"); !strings.Contains(got, lockedSecret) {
+	if got := c.srv.mustRead(t, "work", secretPath); !strings.Contains(got, lockedSecret) {
 		t.Errorf("locked note was modified through the token API: %q", got)
 	}
 }

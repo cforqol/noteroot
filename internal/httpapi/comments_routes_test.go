@@ -31,14 +31,14 @@ var commentChecked = map[string][3]string{
 	"exportNoteArchive": {
 		"exportNoteArchive", "exportNoteArchive", "commentGuard(",
 	},
-	"exportSelection":       {"exportSelection", "exportSelection", "commentHider("},
-	"exportNotebook":        {"exportNotebook", "exportNotebook", "hiddenCommentSet("},
-	"exportNotebookHTML":    {"exportNotebookHTML", "exportNotebookHTML", "hiddenCommentSet("},
-	"downloadExportJob":     {"downloadExportJob", "createExportJob", "hiddenCommentSet("}, // the archive is built at creation
-	"listTags":              {"listTags", "listTags", "lazyCommentHider("},
-	"listDuplicates":        {"listDuplicates", "listDuplicates", "lazyCommentHider("},
-	"listResourceRefs":      {"listResourceRefs", "listResourceRefs", "lazyCommentHider("},
-	"listKarakeepBookmarks": {"listKarakeepBookmarks", "listKarakeepBookmarks", "lazyCommentHider("},
+	"exportSelection":       {"exportSelection", "exportSelection", "readHider("},
+	"exportNotebook":        {"exportNotebook", "exportNotebook", "planExport("},
+	"exportNotebookHTML":    {"exportNotebookHTML", "exportNotebookHTML", "unreadableNoteSet("},
+	"downloadExportJob":     {"downloadExportJob", "createExportJob", "planExport("}, // the archive is built at creation
+	"listTags":              {"listTags", "listTags", "lazyReadHider("},
+	"listDuplicates":        {"listDuplicates", "listDuplicates", "lazyReadHider("},
+	"listResourceRefs":      {"listResourceRefs", "listResourceRefs", "lazyReadHider("},
+	"listKarakeepBookmarks": {"listKarakeepBookmarks", "listKarakeepBookmarks", "lazyReadHider("},
 }
 
 // notNoteContent lists the GET handlers that carry neither text nor title of a

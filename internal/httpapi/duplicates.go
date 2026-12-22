@@ -80,13 +80,13 @@ func (s *Server) listDuplicates(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "index unavailable"})
 		return
 	}
-	hider := s.lazyCommentHider(r, nb, v)
+	hider := s.lazyReadHider(r, nb, v)
 	defer hider.close()
 	out := make([]dupGroup, 0, len(groups))
 	for _, g := range groups {
 		dg := dupGroup{Size: g.Size, Notes: make([]dupNote, 0, len(g.Members))}
 		for _, m := range g.Members {
-			if hider.hide(m.Path) { // a comment of a locked note (#363)
+			if hider.hide(m.Path) { // behind a closed lock, or a comment of a locked note (#363, SEC-17)
 				continue
 			}
 			dg.Notes = append(dg.Notes, dupNote{Path: m.Path, Title: m.Title, Distance: m.Distance})

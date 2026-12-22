@@ -586,6 +586,20 @@ that has no name is listed as *(unnamed plugin)*. These plugins can publish stat
 status strip at the foot of the window. **Reload server-side plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
 
+A server-side plugin cannot enter a password, so it sees only the notes that no
+content lock covers. A note, folder or notebook you have locked is invisible to
+plugins even while you have it unlocked: a plugin reading it gets "not found" and
+a plugin writing into it gets an error. This is intended; it keeps locked text
+out of what a plugin produces. Unlocking does not change it; only removing the
+lock does.
+
+Exports and imports honour locks too: an export leaves out the notes behind a
+lock you have not opened and says how many ("N notes behind a closed lock were
+left out"; the git history is also left out while any lock is closed), and an
+import refuses entries that would land under one. When the server cannot read the
+lock list (a damaged state database) imports, folder moves and deletes answer
+"lock state unavailable" and nothing is changed.
+
 ## Startpage
 
 Settings → *Startpage* names any note in the current notebook to act as its

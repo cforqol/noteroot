@@ -20,6 +20,9 @@ type lockClient struct {
 	t      *testing.T
 	srv    *Server
 	cookie string
+	// ctx, when set, is the context of every request: a cancelled one is the
+	// client that aborted or half-closed (SEC-18.2).
+	ctx context.Context
 }
 
 func newLockClient(t *testing.T, files map[string]string) *lockClient {
@@ -35,6 +38,9 @@ func (c *lockClient) do(method, target string, body string, hdr map[string]strin
 	} else {
 		r = httptest.NewRequest(method, target, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
+	}
+	if c.ctx != nil {
+		r = r.WithContext(c.ctx)
 	}
 	for k, v := range hdr {
 		r.Header.Set(k, v)
@@ -409,7 +415,7 @@ func TestContentLock_treeDeniesOfflineCacheOnlyWhileRevealing(t *testing.T) {
 }
 
 // With the state database unreadable neither question can be answered:
-// check reports the error (lockGuard then fails open, as documented) and
+// check reports the error (lockGuard then answers 503, SEC-19.1) and
 // the tree is not reported as revealing anything.
 func TestLockState_unreadableDatabase(t *testing.T) {
 	db, _, err := state.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))

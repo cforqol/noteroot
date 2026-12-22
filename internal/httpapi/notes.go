@@ -102,7 +102,12 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "walk failed"})
 		return
 	}
-	if s.markLockedTree(r, slug, t) {
+	reveals, ok := s.markLockedTree(r, slug, t)
+	if !ok {
+		s.lockStateUnavailable(w, slug, "tree")
+		return
+	}
+	if reveals {
 		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
 	}
 	// Opening a notebook loads its tree first: start the index build now.
@@ -118,21 +123,27 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 // inside. Note existence (the node itself) stays visible.
 //
 // It reports whether the tree it leaves behind shows the inside of a
-// folder or notebook lock this request has opened.
-func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) (reveals bool) {
+// folder or notebook lock this request has opened, and ok=false when the lock
+// state could not be read: the tree is then not served (fail closed).
+func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) (reveals, ok bool) {
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		return false
+		return false, false
 	}
 	defer ls.close()
 	// A notebook-wide lock hides the whole tree: keep the root so the
 	// client knows the notebook exists and is locked, but reveal nothing.
-	if blocked, err := lockBlocked(ls, r, ""); err == nil && blocked {
+	blocked, err := lockBlocked(ls, r, "")
+	if err != nil {
+		return false, false
+	}
+	if blocked {
 		root.Locked = true
 		root.Children = nil
-		return false
+		return false, true
 	}
 	reveals = ls.revealsLockedTree(r)
+	failed := false
 	var walk func(n *vault.Node)
 	walk = func(n *vault.Node) {
 		keep := n.Children[:0]
@@ -145,7 +156,7 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 			}
 			locked, err := blocked(ls, r, c.Path)
 			if err != nil {
-				keep = append(keep, c)
+				failed = true
 				continue
 			}
 			if locked {
@@ -162,7 +173,7 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 		n.Children = keep
 	}
 	walk(root)
-	return reveals
+	return reveals, !failed
 }
 
 // lockBlocked reports whether target is behind an unopened lock.
@@ -235,17 +246,21 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 				s.log.Error("index update failed", "notebook", slug, "err", uerr)
 			}
 			// the panels name notes by path and title: a comment hidden
-			// from this request must not show up in them (#363)
-			hider := s.lazyCommentHider(r, nb, v)
+			// from this request must not show up in them (#363), nor a note
+			// behind a lock it has not opened (SEC-17). The links in the
+			// text still resolve to a locked note: the click meets its lock.
+			comments := s.lazyCommentHider(r, nb, v)
+			readable := s.lazyReadHider(r, nb, v)
 			if back, berr := idx.Backlinks(r.Context(), rel); berr == nil {
-				resp["backlinks"] = slices.DeleteFunc(back, func(l index.Link) bool { return hider.hide(l.Path) })
+				resp["backlinks"] = slices.DeleteFunc(back, func(l index.Link) bool { return readable.hide(l.Path) })
 			}
 			if out, oerr := idx.Outgoing(r.Context(), rel); oerr == nil {
-				out = slices.DeleteFunc(out, func(l index.Link) bool { return hider.hide(l.Path) })
-				resp["outgoing"] = out
+				out = slices.DeleteFunc(out, func(l index.Link) bool { return comments.hide(l.Path) })
 				resolve = outgoingResolver(slug, out)
+				resp["outgoing"] = slices.DeleteFunc(slices.Clone(out), func(l index.Link) bool { return readable.hide(l.Path) })
 			}
-			hider.close()
+			comments.close()
+			readable.close()
 			_ = h.Close()
 		}
 	}

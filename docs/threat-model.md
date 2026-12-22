@@ -688,9 +688,8 @@ comment could be moved to an unlocked path and read there, or written or deleted
 without opening the lock of its note: move, PUT and DELETE now run `commentGuard`
 (404) too.
 
-Residual: the foreign archive import (`POST /n/{slug}/import/archive`) writes
-under `dest` without a content-lock check; the tree walk keeps a node whose name
-the vault refuses (it cannot be opened anyway).
+Residual: the tree walk keeps a node whose name the vault refuses (it cannot be
+opened anyway).
 
 ## Freehand drawing (#354)
 
@@ -760,12 +759,10 @@ file edit behind the server's back can leave its comment readable for up to 2 s;
 every write through the API refreshes first, so the window only matters for edits
 on disk.
 
-Residual after the audit: backups, the git history bundle of a notebook export
-(`include_history`) and a plugin's own note reads carry the plain files by design
-(the lock is advisory, see above); the notebook-level exports leave out hidden
-comments but, as before, check only the notebook lock for the notes themselves,
-so a note behind a folder or note lock is exported by a session that has not
-opened it (an open item of #363); the wikilink resolver answers a path only. These
+Residual after the audit: backups carry the plain files by design (the lock is
+advisory, see above); the wikilink resolver answers a path only (the notebook
+exports, the plugin note store and the other bulk routes are covered by the
+#372 section below). These
 read routes carry no note text and stay as they are: `GET /n/{slug}/trash` (lists
 the original path of a trashed note, a comment as its id, no title or text),
 `GET /n/{slug}/plugins/panels` (specs a plugin computes), and the attachment
@@ -787,4 +784,96 @@ comment file must be named after the `id` in its frontmatter. The comments
 endpoint checks the lock per path. An encrypted notebook covers comments
 like any other note.
 
-Known gaps (tracked in #372, to be closed before 0.7.0 ships): notebook import and import jobs do not check content locks on their entries; moving or deleting a folder checks only the folder and its ancestors, not locks below it; the whole-notebook export (tar, HTML zip, export jobs) checks only a notebook-level lock; the plugin note store and folder preferences ignore content locks. Statements above that a lock covers "every route" do not hold for these until #372 is fixed.
+## Content locks on bulk routes (#372)
+
+The review of #363 found that notebook import, folder move and delete, the
+whole-notebook export and the plugin note store did not apply note and folder
+locks, although they existed before #363. They now do; the route-by-route
+behaviour is in [api.md](api.md#content-locks-and-bulk-routes). The design in short:
+
+- One decision per path, on the canonical form (`canonPath`, as for every other
+  route). A request reads the lock list once (`lockGate`) and decides every note
+  in memory, so a notebook without a closed lock costs one list read, no index
+  open and no per-note query.
+- Import (SEC-14): every entry of `POST import`, an import job's `complete` and
+  `POST import/archive` is checked before the vault is read. A locked entry is an
+  `error` entry with one message for identical and for different content, in a
+  dry run too, so there is no oracle on locked content and nothing is written
+  under a lock. The bundled history waits until no lock is closed.
+- Folder routes (SEC-15): a move, delete, trash restore or trash delete of a
+  folder is refused with `423` when it covers a lock the request has not opened
+  (the lock store's prefix listing, `LocksUnder`), or its destination does.
+  Single restore from the trash is held to the lock of the place the note came
+  from. Locks are not re-keyed with a folder (out of scope): a request that
+  holds every lock under a folder may move it and leaves the locks behind at
+  the old paths; the user relocks the new place.
+- Export (SEC-16): notes behind a closed lock are left out and only counted;
+  the git history bundle holds every note, so it is omitted while any lock is
+  closed for the request, and the response says so. An export made with every
+  lock open is complete.
+- Lists (SEC-17): tags, duplicates, attachment refs, Karakeep bookmarks, the
+  folder preferences list and the `backlinks`/`outgoing` panels of a note do not
+  list a note or folder behind a closed lock; the plugin note store sees only
+  paths no lock covers, whoever is signed in (a plugin has no session), and
+  `PUT folder-prefs` checks the folder lock.
+- Cancelled request context (SEC-18.1, SEC-18.2): a client controls its own
+  request context (disconnect, half-close, timeout), so no lock decision may
+  depend on it. Every lock read runs on `context.WithoutCancel(r.Context())` with
+  a 10 s bound (`lockStateContext`; the plugin store and its lock cache use a
+  background context of their own), and `state.OpenDB` never treats a context,
+  busy or I/O error as corruption: only SQLite's CORRUPT or NOTADB codes or a
+  failed integrity check quarantine the file (`state.db.corrupt`, rebuilt empty).
+  Before this, one request with a cancelled context destroyed every lock and
+  session of the notebook, and a half-closed connection read locked notes,
+  trashed them with a folder delete and probed them through the import dry run.
+- Lock state unreadable (SEC-18.3, SEC-19.1): everything fails closed. Bulk
+  reads, lists and search show nothing, imports, the folder routes and the
+  one-note routes (`lockGuard`: read, write, delete, raw, history, export,
+  rename), the tree, lock set and remove answer `503 lock_state_unavailable`, the
+  plugin store errors, attachments get `no-store`, the trash retention sweep is
+  skipped. The one-note routes used to fail open so that a damaged state.db
+  stayed usable; a client could bring the open about by load alone (a flood of
+  ordinary requests queued behind the per-path open lock, whose full integrity
+  check ran on every request, until the 10 s budget ran out) and read a locked
+  note. Now the integrity check runs once per path per process (SEC-19.2, repeated
+  after a failed open), the wait for the open lock honours its context and the
+  10 s of the reads starts after it, and any failure is a refusal. Availability
+  trade-off: a notebook whose state.db cannot be read answers 503 on guarded
+  routes, locks or not, until the owner fixes it (the WARN `lock state
+  unavailable` names the `reason`; see [api.md](api.md#content-locks-and-bulk-routes)).
+  A notebook with no state.db, or one quarantined and recreated empty, has no
+  locks. The table is in [api.md](api.md#content-locks-and-bulk-routes).
+  Every guard fails closed, including a second, independent open inside one
+  request: the comment notes of a single-note export are left out and a note
+  import answers 503 when that second open fails (SEC-20.1, SEC-20.2); none
+  of them assumes that an earlier successful open still holds.
+- Plugin lock cache (SEC-19.3): a load of one notebook's lock list never blocks
+  another notebook or a lock change (per-notebook load slot, bounded wait).
+- External overwrite of state.db (SEC-19.4, residual): `state.OpenDB` quarantines
+  a file SQLite reports as corrupt, and wipes its locks with it. A non-atomic
+  overwrite from outside (copying a backup over state.db in place while the server
+  runs) can read as corrupt half way. It is not client-triggerable. Restoring
+  state.db must be an atomic rename of a complete file (write it beside the
+  target, then `mv` it over; or stop the server first), never an in-place copy.
+- Trash: a single trash delete and emptying the trash need the locks of the
+  place the note came from (all locks for the whole trash), as a restore does.
+  The retention sweep skips entries whose place is under a lock (QA-2.1); they
+  expire once the lock is removed.
+- Lock paths are case-sensitive, like the vault on Linux; on a case-insensitive
+  filesystem a lock can be bypassed by another spelling of its path (SEC-18.8,
+  documented, not canonicalised: the supported platform is Linux).
+- The export skipped count (header, job `skipped`) is a count only; it reveals
+  whether a note exists at a path inside a locked folder for a selection of that
+  one path (SEC-18.4, accepted). An export job's archive, built while the
+  requester held the locks, stays downloadable by its id and token until the job
+  expires (SEC-18.5, residual); moving a folder whose lock is open leaves its
+  locks at the old paths (SEC-18.6, residual, documented above).
+
+Residuals, unchanged by design: the lock stays advisory (files, git, the search
+index and backups are plaintext; the backup and the offsite copy include locked
+notes); a lock that is open for the request opens everything it covers, including
+for a move or a delete of its folder (the locks stay at the old paths); the
+wikilink in a note's own text still names a locked target; a plugin or a hook
+receives the path of a note that changed (event payloads) whether or not it is
+locked; the notebook rename does not touch locks (they live in the notebook's own
+state database, the unlock cookie is per slug and is dropped with the old name).

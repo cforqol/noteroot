@@ -83,7 +83,7 @@ describe('export job polling', () => {
     const restore = withGlobalFetch(f);
     try {
       expect(await exportNotebookReady('nb')).toEqual({
-        id: 'j1', url: '/n/nb/export/jobs/j1/download', size: 7,
+        id: 'j1', url: '/n/nb/export/jobs/j1/download', size: 7, skipped: 0, historyOmitted: false,
       });
       expect(f).toHaveBeenCalledTimes(2);
     } finally { restore(); }

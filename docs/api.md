@@ -394,9 +394,10 @@ of comment notes returned. A value outside the range answers `400`
   cannot be read, every comment is treated as locked (the list is empty, a read is
   `404`). The index is refreshed at most every 2 s on these checks: a link written
   behind the server's back (a file edited on disk) shows after up to 2 s, while
-  every write through the API refreshes at once. The git history bundle in a
-  notebook export and the backups are not filtered (advisory lock, see
-  [threat-model.md](threat-model.md)).
+  every write through the API refreshes at once. The backups are not filtered
+  (advisory lock, see [threat-model.md](threat-model.md)); the git history bundle
+  of a notebook export is left out while any lock is closed (see "Content locks
+  and bulk routes" below).
 - Importing a single-note archive (`POST /n/{slug}/note/import`) applies the lock
   to every path in it, the note and its comments, dry run included: a blocked path
   is an entry with status `error` and is not written, with one message whether or
@@ -527,6 +528,119 @@ is never a service credential. Every route above answers `423 Locked`
 (`{"error":"locked","path":...}`) for locked content, or leaves it out of
 the response. `internal/httpapi/api_lock_audit_test.go` asserts this for
 every route in the table with a token holding every scope.
+
+### Content locks and bulk routes
+
+A lock covers its path and everything under it: a notebook lock the whole
+notebook, a folder lock `dir/` and what is inside, a note lock one note. "Open"
+means this request holds a session for the lock (the per-notebook cookie of a
+person who typed the password); a token never does. What each bulk route does
+for a lock that is not open (#372):
+
+| Route | Notebook lock | Folder or note lock |
+|---|---|---|
+| `POST import`, `POST import/jobs/{id}/complete` | every note entry is an `error` entry | the entries under the lock are `error` entries; the others are imported |
+| `POST import/archive` | every note is an `error` entry | notes whose destination is under the lock (or whose numbered name is) are `error` entries |
+| `GET export`, `GET export/html`, `POST export/jobs`, `GET /api/v1/n/{slug}/export`, `POST /api/v1/n/{slug}/export/jobs` | `423` | the notes under the lock (and the comments of locked notes) are left out |
+| `GET export/selection` | `404 nothing to export` | the notes under the lock are left out |
+| `PATCH folder`, `DELETE folder`, `POST trash/restore-folder`, `DELETE trash/folder` | `423` | `423` when the folder or an ancestor is locked, or any lock inside it (`path` of the lock in the answer) is not open; a move is checked at its source and at its destination |
+| `POST trash/restore` | `423` | `423` when the place the note came from is under the lock |
+| `PUT folder-prefs` | `423` | `423` when the folder or an ancestor is locked |
+| `GET folder-prefs`, `GET tags`, `GET duplicates`, `GET resources/{sha}/refs`, `GET integrations/karakeep/bookmarks`, `backlinks` and `outgoing` of a note | nothing is listed | a note under the lock is not listed; a tag left with no visible note is dropped; a locked folder itself is still listed in `folder-prefs` (the tree shows it too) |
+
+- Import: the decision is made on the canonical path of each entry, before the
+  vault is read, in a dry run and when applying, so an entry under a lock answers
+  `error` with the message `locked: unlock it before importing here` whether its
+  content is identical to the note's or different, and is not written. The
+  bundled git history (`history.bundle`) is not grafted in while any lock is
+  closed; the answer then carries `"historySkipped": true`. A lock state that
+  cannot be read refuses the whole import, every entry point and a dry run
+  included, with `503 {"error":"lock_state_unavailable"}` before the archive is
+  looked at (see the table below).
+- Export: a skipped note is counted, never named. The streamed exports set
+  `X-Noteroot-Export-Skipped: <n>` (a zip of the selection too); an export job
+  reports `skipped` and, when the history was left out, `historyOmitted: true` in
+  its status. The git history bundle holds every note, so it is omitted while any
+  lock is closed for the request (including a lock the request cannot open that
+  covers a single note elsewhere): the streamed exports then set
+  `X-Noteroot-Export-History: omitted`. A request that holds every lock gets the
+  full export with the history. An unreadable lock state skips every note. The
+  header and the `skipped` field reveal a count only, never a name; the count
+  does depend on what exists behind a lock, so a selection of one path inside a
+  locked folder answers `skipped=1` or `404 nothing to export` according to
+  whether the note exists (an existence hint of one bit per path, accepted: the
+  tree lists a locked folder's name anyway).
+- Folder routes: the lock is keyed by path and does not travel with the folder, so
+  a move or delete that covers a lock the request has not opened is refused;
+  locks are not re-keyed. A request that holds every lock under the folder may
+  move it, and the locks then stay at the old paths (the moved notes are no
+  longer covered).
+- Plugins and hooks run without a session. The note store they use reads only
+  notes that no lock covers (a covered path reads as missing) and refuses writes
+  to a covered path, whatever the person who triggered the plugin has open. A
+  lock that is open for the signed-in person still hides its notes from plugins:
+  a plugin cannot enter a password and its output (a note it writes, a list it
+  builds) would carry what the lock hides to whoever reads it later. A plugin
+  write whose lock list cannot be read fails with an error (closed). The lock
+  list is cached for 2 s per notebook and dropped when a lock is set or removed
+  through the API.
+- Trash: deleting one entry or emptying the whole trash (`DELETE trash`,
+  `POST trash/purge?all=1`) needs the locks of the place the note came from (all
+  locks, for the whole trash) open, as a restore does.
+
+#### When the lock state cannot be read, and what a client can cause
+
+All lock decisions read the notebook's state database on a context of their own,
+detached from the request (`context.WithoutCancel`, bounded at 10 s). A client
+that disconnects, half-closes the connection or times out cancels its request
+context, and that must never open a lock: the answer to such a request is the
+answer the lock gives (`423` and so on), whether or not the client is still
+there to read it. The state database is never renamed or recreated because of
+such a failure: it is quarantined (`state.db.corrupt`, a new empty database in
+its place, an ERROR in the log) only when SQLite itself reports a corrupt or
+not-a-database file or a failed integrity check; a cancelled or expired context,
+a busy database or an I/O error is returned as the error it is and the file is
+left alone. A quarantine still discards the locks, sessions and note identities
+it held (recover them from a backup); it cannot be caused through the API.
+
+What is left is a state database that is busy for longer than its 5 s timeout, or
+missing or unreadable on disk. Then:
+
+| Route | Lock state unreadable |
+|---|---|
+| import (`import`, `import/jobs/{id}/complete`, `import/archive`, `note/import`), dry run included | `503 lock_state_unavailable`, nothing read or written |
+| `POST folder`, `PATCH folder`, `DELETE folder`, `POST trash/restore-folder`, `DELETE trash/folder`, `POST trash/purge?all=1` | `503 lock_state_unavailable` |
+| bulk reads: exports (skipped notes), `folder-prefs`, `tags`, `duplicates`, `resources/{sha}/refs`, `karakeep/bookmarks`, `backlinks` and `outgoing`, comments | nothing is listed, every note skipped |
+| `GET search` (and saved searches) | no hit |
+| plugin note store (read and write) | an error |
+| one-note routes (`GET`, `PUT`, `DELETE note`, `raw`, `history`, `note/export`, rename, single trash restore and delete), `GET tree` | `503 lock_state_unavailable`, nothing read or written (the tree is not served) |
+| lock set and remove (`PUT`/`DELETE contentlock`) | `500`, nothing changed |
+| attachment and image `Cache-Control` | `no-store` |
+| trash retention sweep (boot, schedule, settings save, `POST trash/purge`) | skipped, nothing is purged |
+
+Everything fails closed (SEC-19.1): when nothing says whether a note is locked, no
+route guesses. The cost is availability: a notebook whose `state.db` cannot be
+read (busy beyond its timeout, an external exclusive lock, permissions, I/O)
+answers `503` on every guarded route until that is fixed, whether or not it holds
+any lock, because the lock list is what cannot be read. A notebook without a
+`state.db`, or whose damaged `state.db` was quarantined and recreated empty, simply
+has no locks. To recover, find the WARN log line `lock state unavailable` with its
+`reason` (`timeout`, `busy`, `permission`, `io`) and `err`, fix the file named
+there (release the lock another process holds, restore permissions, or move a
+damaged `state.db` away so it is rebuilt empty, losing its locks, sessions and
+identities) and retry; no restart is needed. The integrity check of `state.db`
+runs once per process and path (not per request), and is repeated after a failed
+open.
+
+The trash retention sweep leaves entries whose original place is covered by a
+content lock (open or closed: the sweep has no session) alone; they expire once
+the lock is removed (QA-2.1). A notebook that is encrypted and locked answers its usual
+`423 encrypted` instead of the `503`.
+
+Lock paths are compared exactly as stored: case-sensitively, like the vault on
+Linux. On a case-insensitive filesystem (a macOS or Windows volume mounted under
+the vault) `F/g.md` reaches the folder `f`, so a lock on `f` is not enforced for
+that spelling; keep the data directory on a case-sensitive filesystem.
 
 Paths and locks: every `path` (query, or `path`, `from` and `to` in a JSON
 body) is canonicalised with the function the vault resolves files with
@@ -995,5 +1109,3 @@ curl -H "Authorization: Bearer $NR_TOKEN" \
 ```
 
 Scoped moves (#360): while a run names only some notebooks, `423` applies to writes about those notebooks; writes that name no notebook (creating a notebook, the storage endpoints, Karakeep and Slink handlers) stay open. A run of every notebook with no per-notebook modes pauses every write.
-
-Known gaps (tracked in #372, to be closed before 0.7.0 ships): notebook import and import jobs do not check content locks on their entries; moving or deleting a folder checks only the folder and its ancestors, not locks below it; the whole-notebook export (tar, HTML zip, export jobs) checks only a notebook-level lock; the plugin note store and folder preferences ignore content locks. Statements above that a lock covers "every route" do not hold for these until #372 is fixed.

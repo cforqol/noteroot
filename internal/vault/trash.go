@@ -476,6 +476,11 @@ func (t *Trash) Purge(olderThan time.Time) (int, error) {
 	return t.removeWhere(func(e TrashEntry) bool { return e.DeletedAt.Before(olderThan) })
 }
 
+// PurgeUnless is Purge that leaves alone the entries keep selects.
+func (t *Trash) PurgeUnless(olderThan time.Time, keep func(TrashEntry) bool) (int, error) {
+	return t.removeWhere(func(e TrashEntry) bool { return e.DeletedAt.Before(olderThan) && !keep(e) })
+}
+
 // Empty deletes every trashed note for good.
 func (t *Trash) Empty() (int, error) {
 	return t.removeWhere(func(TrashEntry) bool { return true })

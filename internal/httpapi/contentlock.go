@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -30,9 +32,43 @@ import (
 
 // lockState bundles the two state-DB reads a request needs so a handler
 // never opens the database twice.
+//
+// Every read and write of a lock decision runs on ls.ctx, never on the request
+// context: a client that aborts or half-closes cancels the request context,
+// and a guard whose read fails on it would let the request through (SEC-18.2).
+// ls.ctx is detached from the request and bounded by lockStateTimeout.
 type lockState struct {
 	db       *state.DB
 	sessions []string
+	ctx      context.Context
+	cancel   context.CancelFunc
+}
+
+// lockStateTimeout bounds one request's lock-state work.
+const lockStateTimeout = 10 * time.Second
+
+// lockOpenTimeout bounds the wait for the state database and its open, before
+// lockStateTimeout starts.
+var lockOpenTimeout = 30 * time.Second
+
+// lockStateReason names why a lock state could not be read, for the log line
+// the owner searches for (reason=...).
+func lockStateReason(err error) string {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "timeout"
+	case strings.Contains(msg, "locked"), strings.Contains(msg, "busy"):
+		return "busy"
+	case errors.Is(err, os.ErrPermission):
+		return "permission"
+	}
+	return "io"
+}
+
+// lockStateContext is the context for lock decisions of request r.
+func lockStateContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), lockStateTimeout)
 }
 
 func (s *Server) openLockState(r *http.Request, slug string) (*lockState, bool) {
@@ -40,22 +76,36 @@ func (s *Server) openLockState(r *http.Request, slug string) (*lockState, bool) 
 	if !ok {
 		return nil, false
 	}
-	db, _, err := state.OpenFor(r.Context(), nb.Layout.StateDB(), nb.Layout.Vault())
+	// The wait for the per-path open lock and the open itself have a budget of
+	// their own; the 10 s of the reads starts after them (SEC-19.1).
+	openCtx, openCancel := context.WithTimeout(context.WithoutCancel(r.Context()), lockOpenTimeout)
+	db, _, err := state.OpenFor(openCtx, nb.Layout.StateDB(), nb.Layout.Vault())
+	openCancel()
 	if err != nil {
+		s.log.Warn("lock state unavailable", "notebook", slug, "reason", lockStateReason(err), "err", err)
 		return nil, false
 	}
+	ctx, cancel := lockStateContext(r)
 	tokens := lock.ParseTokens(cookieValue(r, lock.CookieName(slug)))
-	paths, err := db.SessionPaths(r.Context(), tokens)
+	paths, err := db.SessionPaths(ctx, tokens)
 	if err != nil {
+		s.log.Warn("lock state unavailable", "notebook", slug, "reason", lockStateReason(err), "err", err)
 		_ = db.Close()
+		cancel()
 		return nil, false
 	}
-	return &lockState{db: db, sessions: paths}, true
+	return &lockState{db: db, sessions: paths, ctx: ctx, cancel: cancel}, true
 }
 
 func (ls *lockState) close() {
-	if ls != nil && ls.db != nil {
+	if ls == nil {
+		return
+	}
+	if ls.db != nil {
 		_ = ls.db.Close()
+	}
+	if ls.cancel != nil {
+		ls.cancel()
 	}
 }
 
@@ -93,7 +143,7 @@ func (ls *lockState) allowsDir(r *http.Request, dir string) (bool, error) {
 // checkCanon is check on a target that is already canonical (canonPath or
 // canonDir).
 func (ls *lockState) checkCanon(r *http.Request, target string) (protected, allowed bool, err error) {
-	locks, err := ls.db.LocksFor(r.Context(), target)
+	locks, err := ls.db.LocksFor(ls.ctx, target)
 	if err != nil {
 		return false, false, err
 	}
@@ -105,11 +155,72 @@ func (ls *lockState) checkCanon(r *http.Request, target string) (protected, allo
 	return len(locks) > 0, true, nil
 }
 
+// lockGate is a request's view of every lock in one notebook: the paths of the
+// locks it has not opened. Bulk routes (import, export, the lists that name
+// notes by path) read it once and decide every note in memory, so a notebook
+// of thousands of notes costs one lock read, and one without locks costs
+// nothing more than that.
+type lockGate struct {
+	closed []string // lock paths no session of the request opens
+	locks  int      // locks stored, open or closed
+}
+
+// gate reads the stored locks once.
+func (ls *lockState) gate() (*lockGate, error) {
+	configs, err := ls.db.LockConfigs(ls.ctx)
+	if err != nil {
+		return nil, err
+	}
+	g := &lockGate{locks: len(configs)}
+	for _, c := range configs {
+		if !lock.Covers(ls.sessions, c.Path) {
+			g.closed = append(g.closed, c.Path)
+		}
+	}
+	return g, nil
+}
+
+// lockGateFor reads the gate of slug for r. ok is false when the lock state
+// cannot be read: each caller then decides, and the bulk routes refuse.
+func (s *Server) lockGateFor(r *http.Request, slug string) (g *lockGate, ok bool) {
+	ls, lok := s.openLockState(r, slug)
+	if !lok {
+		return nil, false
+	}
+	defer ls.close()
+	g, err := ls.gate()
+	if err != nil {
+		return nil, false
+	}
+	return g, true
+}
+
+// anyClosed reports whether some lock stays shut for the request.
+func (g *lockGate) anyClosed() bool { return len(g.closed) > 0 }
+
+// blocks reports whether the note at target is behind a closed lock. The path
+// is looked up the way the vault resolves it (canonPath); one the vault
+// refuses is blocked.
+func (g *lockGate) blocks(target string) bool {
+	c, err := canonPath(target)
+	return err != nil || g.blocksCanon(c)
+}
+
+// blocksCanon is blocks on a canonical path (canonPath or canonDir).
+func (g *lockGate) blocksCanon(target string) bool {
+	for _, p := range g.closed {
+		if lock.CoverPath(p, target) {
+			return true
+		}
+	}
+	return false
+}
+
 // revealsLockedTree reports whether the request holds an open session on
 // a folder or notebook lock — the case where the tree lists what that
 // lock would otherwise hide. A note lock never changes the tree.
 func (ls *lockState) revealsLockedTree(r *http.Request) bool {
-	configs, err := ls.db.LockConfigs(r.Context())
+	configs, err := ls.db.LockConfigs(ls.ctx)
 	if err != nil {
 		return false
 	}
@@ -162,18 +273,18 @@ func (s *Server) notebookLocked(r *http.Request, slug string) bool {
 // outlive the session in a browser or proxy cache: an encrypted notebook,
 // or one that holds any content lock (an attachment cannot be tied to the
 // note that embeds it, so every blob in a locked notebook is treated as
-// protected). A failed lock read keeps def, like lockGuard.
+// protected). A failed lock read gives no-store: the notebook may hold locks.
 func (s *Server) resourceCacheControl(r *http.Request, nb *notebooks.Notebook, def string) string {
 	if nb.Manifest.Encrypted() {
 		return "no-store"
 	}
 	ls, ok := s.openLockState(r, nb.Manifest.Slug)
 	if !ok {
-		return def
+		return "no-store"
 	}
 	defer ls.close()
-	configs, err := ls.db.LockConfigs(r.Context())
-	if err == nil && len(configs) > 0 {
+	configs, err := ls.db.LockConfigs(ls.ctx)
+	if err != nil || len(configs) > 0 {
 		return "no-store"
 	}
 	return def
@@ -201,22 +312,25 @@ func (s *Server) lockGuard(w http.ResponseWriter, r *http.Request, slug, target 
 }
 
 // lockGuardCanon is lockGuard on a canonical target (canonPath or canonDir).
+//
+// It fails closed (SEC-19.1): when the lock state cannot be read (a timeout, a
+// busy or unreadable state.db, an I/O or permission error) the request is
+// refused with 503 lock_state_unavailable, whatever the route, because nothing
+// says whether the target is locked and a client can bring on a timeout by load
+// alone. A notebook without a state.db, or one whose damaged state.db was
+// quarantined and recreated empty (state.OpenDB), has no locks and opens fine.
+// The owner recovers by fixing the file named in the WARN log (reason code).
 func (s *Server) lockGuardCanon(w http.ResponseWriter, r *http.Request, slug, target string) bool {
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		// Locks are advisory and stored in the same durable database the
-		// rest of the app treats as recoverable. If it cannot be read we
-		// cannot know whether a lock exists, and wedging every note behind
-		// a broken database is worse than briefly failing open — the lock
-		// is a UI gate, not secrecy.
-		s.log.Warn("lock check skipped: state unavailable", "notebook", slug)
-		return true
+		s.lockStateUnavailable(w, slug, "state unavailable")
+		return false
 	}
 	defer ls.close()
 	protected, allowed, err := ls.checkCanon(r, target)
 	if err != nil {
-		s.log.Warn("lock check skipped: read failed", "notebook", slug, "err", err)
-		return true
+		s.lockStateUnavailable(w, slug, "read failed", "err", err)
+		return false
 	}
 	if !allowed {
 		writeLocked(w, target)
@@ -227,6 +341,21 @@ func (s *Server) lockGuardCanon(w http.ResponseWriter, r *http.Request, slug, ta
 	}
 	return true
 }
+
+// lockStateUnavailable answers a request whose lock decision could not be made:
+// 503 lock_state_unavailable, or the encryption answer for a notebook that is
+// locked (its state lives behind the key).
+func (s *Server) lockStateUnavailable(w http.ResponseWriter, slug, reason string, attrs ...any) {
+	s.log.Warn("lock check refused: "+reason, append([]any{"notebook", slug}, attrs...)...)
+	if nb, ok := s.reg.Get(slug); ok && nb.Manifest.Encrypted() && !s.reg.Unlocked(slug) {
+		writeEncryptionLocked(w)
+		return
+	}
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": errLockStateUnavailable})
+}
+
+// errLockStateUnavailable is the machine-readable error of that answer.
+const errLockStateUnavailable = "lock_state_unavailable"
 
 // lockGuardDir is lockGuard for a folder operand (create, move, delete a
 // folder): the target gets the folder form "dir/", so a folder lock on dir
@@ -242,6 +371,43 @@ func (s *Server) lockGuardDir(w http.ResponseWriter, r *http.Request, slug, dir 
 		return false
 	}
 	return s.lockGuardCanon(w, r, slug, c)
+}
+
+// lockGuardTree is lockGuardDir for an operation on everything inside dir ("" is
+// the whole notebook): a folder move, delete, trash or restore. It refuses with
+// 423 when the folder or an ancestor is locked and not open, and also when any
+// lock inside the folder is not open (SEC-15): the lock is keyed by path and
+// does not travel with its content, so a move would leave it behind and a
+// delete would trash what it protects. Re-keying locks with the folder is not
+// done; a request that holds every lock inside the folder may move it, and the
+// locks stay at the old paths.
+func (s *Server) lockGuardTree(w http.ResponseWriter, r *http.Request, slug, dir string) bool {
+	c, err := canonDir(dir)
+	if err != nil {
+		writeInvalidPath(w)
+		return false
+	}
+	if !s.lockGuardCanon(w, r, slug, c) {
+		return false
+	}
+	ls, ok := s.openLockState(r, slug)
+	if !ok {
+		s.lockStateUnavailable(w, slug, "state unavailable")
+		return false
+	}
+	defer ls.close()
+	under, err := ls.db.LocksUnder(ls.ctx, c)
+	if err != nil {
+		s.lockStateUnavailable(w, slug, "read failed", "err", err)
+		return false
+	}
+	for _, l := range under {
+		if !lock.Covers(ls.sessions, l.Path) {
+			writeLocked(w, l.Path)
+			return false
+		}
+	}
+	return true
 }
 
 // writeLocked answers 423 Locked so the client can prompt for the path
@@ -319,7 +485,9 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password too short"})
 		return
 	}
-	if err := ls.db.SetLockConfig(r.Context(), rel, state.PathKind(kind), hash, salt); err != nil {
+	s.pluginLocks.invalidate(slug)
+	defer s.pluginLocks.invalidate(slug)
+	if err := ls.db.SetLockConfig(ls.ctx, rel, state.PathKind(kind), hash, salt); err != nil {
 		s.stateFailed(w, slug, "lock failed")
 		return
 	}
@@ -329,13 +497,13 @@ func (s *Server) setContentLock(w http.ResponseWriter, r *http.Request) {
 	tokens := lock.ParseTokens(cookieValue(r, lock.CookieName(slug)))
 	remaining := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
-		paths, err := ls.db.SessionPaths(r.Context(), []string{tok})
+		paths, err := ls.db.SessionPaths(ls.ctx, []string{tok})
 		if err != nil {
 			s.stateFailed(w, slug, "lock failed")
 			return
 		}
 		if len(paths) > 0 && paths[0] == rel {
-			_ = ls.db.DeleteSession(r.Context(), tok)
+			_ = ls.db.DeleteSession(ls.ctx, tok)
 			continue
 		}
 		remaining = append(remaining, tok)
@@ -373,7 +541,9 @@ func (s *Server) deleteContentLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ls.close()
-	if err := ls.db.DeleteLockConfig(r.Context(), norm); err != nil {
+	s.pluginLocks.invalidate(slug)
+	defer s.pluginLocks.invalidate(slug)
+	if err := ls.db.DeleteLockConfig(ls.ctx, norm); err != nil {
 		if errors.Is(err, state.ErrNoLockConfig) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no lock on that path"})
 			return
@@ -423,7 +593,7 @@ func (s *Server) unlockContentLock(w http.ResponseWriter, r *http.Request) {
 	// them may be the one the user meant. The most specific lock is the
 	// natural target, but matching any lock on the path keeps the flow
 	// forgiving when a folder and its parent both have passwords.
-	locks, err := ls.db.LocksFor(r.Context(), norm)
+	locks, err := ls.db.LocksFor(ls.ctx, norm)
 	if err != nil {
 		s.stateFailed(w, slug, "lock check failed")
 		return
@@ -453,7 +623,7 @@ func (s *Server) unlockContentLock(w http.ResponseWriter, r *http.Request) {
 		s.stateFailed(w, slug, "unlock failed")
 		return
 	}
-	expires, err := ls.db.CreateSession(r.Context(), matched.Path, token)
+	expires, err := ls.db.CreateSession(ls.ctx, matched.Path, token)
 	if err != nil {
 		s.stateFailed(w, slug, "unlock failed")
 		return
@@ -496,7 +666,7 @@ func (s *Server) relockContentLock(w http.ResponseWriter, r *http.Request) {
 	tokens := lock.ParseTokens(cookieValue(r, lock.CookieName(slug)))
 	remaining := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
-		paths, err := ls.db.SessionPaths(r.Context(), []string{tok})
+		paths, err := ls.db.SessionPaths(ls.ctx, []string{tok})
 		if err != nil {
 			s.stateFailed(w, slug, "lock check failed")
 			return
@@ -511,7 +681,7 @@ func (s *Server) relockContentLock(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if drop {
-			_ = ls.db.DeleteSession(r.Context(), tok)
+			_ = ls.db.DeleteSession(ls.ctx, tok)
 			continue
 		}
 		remaining = append(remaining, tok)
@@ -541,7 +711,7 @@ func (s *Server) contentLockStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ls.close()
 
-	locks, err := ls.db.LocksFor(r.Context(), rel)
+	locks, err := ls.db.LocksFor(ls.ctx, rel)
 	if err != nil {
 		s.stateFailed(w, slug, "lock check failed")
 		return
@@ -555,7 +725,7 @@ func (s *Server) contentLockStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Exact lock on this path, for the UI to show "locked/locked by parent".
-	exact, hasExact, _ := ls.db.GetLockConfig(r.Context(), rel)
+	exact, hasExact, _ := ls.db.GetLockConfig(ls.ctx, rel)
 	resp := map[string]any{
 		"path":     rel,
 		"locked":   len(locks) > 0,

@@ -2022,6 +2022,14 @@ async function deleteMultiNotes() {
   });
 }
 
+// What an export left out because of a content lock that is not open, as the
+// sentence that ends a download toast: " 3 notes behind a closed lock were left
+// out; the git history was left out." (nothing when nothing was left out).
+function leftOutNotice(info) {
+  const msg = notesApi.exportLeftOutMessage(info);
+  return msg ? ` ${msg[0].toUpperCase()}${msg.slice(1)}.` : "";
+}
+
 // Downloads a sidebar selection (notes and/or whole folders — the server
 // expands a folder path to every note beneath it) as a .zip. Shared by
 // the multi-bar's Download button, its attachments submenu, and the
@@ -2030,9 +2038,10 @@ async function deleteMultiNotes() {
 async function actionDownloadSelection(paths, attachments) {
   if (!slug || paths.length === 0) return;
   await guarded(async () => {
-    const blob = await notesApi.exportSelection(slug, paths, { attachments });
+    let leftOut = {};
+    const blob = await notesApi.exportSelection(slug, paths, { attachments, onLeftOut: (i) => { leftOut = i; } });
     downloadBlob(blob, selectionFileName(slug, paths));
-    toast(`Downloaded ${paths.length} item${paths.length === 1 ? "" : "s"}${attachments ? " with attachments" : ""}.`);
+    toast(`Downloaded ${paths.length} item${paths.length === 1 ? "" : "s"}${attachments ? " with attachments" : ""}.${leftOutNotice(leftOut)}`);
   });
 }
 
@@ -5861,7 +5870,8 @@ async function guarded(fn) {
     await fn();
   } catch (e) {
     console.error("[ui] action failed", { status: e.status, message: e.message });
-    toast(e.status === 412 ? "That name already exists." : e.message, true);
+    if (e.status === 423) toast("This folder or a note in it is locked: unlock it first.", true);
+    else toast(e.status === 412 ? "That name already exists." : e.message, true);
   }
 }
 
@@ -7638,9 +7648,9 @@ $("trash-empty")?.addEventListener("click", cleanUpTrash);
 async function actionExportNotebook() {
   if (!slug) return;
   await guarded(async () => {
-    const { url } = await notesApi.exportNotebookReady(slug);
+    const { url, skipped, historyOmitted } = await notesApi.exportNotebookReady(slug);
     downloadUrl(url, exportFileName(slug));
-    toast("Export ready, download starting");
+    toast(`Export ready, download starting.${leftOutNotice({ skipped, historyOmitted })}`);
   });
 }
 

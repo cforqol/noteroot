@@ -56,10 +56,10 @@ func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "index unavailable"})
 		return
 	}
-	hider := s.lazyCommentHider(r, nb, v)
+	hider := s.lazyReadHider(r, nb, v)
 	defer hider.close()
 	for tag, paths := range tags {
-		paths = slices.DeleteFunc(paths, hider.hide) // a comment of a locked note (#363)
+		paths = slices.DeleteFunc(paths, hider.hide) // behind a closed lock, or a comment of a locked note (#363, SEC-17)
 		if len(paths) == 0 {
 			delete(tags, tag)
 			continue
