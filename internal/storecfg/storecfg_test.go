@@ -432,3 +432,18 @@ func TestApply_aRepeatedApplyKeepsTheFirstOfferTime(t *testing.T) {
 		t.Fatalf("%+v", m)
 	}
 }
+
+func TestApply_aMoveBackToLocalForgetsItsMigrationRecord(t *testing.T) {
+	dir := t.TempDir()
+	m := Migration{Kind: KindToLocal, Dest: loc, SrcID: strings.Repeat("ab", 16), DstID: strings.Repeat("cd", 16), State: MigrationComplete}
+	if err := WriteMigration(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	_ = WritePending(dir, Pending{Location: loc, StoreID: m.SrcID, Choice: ChoiceToLocal, Notes: ModeLocal})
+	if _, err := Apply(dir, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := ReadMigration(dir); ok {
+		t.Fatal("the record outlived the switch")
+	}
+}

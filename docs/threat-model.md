@@ -572,6 +572,53 @@ polling page cannot make the server walk the disks and call the store on
 every request. "Keep them here" and the fresh-install rule are recorded in
 `storage-mode.json` (0600), which holds no secret.
 
+## Moving notes back to local disk (#359)
+
+The reverse move reads the object store with the server's own credentials and
+writes into the notebooks' directories, so the new surface is the mapping of
+store keys to file paths: a hostile or damaged store must not be able to write
+outside a notebook's directories, through a link, or over another file than the
+key names. The sink therefore accepts only the canonical key of a note, a trash
+name or an attachment sha (the same predicates hydration uses; a different
+spelling of the same file is refused), refuses dot segments, escapes and
+separators, walks every directory one component at a time and refuses a symlink
+or a non-directory on the way and a link or directory in the file's place, and
+never opens a file through a link. Writes go to a hidden temp file in the
+target directory (a planted link in the temp's place is removed, not followed),
+are fsynced and renamed, so a kill leaves the old file or the whole new one;
+an existing file is replaced only after the new bytes were completely
+written. The store is only read (`ReadOnly` wrapper; a test counts zero put and
+delete requests) and the source marker must be this server's own id. Free
+space is checked before anything is recorded so a full disk cannot be reached
+by a start, with a margin of 5 % or 256 MiB, and again on resume. Sealed
+objects of encrypted notebooks are copied as they are. Responses and logs carry
+counts and reason codes only. The copy in the store is never deleted by
+NoteRoot, so notes the owner no longer wants there must be removed by them.
+
+Review round 1 closed these: a sealed id for a notebook that is not encrypted
+is refused (a damaged or hostile store could otherwise flip it to the opaque
+layout); the opaque-layout marker is written through a temp file and a rename
+and never through a link planted at the manifest's name; the hidden temp files
+of a killed or cancelled run are removed at the start and end of every run;
+creates, renames and removes go through an `os.Root` on the notebook directory,
+so a folder swapped for a link between the check and the write cannot take a
+write out of the notebook directory. Disk failures are reported as such
+(`local_write`, `insufficient_space`), not as a store failure. A start that
+would overwrite differing local files needs the owner's explicit `replace`.
+
+Known residuals: (1) a local actor who can write in the notebook directory and
+swaps a folder for a link to another folder inside the same notebook directory
+between the check and the write can redirect one write there (the root
+confines it to the notebook, it cannot be closed without a kernel-level
+no-follow walk on every platform); that actor can already edit the notes. (2)
+Differing local files that the owner confirmed are replaced without a backup
+copy; bytes are not re-hashed against the sha name of an attachment. (3) A
+same-size local file with other bytes is replaced but not counted in
+`replacedObjects`. (4) The store's copy of a note deleted in external mode
+whose store delete failed is written back (a reconcile was not run first).
+(5) A symlinked note file makes a run fail with `error`: the sink refuses a
+non-regular file in the place of a note.
+
 ## Freehand drawing (#354)
 
 The pad draws on a canvas in the page and hands the browser's own PNG encoding
@@ -585,3 +632,6 @@ Insert. An unsaved drawing is lost on cancel; it is not written to the crash
 pads. After Insert a drawing is uploaded like any image, so it goes to Slink when
 that integration is on for images.
 
+Decision (#359 QA-2.1): a same-size local file whose bytes differ from the store copy is replaced without the `replace` confirmation: the plan compares sizes only, because comparing bytes would download every object twice. This is accepted because in external mode the store is the source of truth and the local files are its cache; edits made on the disk behind the app are not supported. The confirmation still covers every file of another size.
+
+Residuals of the #359 security review (Low, accepted): emptying a sealed notebook's `.nr-manifest` after a move back can lose explicit empty folders and may pick another winner for notes that share a path (the index is rebuilt from the sealed headers); `resetNames` and `SweepTemps` act on paths a local actor with write access to the vault could redirect by swapping a parent directory or the manifest for a symlink within the notebook; the manifest is not marked when an existing sealed note is replaced, so its cached index stays stale until the next rebuild.

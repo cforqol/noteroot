@@ -98,6 +98,7 @@ func (s *Server) localBooks() []storemigrate.LocalBook {
 	for _, nb := range s.reg.List() {
 		out = append(out, storemigrate.LocalBook{
 			Slug: nb.Manifest.Slug, Vault: nb.Layout.Vault(), Trash: nb.Layout.Trash(), Resources: nb.Layout.Resources(),
+			Encrypted: nb.Manifest.Encrypted(),
 		})
 	}
 	return out
@@ -300,6 +301,9 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, f *refusal) {
 
 type toExternalRequest struct {
 	Confirm bool `json:"confirm"`
+	// Replace (the move back to disk only) confirms that local files the store
+	// copy overwrites are replaced.
+	Replace bool `json:"replace"`
 }
 
 func decodeToExternal(w http.ResponseWriter, r *http.Request) (toExternalRequest, bool) {
@@ -462,6 +466,7 @@ func (s *Server) storageModeStatus(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"effective": effective, "mode": mode.Mode, "s3Configured": s.cfg.S3Enabled(),
 		"declined": !mode.DeclinedAt.IsZero(), "ask": s.shouldAsk(mode), "cleanupOffer": mode.CleanupOffer != nil,
+		"reverse": s.reverseStatus(),
 	}
 	if mode.CleanupOffer != nil {
 		out["cleanup"] = s.cleanupStatus()

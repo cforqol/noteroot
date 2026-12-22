@@ -1,9 +1,11 @@
 /**
  * Settings, Server: move the notes from this server's disk to object storage
- * (#358, ADR 0007). The server plans, copies, verifies and pauses writes; this
- * file asks the owner, shows the plan and the progress, and offers the
- * cleanup of the local attachment copies once everything is verified.
- * Counts and codes only: no key, endpoint or credential is ever shown.
+ * (#358, ADR 0007) and back (#359). The server plans, copies, verifies and
+ * pauses writes; this file asks the owner, shows the plan and the progress,
+ * and offers the cleanup of the local attachment copies once everything is
+ * verified. Going back shows the bytes needed against the free space and the
+ * reason when they do not fit. Counts and codes only: no key, endpoint or
+ * credential is ever shown.
  */
 
 const BASE = '/api/v1/storage';
@@ -21,6 +23,9 @@ async function call(url, method, body, f) {
     const err = new Error(data.error || data.reason || `HTTP ${r.status}`);
     err.code = data.code;
     err.status = r.status;
+    err.needBytes = data.needBytes;
+    err.freeBytes = data.freeBytes;
+    err.requiredBytes = data.requiredBytes;
     throw err;
   }
   return data;
@@ -30,6 +35,8 @@ export const readMode = (f = fetch) => call(`${BASE}/mode`, 'GET', undefined, f)
 export const planToExternal = (f = fetch) => call(`${BASE}/to-external/plan`, 'POST', {}, f);
 export const startToExternal = (f = fetch) => call(`${BASE}/to-external/start`, 'POST', { confirm: true }, f);
 export const declineToExternal = (f = fetch) => call(`${BASE}/to-external/decline`, 'POST', {}, f);
+export const planToLocal = (f = fetch) => call(`${BASE}/to-local/plan`, 'POST', {}, f);
+export const startToLocal = (f = fetch, replace = false) => call(`${BASE}/to-local/start`, 'POST', replace ? { confirm: true, replace: true } : { confirm: true }, f);
 export const runCleanup = (f = fetch) => call(`${BASE}/cleanup`, 'POST', { confirm: true }, f);
 export const declineCleanup = (f = fetch) => call(`${BASE}/cleanup/decline`, 'POST', {}, f);
 
@@ -58,15 +65,24 @@ const REASONS = {
   timeout: 'the object store did not answer in time',
   access_denied: 'the object store refused access',
   unavailable: 'the object store is not reachable',
+  local_write: 'could not write to this server\u2019s disk',
   not_configured: 'object storage is not configured',
   unsupported: 'this kind of move is not supported',
+  insufficient_space: 'there is not enough free space on this server\u2019s disk',
 };
 
 /** The one-line status of where the notes live. */
 export function describeMode(m) {
   if (!m) return 'Storage status is not available.';
-  if (m.migration && m.migration.state === 'running') return 'Notes are being copied to object storage.';
-  if (m.migration && m.migration.state === 'complete') return 'The copy is verified. Restart NoteRoot to switch to object storage.';
+  const back = m.migration && m.migration.kind === 'to_local';
+  if (m.migration && m.migration.state === 'running') {
+    return back ? 'Notes are being copied back to this server\u2019s disk.' : 'Notes are being copied to object storage.';
+  }
+  if (m.migration && m.migration.state === 'complete') {
+    return back
+      ? 'The copy is verified. Restart NoteRoot to switch back to this server\u2019s disk. The object storage copy stays as it is.'
+      : 'The copy is verified. Restart NoteRoot to switch to object storage.';
+  }
   if (m.migration && m.migration.state === 'failed') return 'The copy stopped. Writes stay paused until it is resumed or cancelled.';
   if (m.effective === 'external') return 'Notes are stored in object storage.';
   if (!m.s3Configured) return 'Notes are stored on this server\u2019s disk. Object storage is not configured.';
@@ -79,6 +95,44 @@ export function describePlan(p) {
   const nb = Array.isArray(p.notebooks) ? p.notebooks.length : 0;
   return `${p.objects} objects (${humanBytes(p.bytes)}) in ${nb} notebook${nb === 1 ? '' : 's'}, about ${humanDuration(p.estimateSeconds)}. `
     + 'Writes are paused while it copies. Your files on this disk are not changed or removed.';
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** The plan of the move back: what is written, whether it fits, how long. */
+export function describeBackPlan(p) {
+  if (!p) return '';
+  let text;
+  if (!p.needBytes) {
+    text = 'Everything is already on this disk; the move only verifies it. Writes are paused for a moment.';
+  } else {
+    text = `${humanBytes(p.needBytes)} (${p.needObjects} of ${p.objects} objects) will be written to this server\u2019s disk, about ${humanDuration(p.estimateSeconds)}. `;
+    text += p.spaceChecked
+      ? `Free space: ${humanBytes(p.freeBytes)} (${humanBytes(p.requiredBytes)} are needed with a safety margin). `
+      : 'The free space could not be measured on this system. ';
+    text += 'Writes are paused while it copies. The object storage copy is not changed or removed.';
+  }
+  if (p.replacedObjects > 0) {
+    text += ` ${plural(p.replacedObjects, 'file')} on this disk differ from the copy in object storage and will be replaced by it`
+      + ` (${p.newObjects || 0} new). Changes made directly on the disk, outside NoteRoot, would be lost.`;
+  }
+  if (p.skippedObjects > 0) {
+    text += ` ${plural(p.skippedObjects, 'object')} in the store do not belong on this disk (unplaceable, orphaned or never uploaded) and ${p.skippedObjects === 1 ? 'stays' : 'stay'} there.`;
+  }
+  return text;
+}
+
+/** The label of the start button: a replace is named in it. */
+export function backStartLabel(p) {
+  const n = p?.replacedObjects || 0;
+  return n > 0 ? `Copy and replace ${plural(n, 'file')}` : 'Copy the notes back now';
+}
+
+/** Why a move back was refused for lack of room, in the owner's words. */
+export function describeSpaceError(e) {
+  if (!e || e.code !== 'insufficient_space') return '';
+  return `Not enough free space: the move needs ${humanBytes(e.needBytes)} (${humanBytes(e.requiredBytes)} with a safety margin) `
+    + `but only ${humanBytes(e.freeBytes)} is free on this server\u2019s disk. Free some space and review the move again.`;
 }
 
 /** Progress of a recorded migration: text and a 0-100 percentage. */
@@ -111,6 +165,7 @@ export function createStoragePanel(els, deps = {}) {
   const clearTimer = deps.clearTimer || ((t) => clearTimeout(t));
   let timer = null;
   let mode = null;
+  let backReplace = false;
 
   const show = (el, on) => { if (el) el.hidden = !on; };
 
@@ -119,6 +174,7 @@ export function createStoragePanel(els, deps = {}) {
     const running = mode?.migration && ['running', 'failed', 'complete'].includes(mode.migration.state);
     const can = !!mode && mode.s3Configured && mode.effective !== 'external' && !running;
     show(els.planBtn, can);
+    show(els.backBtn, !!mode?.reverse?.available && !running);
     show(els.progress, !!running);
     if (running) {
       const p = describeProgress(mode.migration);
@@ -174,6 +230,38 @@ export function createStoragePanel(els, deps = {}) {
     return refresh();
   }
 
+  async function backPlan() {
+    els.backText.textContent = 'Reading the notes and measuring the free space\u2026';
+    show(els.backStart, false);
+    try {
+      const p = await planToLocal(f);
+      els.backText.textContent = describeBackPlan(p);
+      backReplace = p.replacedObjects > 0;
+      els.backStart.textContent = backStartLabel(p);
+      show(els.backStart, true);
+      return p;
+    } catch (e) {
+      els.backText.textContent = describeSpaceError(e) || `Not possible: ${e.message}`;
+      return null;
+    }
+  }
+
+  async function backStart() {
+    show(els.backStart, false);
+    try {
+      await startToLocal(f, backReplace);
+      els.backText.textContent = '';
+      toast('Copying the notes back to this server\u2019s disk. Writes are paused until it is done.');
+    } catch (e) {
+      els.backText.textContent = describeSpaceError(e) || `Not started: ${e.message}`;
+    }
+    return refresh();
+  }
+
+  async function resume() {
+    return mode?.migration?.kind === 'to_local' ? backStart() : start();
+  }
+
   async function cleanup() {
     try {
       const r = await runCleanup(f);
@@ -192,11 +280,13 @@ export function createStoragePanel(els, deps = {}) {
 
   els.planBtn?.addEventListener('click', plan);
   els.start?.addEventListener('click', start);
-  els.resume?.addEventListener('click', start);
+  els.resume?.addEventListener('click', resume);
+  els.backBtn?.addEventListener('click', backPlan);
+  els.backStart?.addEventListener('click', backStart);
   els.cleanupRun?.addEventListener('click', cleanup);
   els.cleanupKeep?.addEventListener('click', keepLocal);
 
-  return { refresh, plan, start, cleanup, keepLocal, mode: () => mode, stop: () => clearTimer(timer) };
+  return { refresh, plan, start, backPlan, backStart, resume, cleanup, keepLocal, mode: () => mode, stop: () => clearTimer(timer) };
 }
 
 /**

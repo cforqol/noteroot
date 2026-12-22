@@ -1453,6 +1453,27 @@ start); `storage_cleanup.go` and `storemigrate/cleanup.go` remove local
 attachment copies one by one after the store's copy is re-hashed and equal.
 `web/lib/storage-local.js` is the Settings panel and the first-run question.
 
+Moving the notes back to local disk (#359): `storemigrate.ToLocalView` is the
+object store as a read-only source (`NotesOnly` plus live attachments under
+scoped keys, keys no notebook could hold dropped and counted), and
+`LocalStore{Sink: true}` is the destination: `Put` writes into the notebook's
+own vault, trash or attachment directory through a hidden temp file, fsync and
+rename, refuses non-canonical keys, path escapes and symlinks, and leaves an
+identical file untouched; `Head` and `Get` resolve a key straight to its file.
+`NeedToLocal` counts what is missing or different per directory and
+`internal/diskspace` compares it with the free space of each filesystem
+(`insufficient_space` before anything is recorded, again on resume).
+`launchMigration` picks both ends by `Migration.Kind`; `finalize` queues
+`{to_local, notes: local}` with the store's own id. `Config.DataLocal` makes
+`openResourcesRaw` use the local attachment store; the notes are local because
+`noteRemoteEnabled` is false. Still on S3 afterwards: offsite backups, the
+platform snapshot, drills and the probes (`S3Enabled`), not notes or
+attachments. The view looks each attachment up once per run, the sink writes
+through an `os.Root`, a disk failure is `ErrLocalWrite`/`ErrNoSpace`, and a
+finished run empties the name index of notebooks that got new sealed notes
+(mark file `.nr-tolocal`). Code: `internal/httpapi/storage_tolocal.go`,
+`storemigrate/{tolocal,localsink}.go`.
+
 **Object-store interface (#226, `internal/objstore`).** `objstore.Store` is the
 portable S3 subset: `Put` (atomic, exact size), `Get`, `Head`, `Delete`
 (missing is not an error) and a paged `List(prefix, token, limit)`. Keys are

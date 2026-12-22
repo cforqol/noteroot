@@ -37,6 +37,7 @@ func book(t *testing.T, slug string) LocalBook {
 	root := filepath.Join(t.TempDir(), slug)
 	b := LocalBook{
 		Slug:      slug,
+		Encrypted: slug == "secret",
 		Vault:     filepath.Join(root, "vault"),
 		Trash:     filepath.Join(root, ".notebook", "trash"),
 		Resources: filepath.Join(root, ".notebook", "resources"),
@@ -402,18 +403,6 @@ func TestLocalStore_aFileSwappedForASymlinkAfterTheSnapshotIsRefused(t *testing.
 	}
 	if _, err := s.Get(context.Background(), srcID+"/work/vault/a.md"); !errors.Is(err, objstore.ErrNotFound) {
 		t.Fatalf("%v", err)
-	}
-}
-
-func TestLocalStore_aSourceCannotBeWrittenAndASinkIsNotWritableYet(t *testing.T) {
-	for _, sink := range []bool{false, true} {
-		s := &LocalStore{ID: srcID, Sink: sink}
-		if err := s.Put(context.Background(), srcID+"/a/vault/a.md", strings.NewReader("x"), 1); !errors.Is(err, objstore.ErrUnsupported) {
-			t.Errorf("sink=%v put: %v", sink, err)
-		}
-		if err := s.Delete(context.Background(), srcID+"/a/vault/a.md"); !errors.Is(err, objstore.ErrUnsupported) {
-			t.Errorf("sink=%v delete: %v", sink, err)
-		}
 	}
 }
 

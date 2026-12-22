@@ -8473,6 +8473,7 @@ refreshStorageChangePending();
 const storagePanel = createStoragePanel({
   status: $("sl-status"), planBtn: $("sl-plan"), planText: $("sl-plan-text"), start: $("sl-start"),
   progress: $("sl-progress"), bar: $("sl-bar"), progressText: $("sl-progress-text"), resume: $("sl-resume"),
+  backBtn: $("sl-back"), backText: $("sl-back-text"), backStart: $("sl-back-start"),
   cleanup: $("sl-cleanup"), cleanupText: $("sl-cleanup-text"), cleanupRun: $("sl-cleanup-run"), cleanupKeep: $("sl-cleanup-keep"),
 }, { toast: (m, e) => toast(m, e) });
 storagePanel.refresh().then((m) => askToMove(m, formDialog)).then((review) => {

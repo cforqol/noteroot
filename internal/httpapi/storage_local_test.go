@@ -532,11 +532,11 @@ func TestToExternal_aFileChangedAfterItWasCopiedIsCarriedOverBeforeTheSwitch(t *
 
 func TestToExternal_aRecordOfAnUnknownDirectionFailsInsteadOfGuessing(t *testing.T) {
 	e := newLocalEnv(t)
-	m := storecfg.Migration{Kind: storecfg.KindToLocal, Dest: e.srv.currentTestLocation(), SrcID: oldStoreID, DstID: newStoreID, State: storecfg.MigrationRunning}
-	if err := storecfg.WriteMigration(e.srv.cfg.DataDir, m); err != nil {
-		t.Fatal(err)
+	// a kind the record validation would refuse to write: only a launch can meet it
+	m := storecfg.Migration{Kind: "sideways", Dest: e.srv.currentTestLocation(), SrcID: oldStoreID, DstID: newStoreID, State: storecfg.MigrationRunning}
+	if err := e.srv.launchMigration(m); err == nil {
+		t.Fatal("no error")
 	}
-	e.srv.initMigration()
 	if got, _ := e.srv.migrationSnapshot(); got.State != storecfg.MigrationFailed || got.Reason != "unsupported" {
 		t.Fatalf("%+v", got)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"noteroot/internal/config"
 	"noteroot/internal/crypt"
+	"noteroot/internal/diskspace"
 	"noteroot/internal/git"
 	"noteroot/internal/index"
 	"noteroot/internal/integrations"
@@ -106,6 +107,9 @@ type Server struct {
 	askCache askCache
 	// migr is the recorded migration to a new store location (#253).
 	migr migrationRun
+	// diskProbe measures free space for the move back to disk (#359); nil
+	// means the real statfs. Tests inject it.
+	diskProbe diskspace.Prober
 	// storeHealth is the read-only switch of the notes store (#231).
 	storeHealth *objstore.Health
 	// probe is the last capability probe of the S3 store (#236).
@@ -226,6 +230,8 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /api/v1/storage/to-external/plan", mutating(s.toExternalPlan))
 	mux.Handle("POST /api/v1/storage/to-external/start", mutating(s.toExternalStart))
 	mux.Handle("POST /api/v1/storage/to-external/decline", mutating(s.toExternalDecline))
+	mux.Handle("POST /api/v1/storage/to-local/plan", mutating(s.toLocalPlan))
+	mux.Handle("POST /api/v1/storage/to-local/start", mutating(s.toLocalStart))
 	mux.Handle("POST /api/v1/storage/cleanup", mutating(s.cleanupRun))
 	mux.Handle("POST /api/v1/storage/cleanup/decline", mutating(s.cleanupDecline))
 	mux.Handle("POST /api/v1/storage/change/confirm", mutating(s.confirmStorageChange))

@@ -332,6 +332,86 @@ Attachments follow today's behaviour: with S3 configured, new attachments
 already go to object storage, so declining the move concerns the notes only
 (the ticket's acceptance criterion is reworded accordingly).
 
+## Decisions for #359 (object storage back to local disk)
+
+Owner decision (#105): the same machinery as #358 with the disk as the
+destination. The source is the configured store (its marker must be this
+server's own id), read only by construction (`storemigrate.ReadOnly`), narrowed
+to `vault/` and `trash/` (`NotesOnly`) plus an overlay that presents each
+notebook's live attachment shas as scoped keys (`<id>/<nb>/blobs/<sha>`, read
+through `objstore.Blobs` with the bare-sha fallback the live reader uses). The
+destination is `LocalStore{Sink: true}`, which writes straight into the
+notebooks' real vault, trash and attachment directories (hidden temp file,
+fsync, rename), so the move needs no staging copy and no doubled disk use. A
+key is mapped to a file by the inverse of the listing, strictly: the canonical
+key of a note the vault package accepts (`vault.LocalRel`, `IsNote`,
+`IsOpaqueObject`), of a trash name or of a sha, nothing else, never through a
+symlink. Objects no notebook could hold (they are not shown by hydration
+either) are left in the store and counted. Writes are paused, so the store is
+authoritative: an existing local file is replaced only after the new bytes are
+completely written; an identical one is left alone; local-only files are never
+deleted. The sealed bytes of encrypted notebooks are copied as they are.
+
+Free space (`internal/diskspace`, statfs behind a unix build tag, a skipping
+stub elsewhere, injectable): need is the bytes of source objects missing or of
+another size locally, required is need plus the larger of 5 % and 256 MiB, per
+filesystem (device) touched. Short of room, plan and start answer
+`409 insufficient_space {needBytes, freeBytes, requiredBytes}` before anything
+is recorded; the check repeats on every resume. A same-size file counts as
+present: a replacement needs one temp file at a time, which the margin covers.
+
+At finalize the pending change is `{choice: to_local, notes: local}` with the
+source store's id, so the store stays this server's backup target; `Apply`
+writes mode `local`, forgets the migration record, and `config.Load` sets
+`DataLocal`. With `DataLocal` attachments use the local store
+(`resources.NewStore` with an empty S3 config) and the notes are local
+(`noteRemoteEnabled` is false, so git shipping, hydration, reconcile and the
+probe loop are off); what still uses S3 is offsite backups, the platform
+snapshot, drills, the connection test and the capability probe. The marker of
+the destination is synthetic (its id is in the migration record), so nothing
+is written for it. NoteRoot never writes to or deletes from the store in this
+direction; the owner removes the copies there if they are unwanted.
+Per-notebook scope (#360) is not part of this change.
+
+Review round 1 of #359:
+
+- The plan reports what the move leaves in the store (`skippedObjects`): keys
+  no notebook directory could hold, a sealed id (`vault/ab/<hex>`) of a
+  notebook that is not encrypted (it would flip the notebook to the opaque
+  layout; `LocalBook.Encrypted` gates it), referenced attachments never
+  uploaded, and orphan attachments (scoped or legacy) no notebook references.
+- The view looks every attachment up once per view (one view per run, a new
+  run builds a new one): HEAD requests grow with the attachments, not with
+  units times attachments. The note listing is still rebuilt when a listing
+  starts over, so reconcile sees notes that changed during the copy.
+- A failed local write is `ErrLocalWrite` (`local_write`; a full disk or quota,
+  `ErrNoSpace`, is `insufficient_space`), never `unavailable`: the store is
+  not what failed. Source read errors are not mistaken for disk errors
+  (`tagWriter`).
+- The plan splits `newObjects` from `replacedObjects`. The store is
+  authoritative only for edits that went through the app, so a start that
+  would overwrite differing local files needs `replace:true`
+  (`replace_confirm_required`); the web button says "Copy and replace N
+  files". No hidden backup of the replaced file is kept: the owner is told
+  before, and the file is replaced atomically.
+- A sealed note written for the first time leaves an empty mark file
+  (`.nr-tolocal`) in the vault root. Finalize, before the switch is queued,
+  empties the manifest of each marked vault and removes the mark, so the next
+  unlock rebuilds the name index from the sealed headers (as a hydration into
+  an empty cache does). The mark survives a kill, so a resumed run still does
+  it; a manifest that is a link or not a plain file is left alone.
+- Hidden temp files (`.<name>.nrtmp`) of the sink are swept at the start of a
+  run and when it ends in any way (done, failed, cancelled); a kill is covered
+  by the next start.
+- Creates, renames and removes of a write go through an `os.Root` opened on
+  the notebook directory (portable, `openat` with no-follow on unix): a parent
+  swapped for a link after the per-component check cannot lead a write out of
+  the notebook directory. `markOpaque` no longer follows a link at the
+  manifest's name (Lstat, then temp file and rename).
+- Free space: statfs uses `f_frsize`; a statfs failure is logged (error class,
+  no path); `freeBytes`, `requiredBytes` and `needBytes` of a verdict are one
+  filesystem's.
+
 ## Decisions for #370 (object names are the keys, exactly)
 
 The S3 client used to put the key into the request URL unescaped, so a key

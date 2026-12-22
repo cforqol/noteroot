@@ -115,19 +115,22 @@ func (s *Server) migrationDeps(src, dst objstore.Store) storemigrate.Deps {
 			}
 			return out
 		},
-		LiveBlobs: func(ctx context.Context, slug string) (map[string]bool, error) {
-			nb, ok := s.reg.Get(slug)
-			if !ok {
-				return nil, errors.New("no such notebook")
-			}
-			_, journal, cleanup, err := s.openResources(ctx, nb)
-			if err != nil {
-				return nil, err
-			}
-			defer cleanup()
-			return journal.LiveSHAs()
-		},
+		LiveBlobs: s.liveBlobs,
 	}
+}
+
+// liveBlobs is the attachment shas a notebook references.
+func (s *Server) liveBlobs(ctx context.Context, slug string) (map[string]bool, error) {
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		return nil, errors.New("no such notebook")
+	}
+	_, journal, cleanup, err := s.openResources(ctx, nb)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	return journal.LiveSHAs()
 }
 
 // initMigration picks up a recorded migration at start: it blocks writes and
@@ -147,36 +150,55 @@ func (s *Server) initMigration() {
 	s.migr.active.Store(true)
 	if m.State == storecfg.MigrationRunning {
 		s.log.Info("storage migration resumes", "verified", m.Verified, "total", m.TotalObjects)
-		if err := s.launchMigration(m); err != nil {
+		if err := s.launchChecked(m, true); err != nil {
 			s.log.Error("storage migration could not resume", "reason", offsiteReason(err))
 		}
 	}
 }
 
-// launchMigration runs (or resumes) the migration in the background.
-func (s *Server) launchMigration(m storecfg.Migration) error {
-	if !s.cfg.S3Enabled() {
-		s.failMigration(m, "not_configured")
-		return errors.New("object storage is not configured")
-	}
-	var src objstore.Store
+// migrationEnds opens the two stores of a recorded migration by its kind.
+func (s *Server) migrationEnds(m storecfg.Migration) (src, dst objstore.Store, reason string, err error) {
 	switch m.Kind {
 	case "":
-		var err error
 		if src, err = s.openOffsiteStore(); err != nil {
-			s.failMigration(m, "unavailable")
-			return err
+			return nil, nil, "unavailable", err
 		}
 	case storecfg.KindToExternal:
 		// the notebooks on disk, under the id recorded with the run
 		src = s.localSource(m.SrcID, m.Books)
+	case storecfg.KindToLocal:
+		// the store this server's notes live in, read only, into the
+		// notebooks' own directories (#359)
+		raw, oerr := s.openOffsiteStore()
+		if oerr != nil {
+			return nil, nil, "unavailable", oerr
+		}
+		sink := s.localSink(m.DstID, m.Books)
+		return s.toLocalView(raw, m.SrcID, m.Books, sink), sink, "", nil
 	default:
-		s.failMigration(m, "unsupported")
-		return errors.New("unsupported migration kind")
+		return nil, nil, "unsupported", errors.New("unsupported migration kind")
 	}
-	dst, err := s.openStoreAt(m.Dest)
+	if dst, err = s.openStoreAt(m.Dest); err != nil {
+		return nil, nil, "unavailable", err
+	}
+	return src, dst, "", nil
+}
+
+// launchMigration runs (or resumes) the migration in the background.
+func (s *Server) launchMigration(m storecfg.Migration) error { return s.launchChecked(m, false) }
+
+// launchChecked is launchMigration; with checkSpace a move back to disk
+// first measures the room it still needs, in the background run (a resume at
+// start must not hold the start), and stops with the reason insufficient_space
+// when there is none.
+func (s *Server) launchChecked(m storecfg.Migration, checkSpace bool) error {
+	if !s.cfg.S3Enabled() {
+		s.failMigration(m, "not_configured")
+		return errors.New("object storage is not configured")
+	}
+	src, dst, reason, err := s.migrationEnds(m)
 	if err != nil {
-		s.failMigration(m, "unavailable")
+		s.failMigration(m, reason)
 		return err
 	}
 	deps := s.migrationDeps(src, dst)
@@ -204,6 +226,13 @@ func (s *Server) launchMigration(m storecfg.Migration) error {
 				return s.migr.hook(n)
 			}
 			return nil
+		}
+		if checkSpace && m.Kind == storecfg.KindToLocal {
+			if f := s.spaceRefusal(ctx, src, m.SrcID, dst.(*storemigrate.LocalStore)); f != nil {
+				s.log.Warn("storage move back to disk stopped: not enough free space")
+				s.failMigration(m, codeInsufficientSpace)
+				return
+			}
 		}
 		err := storemigrate.Run(ctx, deps, &m)
 		s.migr.mu.Lock()

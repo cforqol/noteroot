@@ -20,7 +20,12 @@ import (
 
 // LocalBook is one notebook's directories on this server's disks: the vault,
 // the trash directory and the attachment directory (<ab>/<sha> inside).
-type LocalBook struct{ Slug, Vault, Trash, Resources string }
+type LocalBook struct {
+	Slug, Vault, Trash, Resources string
+	// Encrypted: the notebook is encrypted, so sealed ids may be written into
+	// its vault (the move back to disk refuses them for a plain notebook).
+	Encrypted bool
+}
 
 // LocalStore presents the notebooks on disk as an object store in the ADR 0007
 // key scheme, so a migration can copy them like any other store (#358):
@@ -44,14 +49,20 @@ type LocalBook struct{ Slug, Vault, Trash, Resources string }
 type LocalStore struct {
 	ID    string
 	Books []LocalBook
-	// Sink marks the destination side of a move to disk. Writing is not
-	// there yet: Put and Delete answer ErrUnsupported in both modes, and the
-	// reverse direction adds the sink's writes.
+	// Sink marks the destination side of a move to disk (#359): Put writes
+	// into the notebooks' directories (localsink.go), the attachment keys are
+	// scoped, and Head and Get resolve a key to its file directly instead of
+	// through the listing. Delete is unsupported in both modes: nothing is
+	// ever removed through a store.
 	Sink bool
 
 	mu    sync.Mutex
 	built bool
 	snap  []localEntry
+
+	// afterTemp runs between the fsync of a sink's temp file and its rename:
+	// a test's "kill".
+	afterTemp func()
 }
 
 type localEntry struct {
@@ -346,6 +357,9 @@ func (s *LocalStore) marker() []byte {
 }
 
 func (s *LocalStore) find(ctx context.Context, key string) (localEntry, error) {
+	if s.Sink {
+		return s.sinkEntry(key)
+	}
 	if err := objstore.ValidKey(key); err != nil {
 		return localEntry{}, err
 	}
@@ -403,10 +417,6 @@ func (s *LocalStore) Get(ctx context.Context, key string) (io.ReadCloser, error)
 		return nil, objstore.ErrNotFound
 	}
 	return f, nil
-}
-
-func (s *LocalStore) Put(context.Context, string, io.Reader, int64) error {
-	return objstore.ErrUnsupported
 }
 
 func (s *LocalStore) Delete(context.Context, string) error { return objstore.ErrUnsupported }

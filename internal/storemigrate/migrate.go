@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"log/slog"
@@ -35,6 +36,12 @@ var (
 	ErrVerify = errors.New("storemigrate: a copied object did not verify")
 	// ErrSourceChanged: the source is not the store the migration started from.
 	ErrSourceChanged = errors.New("storemigrate: the source is not the store this migration started from")
+	// ErrLocalWrite: this server's disk refused a write of the move back to
+	// disk (permission, I/O, a full disk). It is no store failure and carries
+	// no path.
+	ErrLocalWrite = errors.New("storemigrate: this server's disk could not be written")
+	// ErrNoSpace is an ErrLocalWrite because the disk (or the quota) is full.
+	ErrNoSpace = fmt.Errorf("%w: no space left", ErrLocalWrite)
 )
 
 var (
@@ -255,6 +262,10 @@ func reasonOf(err error) string {
 		return "verify"
 	case errors.Is(err, ErrSourceChanged):
 		return "source_changed"
+	case errors.Is(err, ErrNoSpace):
+		return "insufficient_space"
+	case errors.Is(err, ErrLocalWrite):
+		return "local_write"
 	case errors.Is(err, objstore.ErrTimeout):
 		return "timeout"
 	case errors.Is(err, objstore.ErrAccessDenied):
@@ -293,6 +304,12 @@ func Run(ctx context.Context, d Deps, m *storecfg.Migration) (err error) {
 	m.State, m.Reason = storecfg.MigrationRunning, ""
 	if err = storecfg.WriteMigration(d.Dir, *m); err != nil {
 		return err
+	}
+	// a move to disk leaves no hidden temp file of the sink behind, before it
+	// starts or however it ends (a kill is covered by the next start)
+	if sw, ok := d.Dst.(interface{ SweepTemps() }); ok {
+		sw.SweepTemps()
+		defer sw.SweepTemps()
 	}
 	mk, merr := objstore.ReadMarker(ctx, d.Src)
 	switch {
@@ -495,6 +512,9 @@ func (d Deps) copyVerified(ctx context.Context, it item, precheck bool) error {
 		if mt.mismatch {
 			return ErrVerify
 		}
+		if errors.Is(err, ErrLocalWrite) {
+			return err // the disk, not the store: Typed would call it unavailable
+		}
 		return objstore.Typed(err)
 	}
 	if mt.n != it.size {
@@ -626,8 +646,19 @@ func (d Deps) finalize(ctx context.Context, m *storecfg.Migration) error {
 		return ErrVerify // someone else's marker is in the destination
 	}
 	p := storecfg.Pending{Location: m.Dest, StoreID: m.DstID, Choice: storecfg.ChoiceMigrate}
-	if m.Kind == storecfg.KindToExternal {
+	switch m.Kind {
+	case storecfg.KindToExternal:
 		p.Notes = storecfg.ModeExternal // the notes live in the store from the next start
+	case storecfg.KindToLocal:
+		// the notes live on disk from the next start; the store they came from
+		// stays this server's, as the backup target
+		p.StoreID, p.Choice, p.Notes = m.SrcID, storecfg.ChoiceToLocal, storecfg.ModeLocal
+		// the notebooks that got new sealed notes rebuild their name index
+		if fin, ok := d.Dst.(interface{ RebuildNames() error }); ok {
+			if err := fin.RebuildNames(); err != nil {
+				return err
+			}
+		}
 	}
 	return storecfg.WritePending(d.Dir, p)
 }

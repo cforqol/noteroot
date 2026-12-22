@@ -274,7 +274,7 @@ func Apply(dir string, saveID func(string) error) (bool, error) {
 			return false, err
 		}
 	}
-	if p.Choice == ChoiceMigrate {
+	if p.Choice == ChoiceMigrate || p.Choice == ChoiceToLocal {
 		// the migration is over once its result is the active location
 		if err := ClearMigration(dir); err != nil {
 			return false, err
