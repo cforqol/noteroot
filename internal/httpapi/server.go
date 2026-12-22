@@ -181,6 +181,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		breakerCooldown = notebooks.DefaultBreakerCooldown
 	}
 	s.breakers = notebooks.NewBreakers(cfg.BreakerThreshold, breakerCooldown)
+	s.pruneBooks("")
 	s.initStorageMode() // before anything asks where the notes live
 
 	mux := http.NewServeMux()
@@ -662,7 +663,7 @@ func (s *Server) markGitDirty(nb *notebooks.Notebook, op git.Op) {
 	f, ok := s.git[nb.Manifest.Slug]
 	if !ok {
 		f = git.New(nb.Layout.Vault(), s.log)
-		if s.gitShipEnabled() {
+		if s.gitShipFor(nb.Manifest.Slug) {
 			slug := nb.Manifest.Slug
 			f.SetGate(func() bool { return s.gitCommitAllowed(nb) })
 			f.SetOnCommit(func() { s.kickGitShip(slug) })

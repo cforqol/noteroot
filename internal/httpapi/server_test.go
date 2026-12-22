@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"noteroot/internal/config"
+	"noteroot/internal/frontmatter"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/vault"
 	"noteroot/internal/version"
@@ -32,7 +33,7 @@ func writeTestManifest(t testing.TB, dir string, slug string) {
 	}
 	defer func() { _ = f.Close() }()
 	m := notebooks.Manifest{
-		ID:            "id-" + slug,
+		ID:            frontmatter.NewID(),
 		Slug:          slug,
 		Name:          slug,
 		LayoutVersion: notebooks.LayoutVersion,

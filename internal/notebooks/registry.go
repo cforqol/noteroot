@@ -90,6 +90,17 @@ type Registry struct {
 	root  string
 	byS   map[string]*Notebook
 	order []string
+	// problems is how many entries Open could not load.
+	problems int
+}
+
+// Healthy reports whether Open loaded every notebook directory it found: an
+// unreadable notebooks directory or a notebook skipped for a broken manifest
+// means the list is not the whole truth.
+func (r *Registry) Healthy() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.problems == 0
 }
 
 // Open never fails on a single bad notebook: one broken notebook
@@ -103,6 +114,7 @@ func Open(dataDir string) (*Registry, []error) {
 		if os.IsNotExist(err) {
 			return r, nil
 		}
+		r.problems = 1
 		return r, []error{err}
 	}
 
@@ -129,6 +141,7 @@ func Open(dataDir string) (*Registry, []error) {
 		registerKeys(nb.Layout, nb.Manifest)
 	}
 	sort.Strings(r.order)
+	r.problems = len(problems)
 	return r, problems
 }
 

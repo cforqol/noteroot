@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"noteroot/internal/frontmatter"
 )
 
 const (
@@ -83,8 +85,11 @@ type Pending struct {
 	Choice   string   `json:"choice"`
 	// Notes is the mode Apply records ("", external or local); older files
 	// carry none and leave the mode as it is.
-	Notes string    `json:"notes,omitempty"`
-	At    time.Time `json:"at"`
+	Notes string `json:"notes,omitempty"`
+	// Books is the per-notebook form (#360): notebook id to mode, merged into
+	// the mode file by Apply and leaving the global mode as it is.
+	Books map[string]string `json:"books,omitempty"`
+	At    time.Time         `json:"at"`
 }
 
 // Mode is storage-mode.json. The file beats the environment, like the
@@ -105,16 +110,68 @@ type CleanupOffer struct {
 
 func validMode(m string) bool { return m == ModeExternal || m == ModeLocal }
 
+func hasMode(books map[string]string, mode string) bool {
+	for _, v := range books {
+		if v == mode {
+			return true
+		}
+	}
+	return false
+}
+
+// anyExternal reports whether some notes live in the object store by this
+// file: the global mode or a notebook of its own.
+func (m Mode) anyExternal() bool {
+	return m.Mode == ModeExternal || hasMode(m.Books, ModeExternal)
+}
+
 func (m Mode) validate() error {
 	if m.Mode != "" && !validMode(m.Mode) {
 		return errors.New("storecfg: invalid storage mode")
 	}
-	for id, v := range m.Books {
-		if id == "" || !validMode(v) {
+	return validBooks(m.Books)
+}
+
+// validBooks checks the notebook ids (the manifest's own format, which also
+// bounds their length) and the modes of a per-notebook table.
+func validBooks(books map[string]string) error {
+	for id, v := range books {
+		if !frontmatter.ValidID(id) {
+			return errors.New("storecfg: invalid notebook id in the per-notebook storage modes")
+		}
+		if !validMode(v) {
 			return errors.New("storecfg: invalid per-notebook storage mode")
 		}
 	}
 	return nil
+}
+
+// PruneBooks drops the per-notebook modes of notebooks keep does not know
+// (deleted ones) and returns how many went; the file is left alone when none
+// does. The offer to clean up local copies ends with the last notebook in the
+// store.
+func PruneBooks(dir string, keep func(id string) bool) (int, error) {
+	m, ok, err := ReadMode(dir)
+	if err != nil || !ok {
+		return 0, err
+	}
+	n := 0
+	for id := range m.Books {
+		if !keep(id) {
+			delete(m.Books, id)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if len(m.Books) == 0 {
+		m.Books = nil
+	}
+	if !m.anyExternal() {
+		m.CleanupOffer = nil
+	}
+	return n, WriteMode(dir, m)
 }
 
 // WriteMode saves the mode file atomically.
@@ -154,7 +211,7 @@ func (p Pending) validate() error {
 	if p.Notes != "" && !validMode(p.Notes) {
 		return errors.New("storecfg: invalid notes mode")
 	}
-	return nil
+	return validBooks(p.Books)
 }
 
 func writeJSON(path string, v any) error {
@@ -256,18 +313,26 @@ func Apply(dir string, saveID func(string) error) (bool, error) {
 	if err := saveID(p.StoreID); err != nil {
 		return false, err
 	}
-	if p.Notes != "" {
+	if p.Notes != "" || len(p.Books) > 0 {
 		m, _, err := ReadMode(dir)
 		if err != nil {
 			return false, err
 		}
-		m.Mode = p.Notes
+		if p.Notes != "" {
+			m.Mode = p.Notes
+		}
+		if len(p.Books) > 0 && m.Books == nil {
+			m.Books = map[string]string{}
+		}
+		for id, v := range p.Books {
+			m.Books[id] = v
+		}
 		switch {
-		case p.Notes == ModeExternal && m.CleanupOffer == nil:
+		case m.anyExternal() && m.CleanupOffer == nil && (p.Notes == ModeExternal || hasMode(p.Books, ModeExternal)):
 			// the notes now live in the object store: offer to free the
 			// local attachment copies (a crash-repeated Apply keeps the first)
 			m.CleanupOffer = &CleanupOffer{At: time.Now().UTC()}
-		case p.Notes == ModeLocal:
+		case !m.anyExternal():
 			m.CleanupOffer = nil
 		}
 		if err := WriteMode(dir, m); err != nil {

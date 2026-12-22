@@ -763,3 +763,58 @@ func TestLoad_brokenStorageModeFileFailsTheStart(t *testing.T) {
 		t.Fatal("a broken mode file was ignored")
 	}
 }
+
+// notebook ids in the real format (frontmatter.NewID)
+const (
+	bkA = "0000000000000000000000000AAA"
+	bkB = "0000000000000000000000000BBB"
+	bkC = "0000000000000000000000000CCC"
+)
+
+func TestLoad_perNotebookModesAreKeptByNotebookID(t *testing.T) {
+	dir := t.TempDir()
+	s3Env(t, dir)
+	unsetenv(t, "NOTEROOT_S3_NOTES")
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Books: map[string]string{bkA: storecfg.ModeExternal, bkB: storecfg.ModeLocal}})
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Books[bkA] != storecfg.ModeExternal || cfg.Books[bkB] != storecfg.ModeLocal || cfg.S3Notes || cfg.DataLocal {
+		t.Fatalf("books %v notes=%v local=%v", cfg.Books, cfg.S3Notes, cfg.DataLocal)
+	}
+}
+
+func TestLoad_aNotebookInTheStoreNeedsStoreSettings(t *testing.T) {
+	dir := t.TempDir()
+	setenv(t, "NOTEROOT_DATA_DIR", dir)
+	for _, k := range []string{"NOTEROOT_S3_NOTES", "NOTEROOT_S3_ENDPOINT", "NOTEROOT_S3_BUCKET", "NOTEROOT_S3_REGION", "NOTEROOT_S3_ACCESS_KEY", "NOTEROOT_S3_SECRET_KEY"} {
+		unsetenv(t, k)
+	}
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Books: map[string]string{bkA: storecfg.ModeExternal}})
+	if _, err := Load(); err == nil {
+		t.Fatal("a notebook in the store without S3 settings must fail the start")
+	}
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Books: map[string]string{bkA: storecfg.ModeLocal}})
+	if cfg, err := Load(); err != nil || cfg.Books[bkA] != storecfg.ModeLocal {
+		t.Fatalf("%v %v", cfg.Books, err)
+	}
+}
+
+func TestLoad_aPerNotebookSwitchAppliedAtStartIsVisibleInTheSameLoad(t *testing.T) {
+	dir := t.TempDir()
+	s3Env(t, dir)
+	unsetenv(t, "NOTEROOT_S3_NOTES")
+	err := storecfg.WritePending(dir, storecfg.Pending{
+		Location: storecfg.Location{Endpoint: "http://s3.example", Bucket: "b", Region: "r"},
+		StoreID:  strings.Repeat("ab", 16), Choice: storecfg.ChoiceMigrate,
+		Books: map[string]string{bkA: storecfg.ModeExternal},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.Books[bkA] != storecfg.ModeExternal {
+		t.Fatalf("%v %v", cfg.Books, err)
+	}
+}

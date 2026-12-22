@@ -1649,3 +1649,8 @@ mark { background: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px;
   border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: crosshair;
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
+
+/* Notebook checklist of the storage move (#360) */
+.sl-books { border: 0; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.sl-books[hidden] { display: none; }
+.sl-book { display: flex; align-items: center; gap: 6px; }

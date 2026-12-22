@@ -619,6 +619,17 @@ whose store delete failed is written back (a reconcile was not run first).
 (5) A symlinked note file makes a run fail with `error`: the sink refuses a
 non-regular file in the place of a note.
 
+## Moving one notebook at a time (#360)
+
+- **Wrong notebook switched.** The switch is keyed by notebook id taken when the run ends (`Deps.BookIDs`), and a slug that no longer maps to a notebook fails the run before anything is queued. A rename or delete of a notebook in scope is refused (`423`) until the restart; a notebook that was not in scope can be renamed and its mode follows its id.
+- **Data loss by a mixed cleanup.** The cleanup removes local attachment copies only for notebooks whose mode is `external` (`externalBooks`), each one compared with its store copy first. A notebook kept on disk holds the only copy of its attachments and is never touched.
+- **Writes reaching the wrong place.** Every per-notebook decision uses the same function (`noteRemoteFor`), so a note is written to the store or the disk, never half and half; the object-store client is not resolved for a notebook on disk (see the fingerprint note below), and a store outage (read-only mode) does not stop writes to the notebooks on disk.
+- **Input.** `notebooks` slugs are validated against the registry before use (`404 no_such_notebook`), deduplicated, and never used to build a path; the error lists only the caller's own slugs. Responses carry counts, codes and slugs, no key, endpoint or credential.
+- **Deleted content coming back.** A notebook moved back to disk leaves its objects in the store (noteroot never deletes from the store), and deleting it does not purge them; the owner removes them in the bucket. A new notebook that would live in the store under the same slug is refused with `409` while objects are under that prefix, so it cannot silently adopt them. Not covered: a disk notebook of that slug moved to the store later meets the old objects like any move into a prefix that is not empty.
+- **Stale mode entries.** An entry for an id no notebook has is ignored by every decision and is removed from the file when a notebook is deleted and at the next start; an id that is not in the manifest's format makes the file (or the pending change) refused, so a hand-edited file cannot inject an odd key.
+- **What a notebook on disk still shows the store.** No note, attachment or key reaches the store client for it. The slug and the key fingerprint (a hash, not the key) of each encrypted notebook are recorded under its slug when the client is first opened, because a later attach of a location checks them; this includes notebooks kept on disk.
+- **Residual (accepted).** The mode file lists notebook ids next to `external` or `local`; it is private (0600) and holds no secret. A guard keyed on the URL covers the documented write routes; a future route that takes a notebook slug in its body must be added to `notebookOfWrite`. `TestNotebookOfWrite_coversEveryWriteRouteOfTheMux` walks the routes of `server.go` and fails when a write route with `{slug}` is not recognised, or a write route without it is not on the list of notebook-free routes.
+
 ## Freehand drawing (#354)
 
 The pad draws on a canvas in the page and hands the browser's own PNG encoding
@@ -635,3 +646,5 @@ that integration is on for images.
 Decision (#359 QA-2.1): a same-size local file whose bytes differ from the store copy is replaced without the `replace` confirmation: the plan compares sizes only, because comparing bytes would download every object twice. This is accepted because in external mode the store is the source of truth and the local files are its cache; edits made on the disk behind the app are not supported. The confirmation still covers every file of another size.
 
 Residuals of the #359 security review (Low, accepted): emptying a sealed notebook's `.nr-manifest` after a move back can lose explicit empty folders and may pick another winner for notes that share a path (the index is rebuilt from the sealed headers); `resetNames` and `SweepTemps` act on paths a local actor with write access to the vault could redirect by swapping a parent directory or the manifest for a symlink within the notebook; the manifest is not marked when an existing sealed note is replaced, so its cached index stays stale until the next rebuild.
+
+During a scoped move (#360) only writes about a notebook in scope are paused; writes that name no notebook (creating a notebook, the sidebar and S3 probe endpoints, the Karakeep and Slink handlers) stay open, as they touch none of the notebooks being copied. A move of every notebook with no per-notebook modes is the whole-server move and pauses every write as before.

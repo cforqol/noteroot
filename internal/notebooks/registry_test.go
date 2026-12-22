@@ -449,3 +449,18 @@ func TestDelete(t *testing.T) {
 		t.Errorf("missing = %v, want ErrNoNotebook", err)
 	}
 }
+
+func TestRegistry_HealthyOnlyWhenEveryNotebookLoaded(t *testing.T) {
+	dir := t.TempDir()
+	if reg, problems := Open(dir); len(problems) != 0 || !reg.Healthy() {
+		t.Fatalf("an empty data dir is healthy: %v", problems)
+	}
+	// notebooks is a file: the directory cannot be listed
+	bad := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bad, "notebooks"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reg, problems := Open(bad); len(problems) != 1 || reg.Healthy() {
+		t.Fatalf("an unlistable notebooks directory is not healthy: %v", problems)
+	}
+}

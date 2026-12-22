@@ -827,12 +827,12 @@ func TestStartKind_recordsTheDirectionAndFinalizeQueuesTheNotesMode(t *testing.T
 	d := localDeps(t, s)
 	ctx := context.Background()
 	plan, _ := BuildPlan(ctx, d, srcID)
-	m, err := StartKind(d, storecfg.KindToExternal, []string{"work"}, testLoc, srcID, dstID, plan)
+	m, err := StartKind(d, storecfg.KindToExternal, nil, testLoc, srcID, dstID, plan)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec, ok, err := storecfg.ReadMigration(d.Dir)
-	if err != nil || !ok || rec.Kind != storecfg.KindToExternal || len(rec.Books) != 1 || rec.Books[0] != "work" {
+	if err != nil || !ok || rec.Kind != storecfg.KindToExternal || len(rec.Books) != 0 {
 		t.Fatalf("record %+v %v %v", rec, ok, err)
 	}
 	if err := Run(ctx, d, &m); err != nil {
@@ -895,5 +895,53 @@ func TestLocalStore_blobConflictsFailsOnAnUnreadableDirectoryAndAnInvalidId(t *t
 	}
 	if _, err := (&LocalStore{ID: "x", Books: []LocalBook{a}}).BlobConflicts(context.Background()); err == nil {
 		t.Fatal("an invalid id must be refused")
+	}
+}
+
+func TestFinalize_aRunForSomeNotebooksQueuesTheirIdsAndNoGlobalMode(t *testing.T) {
+	for _, kind := range []string{storecfg.KindToExternal} {
+		s, _ := seedLocal(t)
+		d := localDeps(t, s)
+		d.BookIDs = func(slugs []string) (map[string]string, error) {
+			out := map[string]string{}
+			for _, sl := range slugs {
+				out[sl] = "000000000000000000000000WXYZ" // a real id format; only "work" is asked
+			}
+			return out, nil
+		}
+		ctx := context.Background()
+		plan, _ := BuildPlan(ctx, d, srcID)
+		m, err := StartKind(d, kind, []string{"work"}, testLoc, srcID, dstID, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Run(ctx, d, &m); err != nil {
+			t.Fatal(err)
+		}
+		p, ok, err := storecfg.ReadPending(d.Dir)
+		if err != nil || !ok || p.Notes != "" || len(p.Books) != 1 || p.Books["000000000000000000000000WXYZ"] != storecfg.ModeExternal {
+			t.Fatalf("pending %+v %v %v", p, ok, err)
+		}
+	}
+}
+
+func TestFinalize_aRunForSomeNotebooksFailsWithoutTheirIds(t *testing.T) {
+	for name, ids := range map[string]func([]string) (map[string]string, error){
+		"none":    nil,
+		"error":   func([]string) (map[string]string, error) { return nil, errors.New("x") },
+		"missing": func([]string) (map[string]string, error) { return map[string]string{}, nil },
+	} {
+		s, _ := seedLocal(t)
+		d := localDeps(t, s)
+		d.BookIDs = ids
+		ctx := context.Background()
+		plan, _ := BuildPlan(ctx, d, srcID)
+		m, _ := StartKind(d, storecfg.KindToExternal, []string{"work"}, testLoc, srcID, dstID, plan)
+		if err := Run(ctx, d, &m); err == nil || m.State != storecfg.MigrationFailed {
+			t.Errorf("%s: err=%v state=%s", name, err, m.State)
+		}
+		if _, ok, _ := storecfg.ReadPending(d.Dir); ok {
+			t.Errorf("%s: a pending change was queued", name)
+		}
 	}
 }

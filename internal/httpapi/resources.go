@@ -61,9 +61,10 @@ func (s *Server) openResourcesRaw(ctx context.Context, nb *notebooks.Notebook) (
 		SSEKeyID:  s.cfg.S3SSEKeyID,
 		Transport: s.transport,
 	}
-	if s.cfg.DataLocal {
-		// the notes were moved back to this server's disks (#359): the
-		// attachments are there too. S3 stays configured for offsite backups.
+	if s.attachmentsLocal(nb) {
+		// the notes were moved back to this server's disks (#359, per
+		// notebook #360): the attachments are there too. S3 stays configured
+		// for offsite backups.
 		s3Cfg = resources.S3Config{}
 	}
 	store, err := resources.NewStore(nb.Layout.Resources(), s3Cfg)
@@ -515,7 +516,7 @@ func (s *Server) resourceStats(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("stats: quota snapshot failed", "notebook", nb.Manifest.Slug, "err", err)
 	}
 	backend := "local"
-	if s.cfg.S3Enabled() && !s.cfg.DataLocal {
+	if s.cfg.S3Enabled() && !s.attachmentsLocal(nb) {
 		backend = "s3"
 	}
 	var globalUsed, globalReserved int64

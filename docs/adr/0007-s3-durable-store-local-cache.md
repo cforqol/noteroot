@@ -412,6 +412,88 @@ Review round 1 of #359:
   no path); `freeBytes`, `requiredBytes` and `needBytes` of a verdict are one
   filesystem's.
 
+## Decisions for #360 (one notebook at a time)
+
+Owner decision (#105): with more than one notebook a run may move some of
+them, resume after a crash and pause only those notebooks. Option (b) of the
+design: a per-notebook mode, not a copy-all-switch-all.
+
+- **Where it is kept.** `storage-mode.json` `books` maps notebook id to
+  `external` or `local`. The id (not the slug) survives a rename (#283), and
+  the manifest cannot hold it because the manifest travels with exports.
+  `config.Load` reads it into `Config.Books`; the effective storage of a
+  notebook is `books[id]`, else the global mode, else `NOTEROOT_S3_NOTES`.
+  `noteRemoteFor(nb)` answers it and replaces `noteRemoteEnabled()` at every
+  place that concerns one notebook (read, write, trash, conversion, reconcile,
+  the history ship, key visibility, the start fill). `noteRemoteEnabled()`
+  stays as "any notebook is external" for what is global: the probe loop, the
+  health route, the store cleanup list and the start fill's trigger.
+  Attachments follow the notebook: they are local only when the notebook's
+  own mode (or the default mode) is `local`, otherwise they stay where they
+  have always been, in the object store when it is configured.
+- **Scope of a run.** `Migration.Books` (slugs) limits both directions:
+  `LocalStore.Only` for the disk side and the `ToLocalView` filter for the store
+  side, so `BuildPlan` yields the units of those notebooks only. Multi-select
+  is allowed, one record at a time. A selection that is every notebook and
+  meets no per-notebook mode is recorded without books, so the whole-server
+  flow of #358 and #359 is unchanged byte for byte.
+- **The switch.** `finalize` asks `Deps.BookIDs` for the ids of the run's
+  notebooks and queues `Pending.Books` (id to mode) with no global notes mode;
+  `Apply` merges it into the mode file (idempotent, a crash-repeated `Apply`
+  converges) and keeps the first cleanup offer. A notebook that was renamed or
+  deleted between the start and the end fails the run instead of queuing a
+  switch for another notebook.
+- **The pause.** `migrationGuard` consults `Migration.Books`: empty means all
+  writes (today); otherwise only a write about a listed notebook gets `423`.
+  The route helper covers the `/n/`, `/api/v1/n/` and `/hooks/` paths and the
+  rename and delete routes under `/api/v1/notebooks/{slug}`; a request about no
+  notebook (create, sidebar, sign-in) is never held by a limited run. The
+  routes under `/api/v1/storage/` stay exempt as before. The lock covers the run
+  and the wait for the restart.
+- **Resume.** The record keeps unit and cursor, so a killed limited run
+  restarts at its cursor with the same scope (`initMigration` rebuilds the same
+  view from `Books`). A failed one is resumed by a start that names the same
+  notebooks or none; other names get `migration_exists`.
+- **Mixed mode is coherent, not complete.** A second move to the same store
+  reuses its id (the marker is this server's). The cleanup offer is one offer,
+  but a cleanup removes attachment copies of external notebooks only, never of
+  a notebook kept on disk. Offsite backups, the platform snapshot and drills
+  are unchanged: they ship to the configured store whatever a notebook's mode.
+  The ask state and the fresh-install rule stay global (they look at "any").
+- **Still needs a restart** (D3 of the design): the probe loop and the start
+  fill are started at boot, so a live flip stays a follow-up.
+- **Decisions of the #360 reviews.**
+  - The store copy of a notebook that was moved back stays: noteroot never
+    deletes from the store. Deleting such a notebook (it lives on disk) does
+    not purge or archive that copy; the owner removes the objects in the
+    bucket by hand. To keep the old content from coming back, creating a
+    notebook that lives in the object store (the global default is external)
+    is refused with `409` when its slug already has objects under the store
+    prefix (`storePrefixFree`, one listing of one key). A notebook created
+    while the default is disk reads nothing from the store. The remaining
+    hole: a disk notebook created under such a slug and moved to the store
+    later meets the old objects like any move into a prefix that is not
+    empty (accepted, not covered by this check).
+  - A mode entry of a notebook that no longer exists counts for nothing:
+    `noteRemoteEnabled`, `anyOwnMode` (the scoped-record rule of
+    `resolveScope`) and `bookMode` look at registered notebooks only. Deleting
+    a notebook drops its entry (and any other ghost) from the mode file
+    (`storecfg.PruneBooks`, idempotent, a file that cannot be rewritten is
+    logged and does not fail the delete); the server start prunes the same way,
+    since `Apply` runs before the notebook registry exists.
+  - Notebook ids in `storage-mode.json` and in a pending change must have the
+    manifest's own format (28 characters of the Crockford alphabet, the same
+    `frontmatter.ValidID`); any other file is refused with an error naming the
+    notebook id, like a broken file, instead of being used.
+  - A notebook created while notebooks are mixed (or after every notebook was
+    moved one by one) has no mode of its own and follows the global mode,
+    which is the disk unless it was switched as a whole (the fresh-install
+    rule or `NOTEROOT_S3_NOTES`). Move it with its own run.
+  - The key fingerprint objects (a hash, never a key) of every encrypted
+    notebook are recorded in the store when its client is first opened,
+    whether the notebook lives there or on disk, because a later attach of a
+    location checks them. A notebook on disk makes no note call.
+
 ## Decisions for #370 (object names are the keys, exactly)
 
 The S3 client used to put the key into the request URL unescaped, so a key

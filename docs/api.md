@@ -448,6 +448,7 @@ only; no user name and no ids.
 
 | Route | Extra answers with the opt-in |
 |---|---|
+| `POST /api/v1/notebooks` | `409` the notebook would live in the object store (the global default is external) and objects already sit under its slug (left by an earlier notebook of that name that was moved back or deleted on disk; noteroot never deletes from the store, remove them in the bucket); `503`, `504`, `502` as below. A notebook created while the default is disk, or after notebooks were moved one by one, follows the global default, that is disk unless the whole server was switched (#360). |
 | `PATCH /api/v1/notebooks/{slug}` | `409` the object store already holds data under the new name; `503`, `504`, `502` store unavailable, timed out or failing (also when the retry of leftovers from an earlier rename or delete fails); `423` the usual store refusal. On any of them the notebook keeps its old slug. |
 | `DELETE /api/v1/notebooks/{slug}` | `409` the archive prefix is not empty (a second delete of the same slug in the same second; retry a second later); `503`, `504`, `502`, `423` as above; the notebook stays. On success the objects are under `archived_notebooks/<slug>-<unixtime>`; `archived` names the local archive. |
 
@@ -749,6 +750,17 @@ The reverse of the move above, with the same machinery: session routes under the
 - **The switch.** After the verified copy a change is queued with notes mode `local` that keeps this server's store id (the store stays the target of offsite backups); the owner restarts NoteRoot to switch, or cancels with `DELETE /api/v1/storage/change`. At the next start `storage-mode.json` says `local`, the notes and attachments are read from disk and no request for them goes to the store. Offsite backups, the connection test and the capability probe still use object storage. The copy in the store is never modified or deleted by NoteRoot.
 - Writes are paused (`423`, the codes of the other move) while it runs and until the restart.
 
+### Moving one notebook at a time (#360, ADR 0007)
+
+Both moves above take an optional scope. The body of `to-external/plan`, `to-external/start`, `to-local/plan` and `to-local/start` may carry `"notebooks":["slug",...]`:
+
+- **No list or an empty list** means every notebook that is not yet where the move goes. When that is every notebook and no notebook has a mode of its own, it is the whole-server move of #358 and #359 (the global mode changes at the switch). Otherwise the record is limited to the notebooks it names.
+- **A list** moves exactly those notebooks (duplicates are ignored). `404 no_such_notebook {"slugs"}` names the unknown ones; `409 already_external` (to-external) or `409 not_external` (to-local) with `"slugs"` names those already at the target. Nothing is recorded in either case. One run is one record: a second start while one exists is `409 migration_exists`, except that a failed run is resumed by a start naming the same notebooks (or none).
+- **Plans** list the selected notebooks only: `"notebooks":[{"slug","objects","bytes"}]` and `"whole"` (true for the whole-server move). The numbers of the plan are those of the selection, free space included for the move back.
+- **The pause.** While a run limited to some notebooks is recorded, a write is refused with `423` (`storage_migrating`, `storage_migration_failed` or `storage_migrated_restart`, the body carries `"notebooks"`) only when it is about one of them: a path under `/n/{slug}/`, `/api/v1/n/{slug}/` or `/hooks/{slug}/`, or `PATCH` and `DELETE /api/v1/notebooks/{slug}` (rename, delete). Every other write, other notebooks and account level routes alike, goes on; reads are never paused. A run without a list pauses all writes as before.
+- **The switch.** At the restart the run's notebooks get their own mode in `storage-mode.json` `books` (keyed by notebook id, so a rename of the slug changes nothing); the global `mode` is left as it is. A notebook without an entry follows the global mode, then `NOTEROOT_S3_NOTES`. Removing the local attachment copies (cleanup) only ever looks at notebooks that live in the object store.
+- `GET /api/v1/storage/mode` adds `"notebooks":[{"slug","storage"}]` (`local` or `external`, effective, sorted by slug) and reports `"effective":"mixed"` when the notebooks differ; the migration object carries `"notebooks"` for a limited run. `reverse.available` is true when any notebook lives in the object store.
+
 ### Storage status and read-only notes (#231)
 
 
@@ -901,3 +913,5 @@ curl -X PUT -H "Authorization: Bearer $NR_TOKEN" --data-binary @todo.md \
 curl -H "Authorization: Bearer $NR_TOKEN" \
   "https://notes.example/api/v1/n/work/search?q=invoice"
 ```
+
+Scoped moves (#360): while a run names only some notebooks, `423` applies to writes about those notebooks; writes that name no notebook (creating a notebook, the storage endpoints, Karakeep and Slink handlers) stay open. A run of every notebook with no per-notebook modes pauses every write.

@@ -26,17 +26,22 @@ async function call(url, method, body, f) {
     err.needBytes = data.needBytes;
     err.freeBytes = data.freeBytes;
     err.requiredBytes = data.requiredBytes;
+    err.slugs = data.slugs;
     throw err;
   }
   return data;
 }
 
 export const readMode = (f = fetch) => call(`${BASE}/mode`, 'GET', undefined, f);
-export const planToExternal = (f = fetch) => call(`${BASE}/to-external/plan`, 'POST', {}, f);
-export const startToExternal = (f = fetch) => call(`${BASE}/to-external/start`, 'POST', { confirm: true }, f);
+// A move covers the notebooks named (#360); none named means every notebook
+// that is not yet where the move goes.
+const scoped = (body, notebooks) => (notebooks && notebooks.length ? { ...body, notebooks } : body);
+
+export const planToExternal = (f = fetch, notebooks) => call(`${BASE}/to-external/plan`, 'POST', scoped({}, notebooks), f);
+export const startToExternal = (f = fetch, notebooks) => call(`${BASE}/to-external/start`, 'POST', scoped({ confirm: true }, notebooks), f);
 export const declineToExternal = (f = fetch) => call(`${BASE}/to-external/decline`, 'POST', {}, f);
-export const planToLocal = (f = fetch) => call(`${BASE}/to-local/plan`, 'POST', {}, f);
-export const startToLocal = (f = fetch, replace = false) => call(`${BASE}/to-local/start`, 'POST', replace ? { confirm: true, replace: true } : { confirm: true }, f);
+export const planToLocal = (f = fetch, notebooks) => call(`${BASE}/to-local/plan`, 'POST', scoped({}, notebooks), f);
+export const startToLocal = (f = fetch, replace = false, notebooks) => call(`${BASE}/to-local/start`, 'POST', scoped(replace ? { confirm: true, replace: true } : { confirm: true }, notebooks), f);
 export const runCleanup = (f = fetch) => call(`${BASE}/cleanup`, 'POST', { confirm: true }, f);
 export const declineCleanup = (f = fetch) => call(`${BASE}/cleanup/decline`, 'POST', {}, f);
 
@@ -71,19 +76,28 @@ const REASONS = {
   insufficient_space: 'there is not enough free space on this server\u2019s disk',
 };
 
+/** " (a, b)" for a move limited to some notebooks, "" for the whole server. */
+function scopeOf(mig) {
+  return Array.isArray(mig?.notebooks) && mig.notebooks.length ? ` (${mig.notebooks.join(', ')})` : '';
+}
+
 /** The one-line status of where the notes live. */
 export function describeMode(m) {
   if (!m) return 'Storage status is not available.';
   const back = m.migration && m.migration.kind === 'to_local';
+  const scope = scopeOf(m.migration);
   if (m.migration && m.migration.state === 'running') {
-    return back ? 'Notes are being copied back to this server\u2019s disk.' : 'Notes are being copied to object storage.';
+    return back ? `Notes${scope} are being copied back to this server\u2019s disk.` : `Notes${scope} are being copied to object storage.`;
   }
   if (m.migration && m.migration.state === 'complete') {
     return back
-      ? 'The copy is verified. Restart NoteRoot to switch back to this server\u2019s disk. The object storage copy stays as it is.'
-      : 'The copy is verified. Restart NoteRoot to switch to object storage.';
+      ? `The copy${scope} is verified. Restart NoteRoot to switch back to this server\u2019s disk. The object storage copy stays as it is.`
+      : `The copy${scope} is verified. Restart NoteRoot to switch to object storage.`;
   }
-  if (m.migration && m.migration.state === 'failed') return 'The copy stopped. Writes stay paused until it is resumed or cancelled.';
+  if (m.migration && m.migration.state === 'failed') {
+    return `The copy${scope} stopped. Writes${scope ? ' to those notebooks' : ''} stay paused until it is resumed or cancelled.`;
+  }
+  if (m.effective === 'mixed') return 'Some notebooks are stored in object storage, the others on this server\u2019s disk.';
   if (m.effective === 'external') return 'Notes are stored in object storage.';
   if (!m.s3Configured) return 'Notes are stored on this server\u2019s disk. Object storage is not configured.';
   return 'Notes are stored on this server\u2019s disk. Object storage is configured and can take them over.';
@@ -98,6 +112,28 @@ export function describePlan(p) {
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * The notebooks of the checklist (#360): slug, where its notes live and, once
+ * a plan told, how much a move of it copies. Empty unless there is more than
+ * one notebook to choose from.
+ */
+export function describeBooks(m, sizes = {}) {
+  const list = Array.isArray(m?.notebooks) ? m.notebooks : [];
+  if (list.length < 2) return [];
+  return list.map((b) => {
+    const where = b.storage === 'external' ? 'in object storage' : 'on this server’s disk';
+    const size = Number.isFinite(sizes[b.slug]) ? `, ${humanBytes(sizes[b.slug])}` : '';
+    return { slug: b.slug, storage: b.storage, label: `${b.slug} (${where}${size})` };
+  });
+}
+
+/** Where the checked notebooks go: the checked ones that are not there yet. */
+export function booksFor(m, picked, toExternal) {
+  const from = toExternal ? 'local' : 'external';
+  const list = Array.isArray(m?.notebooks) ? m.notebooks : [];
+  return list.filter((b) => picked.has(b.slug) && b.storage === from).map((b) => b.slug);
+}
 
 /** The plan of the move back: what is written, whether it fits, how long. */
 export function describeBackPlan(p) {
@@ -166,8 +202,52 @@ export function createStoragePanel(els, deps = {}) {
   let timer = null;
   let mode = null;
   let backReplace = false;
+  // the checklist (#360): the notebooks the owner ticked and the sizes a plan told
+  const picked = new Set();
+  const sizes = {};
 
   const show = (el, on) => { if (el) el.hidden = !on; };
+
+  // A plan is for the notebooks that were ticked when it was made: a change of
+  // a tick withdraws it, so what moves is always what is shown ticked.
+  function withdrawPlans() {
+    show(els.start, false);
+    show(els.backStart, false);
+    els.planText.textContent = '';
+    els.backText.textContent = '';
+  }
+
+  function paintBooks(locked) {
+    if (!els.books) return;
+    const books = describeBooks(mode, sizes);
+    show(els.books, books.length > 0);
+    els.books.replaceChildren();
+    for (const b of books) {
+      const label = document.createElement('label');
+      label.className = 'sl-book';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.dataset.slug = b.slug;
+      box.checked = picked.has(b.slug);
+      box.disabled = locked;
+      box.addEventListener('change', () => {
+        if (box.checked) picked.add(b.slug); else picked.delete(b.slug);
+        withdrawPlans();
+      });
+      label.append(box, ` ${b.label}`);
+      els.books.append(label);
+    }
+  }
+
+  const learnSizes = (p) => {
+    if (Array.isArray(p?.notebooks)) {
+      for (const b of p.notebooks) if (b && b.slug && Number.isFinite(b.bytes)) sizes[b.slug] = b.bytes;
+    }
+  };
+
+  // The slugs of a move in a direction: the ticked notebooks that are not
+  // there yet; none ticked means all.
+  const scope = (toExternal) => (picked.size ? booksFor(mode, picked, toExternal) : []);
 
   function paint() {
     els.status.textContent = describeMode(mode);
@@ -176,6 +256,7 @@ export function createStoragePanel(els, deps = {}) {
     show(els.planBtn, can);
     show(els.backBtn, !!mode?.reverse?.available && !running);
     show(els.progress, !!running);
+    paintBooks(!!running);
     if (running) {
       const p = describeProgress(mode.migration);
       els.progressText.textContent = p.text;
@@ -207,8 +288,15 @@ export function createStoragePanel(els, deps = {}) {
   async function plan() {
     els.planText.textContent = 'Reading the notes\u2026';
     show(els.start, false);
+    const books = scope(true);
+    if (picked.size && !books.length) {
+      els.planText.textContent = 'None of the ticked notebooks is on this server\u2019s disk.';
+      return null;
+    }
     try {
-      const p = await planToExternal(f);
+      const p = await planToExternal(f, books);
+      learnSizes(p);
+      paintBooks(false);
       els.planText.textContent = describePlan(p);
       show(els.start, true);
       return p;
@@ -221,7 +309,7 @@ export function createStoragePanel(els, deps = {}) {
   async function start() {
     show(els.start, false);
     try {
-      await startToExternal(f);
+      await startToExternal(f, scope(true));
       els.planText.textContent = '';
       toast('Copying the notes to object storage. Writes are paused until it is done.');
     } catch (e) {
@@ -233,8 +321,15 @@ export function createStoragePanel(els, deps = {}) {
   async function backPlan() {
     els.backText.textContent = 'Reading the notes and measuring the free space\u2026';
     show(els.backStart, false);
+    const books = scope(false);
+    if (picked.size && !books.length) {
+      els.backText.textContent = 'None of the ticked notebooks is in object storage.';
+      return null;
+    }
     try {
-      const p = await planToLocal(f);
+      const p = await planToLocal(f, books);
+      learnSizes(p);
+      paintBooks(false);
       els.backText.textContent = describeBackPlan(p);
       backReplace = p.replacedObjects > 0;
       els.backStart.textContent = backStartLabel(p);
@@ -249,7 +344,7 @@ export function createStoragePanel(els, deps = {}) {
   async function backStart() {
     show(els.backStart, false);
     try {
-      await startToLocal(f, backReplace);
+      await startToLocal(f, backReplace, scope(false));
       els.backText.textContent = '';
       toast('Copying the notes back to this server\u2019s disk. Writes are paused until it is done.');
     } catch (e) {
@@ -286,7 +381,10 @@ export function createStoragePanel(els, deps = {}) {
   els.cleanupRun?.addEventListener('click', cleanup);
   els.cleanupKeep?.addEventListener('click', keepLocal);
 
-  return { refresh, plan, start, backPlan, backStart, resume, cleanup, keepLocal, mode: () => mode, stop: () => clearTimer(timer) };
+  return {
+    refresh, plan, start, backPlan, backStart, resume, cleanup, keepLocal, mode: () => mode, stop: () => clearTimer(timer),
+    picked: () => [...picked],
+  };
 }
 
 /**

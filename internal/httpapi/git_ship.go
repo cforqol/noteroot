@@ -78,9 +78,23 @@ func (g *gitShipState) acquire(ctx context.Context) error {
 
 func (g *gitShipState) release() { <-g.run }
 
-// gitShipEnabled reports whether history is shipped: the notes are in the
-// object store (the opt-in of #251), so their history belongs there too.
+// gitShipEnabled reports whether any notebook's history is shipped: its notes
+// are in the object store (the opt-in of #251), so their history belongs
+// there too. What concerns one notebook asks gitShipFor.
 func (s *Server) gitShipEnabled() bool { return s.noteRemoteEnabled() }
+
+// gitShipFor is gitShipEnabled for one notebook (#360).
+func (s *Server) gitShipFor(slug string) bool { return s.noteRemoteSlug(slug) }
+
+// gitShipWanted is gitShipFor, except that a notebook that is gone still
+// counts when some notebook ships: the ship path then forgets its state.
+func (s *Server) gitShipWanted(slug string) bool {
+	if !s.gitShipEnabled() {
+		return false
+	}
+	nb, ok := s.reg.Get(slug)
+	return !ok || s.noteRemoteFor(nb)
+}
 
 // gitHasHistory reports whether the repository at dir has a commit.
 func gitHasHistory(dir string) bool {
@@ -105,7 +119,7 @@ func (s *Server) gitCommitAllowed(nb *notebooks.Notebook) bool {
 // kickGitShip arms the debounce for a notebook that has a new commit. A
 // timer already armed covers it: the ship takes whatever HEAD is by then.
 func (s *Server) kickGitShip(slug string) {
-	if !s.gitShipEnabled() {
+	if !s.gitShipWanted(slug) {
 		return
 	}
 	s.armGitShip(slug, s.gitShip.debounce())
@@ -233,7 +247,7 @@ func (s *Server) forgetGitShip(slug string) {
 // shipGit ships one notebook's new commits. While the store is read-only
 // (#231) nothing is sent; the local history keeps growing and a retry follows.
 func (s *Server) shipGit(ctx context.Context, slug string) error {
-	if !s.gitShipEnabled() {
+	if !s.gitShipWanted(slug) {
 		return nil
 	}
 	nb, ok := s.reg.Get(slug)
@@ -351,6 +365,9 @@ func (s *Server) restoreGitHistories(ctx context.Context) {
 			break
 		}
 		slug := nb.Manifest.Slug
+		if !s.noteRemoteFor(nb) {
+			continue
+		}
 		if n := gitship.CleanStale(nb.Layout.App()); n > 0 {
 			s.log.Info("git history: removed leftover temporary files", "notebook", slug, "count", n)
 		}
@@ -382,7 +399,7 @@ func gitRebasePath(nb *notebooks.Notebook) string {
 // the store. The mark is a file, so it outlives a crash between the rewrite
 // and the ship.
 func (s *Server) markGitRewritten(nb *notebooks.Notebook) {
-	if !s.gitShipEnabled() {
+	if !s.gitShipFor(nb.Manifest.Slug) {
 		return
 	}
 	slug := nb.Manifest.Slug
@@ -449,6 +466,9 @@ func (s *Server) stopGitShip(ctx context.Context) {
 	var todo []string
 	for _, nb := range s.reg.List() {
 		slug := nb.Manifest.Slug
+		if !s.noteRemoteFor(nb) {
+			continue
+		}
 		g.mu.Lock()
 		ok, shipped := g.ready[slug], g.shipped[slug]
 		g.mu.Unlock()

@@ -94,6 +94,11 @@ type Config struct {
 	// server's disks (#359); it is the owner's explicit choice, so the
 	// environment cannot turn S3Notes back on.
 	DataLocal bool
+	// Books is the per-notebook storage mode of storage-mode.json (#360):
+	// notebook id (not slug, so a rename keeps it) to external or local. A
+	// notebook without an entry follows the global mode and then the
+	// environment. Fixed at start: a change takes effect at the next one.
+	Books map[string]string
 	// modeOverrides is set when the mode file contradicts NOTEROOT_S3_NOTES.
 	modeOverrides bool
 	// S3FailAfter, S3RecoverAfter and S3ProbeSeconds tune the read-only
@@ -409,6 +414,11 @@ func Load() (Config, error) {
 	if c.S3Notes && set == 0 {
 		return c, fmt.Errorf("NOTEROOT_S3_NOTES needs the NOTEROOT_S3_* settings")
 	}
+	for _, m := range c.Books {
+		if m == storecfg.ModeExternal && set == 0 {
+			return c, fmt.Errorf("a notebook is set to the object store in %s, which needs the NOTEROOT_S3_* settings", storecfg.ModeFile)
+		}
+	}
 	return c, nil
 }
 
@@ -476,6 +486,9 @@ func applyStorageChoice(c *Config) error {
 	mode, ok, err := storecfg.ReadMode(c.DataDir)
 	if err != nil {
 		return fmt.Errorf("storage mode file: %w", err)
+	}
+	if ok && len(mode.Books) > 0 {
+		c.Books = mode.Books
 	}
 	if ok && mode.Mode != "" {
 		want := mode.Mode == storecfg.ModeExternal

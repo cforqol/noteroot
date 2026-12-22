@@ -33,6 +33,10 @@ func (s *Server) createNotebook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := s.storePrefixFree(r.Context(), body.Slug); err != nil {
+		s.notebookStoreError(w, r, "create", body.Slug, err)
+		return
+	}
 	nb, err := s.reg.Create(body.Slug, body.Name)
 	if err != nil {
 		s.notebookError(w, "create", body.Slug, err)
@@ -102,7 +106,7 @@ func (s *Server) renameNotebook(w http.ResponseWriter, r *http.Request) {
 	}
 	if nb.Manifest.Slug != oldSlug {
 		s.ensureRuntime(nb)
-		if s.gitShipEnabled() {
+		if s.gitShipFor(nb.Manifest.Slug) {
 			s.forgetGitShip(oldSlug)
 			s.kickGitShip(nb.Manifest.Slug)
 		}
@@ -113,10 +117,12 @@ func (s *Server) renameNotebook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteNotebook(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
-	if _, ok := s.reg.Get(slug); !ok {
+	doomed, found := s.reg.Get(slug)
+	if !found {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
+	doomedID := doomed.Manifest.ID
 	release, ok := s.holdGitShip(w, r)
 	if !ok {
 		return
@@ -141,6 +147,7 @@ func (s *Server) deleteNotebook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.finishNotebookMove(r.Context(), mv, "delete", slug)
+	s.pruneBooks(doomedID)
 	writeJSON(w, http.StatusOK, map[string]string{
 		"deleted":  slug,
 		"archived": archived,

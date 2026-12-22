@@ -644,15 +644,22 @@ func TestStorageMode_aBrokenModeFileIsAnError(t *testing.T) {
 	}
 }
 
+// notebook ids in the real format (frontmatter.NewID)
+const (
+	bkA = "0000000000000000000000000AAA"
+	bkB = "0000000000000000000000000BBB"
+	bkC = "0000000000000000000000000CCC"
+)
+
 func TestToExternal_declinePersistsTheAnswerKeepingTheOtherFields(t *testing.T) {
 	e := newLocalEnv(t)
-	mustWriteMode(t, e, storecfg.Mode{Books: map[string]string{"id1": storecfg.ModeLocal}, CleanupOffer: &storecfg.CleanupOffer{At: time.Unix(5, 0)}})
+	mustWriteMode(t, e, storecfg.Mode{Books: map[string]string{bkA: storecfg.ModeLocal}, CleanupOffer: &storecfg.CleanupOffer{At: time.Unix(5, 0)}})
 	code, resp := e.post(t, toExtDecline, `{}`)
 	if code != http.StatusOK || resp["declined"] != true {
 		t.Fatalf("%d %v", code, resp)
 	}
 	m, ok, err := storecfg.ReadMode(e.srv.cfg.DataDir)
-	if err != nil || !ok || m.DeclinedAt.IsZero() || m.Books["id1"] != storecfg.ModeLocal || m.CleanupOffer == nil || m.Mode != "" {
+	if err != nil || !ok || m.DeclinedAt.IsZero() || m.Books[bkA] != storecfg.ModeLocal || m.CleanupOffer == nil || m.Mode != "" {
 		t.Fatalf("%+v %v %v", m, ok, err)
 	}
 	first := m.DeclinedAt
@@ -671,7 +678,7 @@ func TestToExternal_declinePersistsTheAnswerKeepingTheOtherFields(t *testing.T) 
 	}
 	t.Cleanup(e.idle)
 	e.wait(t, storecfg.MigrationComplete)
-	if m, _, _ := storecfg.ReadMode(e.srv.cfg.DataDir); !m.DeclinedAt.IsZero() || m.Books["id1"] != storecfg.ModeLocal {
+	if m, _, _ := storecfg.ReadMode(e.srv.cfg.DataDir); !m.DeclinedAt.IsZero() || m.Books[bkA] != storecfg.ModeLocal {
 		t.Fatalf("%+v", m)
 	}
 }

@@ -129,17 +129,20 @@ type toLocalPrep struct {
 	need         storemigrate.Need
 	space        diskspace.Result
 	skipped      int64
+	scope        moveScope
+	books        []bookPlan
 }
 
 // prepareToLocal checks everything a move back needs, builds its plan and
 // measures the room. It reads the store and the disks and writes nothing.
-func (s *Server) prepareToLocal(ctx context.Context) (toLocalPrep, *refusal) {
+func (s *Server) prepareToLocal(ctx context.Context, requested []string) (toLocalPrep, *refusal) {
 	var p toLocalPrep
 	if !s.cfg.S3Enabled() {
 		return p, refuse(http.StatusConflict, "storage_not_configured", "object storage is not configured (NOTEROOT_S3_*)")
 	}
-	if !s.noteRemoteEnabled() {
-		return p, refuse(http.StatusConflict, codeNotExternal, "the notes already live on this server's disks")
+	var f *refusal
+	if p.scope, f = s.resolveScope(requested, false); f != nil {
+		return p, f
 	}
 	if _, busy := s.migrationSnapshot(); busy {
 		return p, refuse(http.StatusConflict, "migration_exists", "a migration is already recorded")
@@ -147,7 +150,7 @@ func (s *Server) prepareToLocal(ctx context.Context) (toLocalPrep, *refusal) {
 	if _, pending, _ := storecfg.ReadPending(s.cfg.DataDir); pending {
 		return p, refuse(http.StatusConflict, "change_pending", "a storage change is already queued; cancel it first")
 	}
-	if r := s.conversionRefusal(); r != nil {
+	if r := s.conversionRefusal(p.scope.slugs); r != nil {
 		return p, asToLocal(r)
 	}
 	// the start check, read only: the marker must be this server's own store
@@ -160,17 +163,38 @@ func (s *Server) prepareToLocal(ctx context.Context) (toLocalPrep, *refusal) {
 		return p, refuse(http.StatusInternalServerError, "prepare_failed", "the move could not be prepared")
 	}
 	p.raw, p.srcID = ob.store, ob.id
-	sink := s.localSink(p.dstID, nil)
-	view := s.toLocalView(p.raw, p.srcID, nil, sink)
-	if p.plan, err = storemigrate.BuildPlan(ctx, s.migrationDeps(view, sink), p.srcID); err != nil {
+	sink := s.localSink(p.dstID, p.scope.only)
+	view := s.toLocalView(p.raw, p.srcID, p.scope.only, sink)
+	deps := s.migrationDeps(view, sink)
+	if len(p.scope.only) > 0 {
+		deps.Notebooks = func() []string { return p.scope.only }
+	}
+	if p.plan, err = storemigrate.BuildPlan(ctx, deps, p.srcID); err != nil {
 		return p, asToLocal(storeRefusal503(err))
 	}
-	var f *refusal
+	p.books = s.backBookPlans(ctx, p)
 	if p.need, p.space, f = s.spaceCheck(ctx, view, p.srcID, sink); f != nil {
 		return p, f
 	}
 	p.skipped = view.Skipped()
 	return p, nil
+}
+
+// backBookPlans is the plan per notebook of the move back, so the owner sees
+// where the bytes are (#360).
+func (s *Server) backBookPlans(ctx context.Context, p toLocalPrep) []bookPlan {
+	out := []bookPlan{}
+	for _, slug := range p.scope.slugs {
+		sink := s.localSink(p.dstID, []string{slug})
+		deps := s.migrationDeps(s.toLocalView(p.raw, p.srcID, []string{slug}, sink), sink)
+		deps.Notebooks = func() []string { return []string{slug} }
+		bp := bookPlan{Slug: slug}
+		if plan, err := storemigrate.BuildPlan(ctx, deps, p.srcID); err == nil {
+			bp.Objects, bp.Bytes = plan.Objects, plan.Bytes
+		}
+		out = append(out, bp)
+	}
+	return out
 }
 
 // errCause is the class of an error for a log line: the OS reason without the
@@ -194,6 +218,7 @@ func planBody(p toLocalPrep) map[string]any {
 		"newObjects": p.need.New, "replacedObjects": p.need.Replaced,
 		"freeBytes": p.space.FreeBytes, "requiredBytes": p.space.RequiredBytes,
 		"spaceChecked": !p.space.Skipped && p.need.Bytes > 0, "skippedObjects": p.skipped,
+		"notebooks": p.books, "whole": p.scope.only == nil,
 	}
 }
 
@@ -206,12 +231,13 @@ func (s *Server) answerBack(w http.ResponseWriter, r *http.Request, f *refusal) 
 // toLocalPlan handles POST /api/v1/storage/to-local/plan: what a move back
 // would write, whether it fits, or why it cannot. It writes nothing.
 func (s *Server) toLocalPlan(w http.ResponseWriter, r *http.Request) {
-	if _, ok := decodeToExternal(w, r); !ok {
+	req, ok := decodeToExternal(w, r)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), storageChangeTimeout)
 	defer cancel()
-	p, f := s.prepareToLocal(ctx)
+	p, f := s.prepareToLocal(ctx, req.Notebooks)
 	if f != nil {
 		s.answerBack(w, r, f)
 		return
@@ -236,7 +262,8 @@ func (s *Server) toLocalStart(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	rid := requestIDFrom(r.Context())
 
-	if cur, busy := s.migrationSnapshot(); busy && cur.Kind == storecfg.KindToLocal && cur.State == storecfg.MigrationFailed {
+	if cur, busy := s.migrationSnapshot(); busy && cur.Kind == storecfg.KindToLocal && cur.State == storecfg.MigrationFailed &&
+		sameBooks(cur.Books, req.Notebooks) {
 		src, dst, _, err := s.migrationEnds(cur)
 		if err != nil {
 			s.answerBack(w, r, asToLocal(storeRefusal503(err)))
@@ -255,7 +282,7 @@ func (s *Server) toLocalStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"migrating": true, "resumed": true, "migration": migrationProgress(cur)})
 		return
 	}
-	p, f := s.prepareToLocal(ctx)
+	p, f := s.prepareToLocal(ctx, req.Notebooks)
 	if f != nil {
 		s.answerBack(w, r, f)
 		return
@@ -270,7 +297,7 @@ func (s *Server) toLocalStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deps := s.migrationDeps(nil, nil)
-	m, err := storemigrate.StartKind(deps, storecfg.KindToLocal, nil, s.configuredLocation(), p.srcID, p.dstID, p.plan)
+	m, err := storemigrate.StartKind(deps, storecfg.KindToLocal, p.scope.only, s.configuredLocation(), p.srcID, p.dstID, p.plan)
 	if err != nil {
 		s.log.Error("storage move back to disk could not be recorded", "request_id", rid)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the move could not be recorded"})

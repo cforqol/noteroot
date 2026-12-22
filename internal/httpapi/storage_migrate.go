@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,7 +53,35 @@ func migrationProgress(m storecfg.Migration) map[string]any {
 	if m.Kind != "" {
 		out["kind"] = m.Kind
 	}
+	if len(m.Books) > 0 {
+		out["notebooks"] = m.Books
+	}
 	return out
+}
+
+// notebookOfWrite names the notebook a write request is about: the slug of a
+// notebook route (note, attachment and hook paths) or of the notebook's own
+// rename and delete routes. A request about no notebook has none.
+func notebookOfWrite(path string) (string, bool) {
+	if slug, _, ok := notebookRoute(path); ok {
+		return slug, true
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/notebooks/"); ok {
+		slug, _, _ := strings.Cut(rest, "/")
+		return slug, slug != ""
+	}
+	return "", false
+}
+
+// scopedOut reports whether a write is outside a migration limited to some
+// notebooks (#360): only the writes about those notebooks are paused. A
+// migration of every notebook (no books) pauses all writes.
+func scopedOut(m storecfg.Migration, path string) bool {
+	if len(m.Books) == 0 {
+		return false
+	}
+	slug, ok := notebookOfWrite(path)
+	return !ok || !slices.Contains(m.Books, slug)
 }
 
 func (s *Server) migrationSnapshot() (storecfg.Migration, bool) {
@@ -90,6 +119,10 @@ func (s *Server) migrationGuard(next http.Handler) http.Handler {
 			return
 		}
 		m, _ := s.migrationSnapshot()
+		if scopedOut(m, r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		code, msg := codeMigrating, "the storage is being migrated to a new location; writes are paused until it is done"
 		switch m.State {
 		case storecfg.MigrationFailed:
@@ -116,7 +149,21 @@ func (s *Server) migrationDeps(src, dst objstore.Store) storemigrate.Deps {
 			return out
 		},
 		LiveBlobs: s.liveBlobs,
+		BookIDs:   s.bookIDs,
 	}
+}
+
+// bookIDs maps notebook slugs to their ids, for the per-notebook switch.
+func (s *Server) bookIDs(slugs []string) (map[string]string, error) {
+	out := make(map[string]string, len(slugs))
+	for _, slug := range slugs {
+		nb, ok := s.reg.Get(slug)
+		if !ok {
+			return nil, errors.New("no such notebook")
+		}
+		out[slug] = nb.Manifest.ID
+	}
+	return out, nil
 }
 
 // liveBlobs is the attachment shas a notebook references.

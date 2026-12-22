@@ -287,7 +287,7 @@ func (s *Server) encStatusOf(nb *notebooks.Notebook) encStatusBody {
 	slug := nb.Manifest.Slug
 	st := encStatusBody{Enabled: nb.Manifest.Encrypted(), Job: s.enc.snapshot(slug)}
 	// A conversion that has not finished still leaves plain names behind.
-	st.KeysVisible = s.noteRemoteEnabled() && (!vault.IsOpaque(nb.Layout.Vault()) || nb.Manifest.Encrypted() && nb.Manifest.Encryption.Pending != "")
+	st.KeysVisible = s.noteRemoteFor(nb) && (!vault.IsOpaque(nb.Layout.Vault()) || nb.Manifest.Encrypted() && nb.Manifest.Encryption.Pending != "")
 	if st.Enabled {
 		st.Locked = !s.reg.Unlocked(slug)
 		st.Pending = nb.Manifest.Encryption.Pending

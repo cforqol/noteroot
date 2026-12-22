@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// notebook ids in the real format (frontmatter.NewID)
+const (
+	bkA = "0000000000000000000000000AAA"
+	bkB = "0000000000000000000000000BBB"
+	bkC = "0000000000000000000000000CCC"
+)
+
 var loc = Location{Endpoint: "https://s3.example.com", Bucket: "notes2", Region: "us-east-1", PathStyle: true}
 
 func TestPendingRoundTripAndPermissions(t *testing.T) {
@@ -202,7 +209,7 @@ func TestMode_roundTripsAndKeepsTheFilePrivate(t *testing.T) {
 	}
 	want := Mode{
 		Mode:         ModeExternal,
-		Books:        map[string]string{"nb-1": ModeLocal, "nb-2": ModeExternal},
+		Books:        map[string]string{bkA: ModeLocal, bkB: ModeExternal},
 		DeclinedAt:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		CleanupOffer: &CleanupOffer{At: time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)},
 	}
@@ -210,7 +217,7 @@ func TestMode_roundTripsAndKeepsTheFilePrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok, err := ReadMode(dir)
-	if err != nil || !ok || got.Mode != ModeExternal || got.Books["nb-1"] != ModeLocal ||
+	if err != nil || !ok || got.Mode != ModeExternal || got.Books[bkA] != ModeLocal ||
 		!got.DeclinedAt.Equal(want.DeclinedAt) || got.CleanupOffer == nil || !got.CleanupOffer.At.Equal(want.CleanupOffer.At) {
 		t.Fatalf("%+v %v %v", got, ok, err)
 	}
@@ -234,7 +241,7 @@ func TestMode_zeroValueWritesNoOptionalFields(t *testing.T) {
 func TestMode_rejectsInvalidValues(t *testing.T) {
 	for i, m := range []Mode{
 		{Mode: "both"},
-		{Books: map[string]string{"nb": "other"}},
+		{Books: map[string]string{bkA: "other"}},
 		{Books: map[string]string{"": ModeLocal}},
 	} {
 		if err := WriteMode(t.TempDir(), m); err == nil {
@@ -300,13 +307,13 @@ func TestApply_writesTheModeFileOnlyWhenTheChangeCarriesNotes(t *testing.T) {
 func TestApply_keepsPerNotebookChoicesAndTheDeclineWhenSettingTheMode(t *testing.T) {
 	dir := t.TempDir()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	_ = WriteMode(dir, Mode{Books: map[string]string{"nb": ModeLocal}, DeclinedAt: at})
+	_ = WriteMode(dir, Mode{Books: map[string]string{bkA: ModeLocal}, DeclinedAt: at})
 	_ = WritePending(dir, Pending{Location: loc, StoreID: strings.Repeat("cd", 16), Choice: ChoiceMigrate, Notes: ModeExternal})
 	if ok, err := Apply(dir, func(string) error { return nil }); !ok || err != nil {
 		t.Fatalf("%v %v", ok, err)
 	}
 	m, _, _ := ReadMode(dir)
-	if m.Mode != ModeExternal || m.Books["nb"] != ModeLocal || !m.DeclinedAt.Equal(at) {
+	if m.Mode != ModeExternal || m.Books[bkA] != ModeLocal || !m.DeclinedAt.Equal(at) {
 		t.Fatalf("%+v", m)
 	}
 }
@@ -445,5 +452,62 @@ func TestApply_aMoveBackToLocalForgetsItsMigrationRecord(t *testing.T) {
 	}
 	if _, ok, _ := ReadMigration(dir); ok {
 		t.Fatal("the record outlived the switch")
+	}
+}
+
+func TestPending_booksAreValidated(t *testing.T) {
+	id := strings.Repeat("cd", 16)
+	ok := Pending{Location: loc, StoreID: id, Choice: ChoiceMigrate, Books: map[string]string{bkA: ModeExternal}}
+	if err := WritePending(t.TempDir(), ok); err != nil {
+		t.Fatal(err)
+	}
+	for _, books := range []map[string]string{{"": ModeExternal}, {"nb1": "elsewhere"}, {"nb1": ""}} {
+		bad := ok
+		bad.Books = books
+		if err := WritePending(t.TempDir(), bad); err == nil {
+			t.Errorf("books %v accepted", books)
+		}
+	}
+}
+
+func TestApply_perNotebookChangesMergeIntoTheModeFileAndLeaveTheGlobalMode(t *testing.T) {
+	id := strings.Repeat("cd", 16)
+	dir := t.TempDir()
+	_ = WriteMode(dir, Mode{Books: map[string]string{bkC: ModeLocal}})
+	_ = WritePending(dir, Pending{Location: loc, StoreID: id, Choice: ChoiceMigrate, Books: map[string]string{bkA: ModeExternal, bkB: ModeExternal}})
+	if ok, err := Apply(dir, func(string) error { return nil }); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	m, _, _ := ReadMode(dir)
+	if m.Mode != "" || m.Books[bkA] != ModeExternal || m.Books[bkB] != ModeExternal || m.Books[bkC] != ModeLocal {
+		t.Fatalf("%+v", m)
+	}
+	if m.CleanupOffer == nil {
+		t.Fatal("a notebook moved to the store must offer the local cleanup")
+	}
+	// a second run, back to local for one of them; a repeated Apply converges
+	_ = WritePending(dir, Pending{Location: loc, StoreID: id, Choice: ChoiceToLocal, Books: map[string]string{bkA: ModeLocal}})
+	for range 2 {
+		if _, err := Apply(dir, func(string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		_ = WritePending(dir, Pending{Location: loc, StoreID: id, Choice: ChoiceToLocal, Books: map[string]string{bkA: ModeLocal}})
+	}
+	m, _, _ = ReadMode(dir)
+	if m.Books[bkA] != ModeLocal || m.Books[bkB] != ModeExternal || m.CleanupOffer == nil {
+		t.Fatalf("%+v", m)
+	}
+}
+
+func TestApply_theOfferEndsWhenNoNotebookLivesInTheStoreAnymore(t *testing.T) {
+	id := strings.Repeat("cd", 16)
+	dir := t.TempDir()
+	_ = WriteMode(dir, Mode{Books: map[string]string{bkA: ModeExternal}, CleanupOffer: &CleanupOffer{At: time.Now()}})
+	_ = WritePending(dir, Pending{Location: loc, StoreID: id, Choice: ChoiceToLocal, Books: map[string]string{bkA: ModeLocal}})
+	if _, err := Apply(dir, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if m, _, _ := ReadMode(dir); m.CleanupOffer != nil {
+		t.Fatalf("offer kept: %+v", m)
 	}
 }

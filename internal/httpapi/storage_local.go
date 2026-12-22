@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -94,8 +95,16 @@ func (s *Server) configuredLocation() storecfg.Location {
 
 // localBooks lists the registered notebooks' directories.
 func (s *Server) localBooks() []storemigrate.LocalBook {
+	return s.localBooksWhere(func(*notebooks.Notebook) bool { return true })
+}
+
+// localBooksWhere lists the directories of the registered notebooks keep accepts.
+func (s *Server) localBooksWhere(keep func(*notebooks.Notebook) bool) []storemigrate.LocalBook {
 	var out []storemigrate.LocalBook
 	for _, nb := range s.reg.List() {
+		if !keep(nb) {
+			continue
+		}
 		out = append(out, storemigrate.LocalBook{
 			Slug: nb.Manifest.Slug, Vault: nb.Layout.Vault(), Trash: nb.Layout.Trash(), Resources: nb.Layout.Resources(),
 			Encrypted: nb.Manifest.Encrypted(),
@@ -155,6 +164,82 @@ func unavailable(reason, msg string, slugs []string) *refusal {
 	return r
 }
 
+// moveScope is the notebooks one move covers. only is what the migration
+// record carries: nil means the whole server (the mode itself changes at the
+// switch), otherwise the slugs whose own mode changes (#360).
+type moveScope struct {
+	slugs []string
+	only  []string
+}
+
+// resolveScope turns the notebooks a request names into the scope of a move
+// in one direction. No names means every notebook that is not yet where the
+// move goes. An unknown name is 404, a notebook already at the target 409.
+// A selection of all notebooks is the whole-server move unless some notebook
+// has a mode of its own, which a global switch would contradict.
+func (s *Server) resolveScope(requested []string, toExternal bool) (moveScope, *refusal) {
+	atTarget, atTargetCode, atTargetMsg := s.noteRemoteFor, "already_external", "the notes already live in the object store"
+	if !toExternal {
+		atTarget = func(nb *notebooks.Notebook) bool { return !s.noteRemoteFor(nb) }
+		atTargetCode, atTargetMsg = codeNotExternal, "the notes already live on this server's disks"
+	}
+	all := s.reg.List()
+	if len(all) == 0 && len(requested) == 0 {
+		// nothing to select: the answer follows the server-wide default
+		if (toExternal && s.noteRemoteEnabled()) || (!toExternal && !s.noteRemoteEnabled()) {
+			return moveScope{}, refuse(http.StatusConflict, atTargetCode, atTargetMsg)
+		}
+		return moveScope{}, nil
+	}
+	var picked []*notebooks.Notebook
+	if len(requested) == 0 {
+		for _, nb := range all {
+			if !atTarget(nb) {
+				picked = append(picked, nb)
+			}
+		}
+		if len(picked) == 0 {
+			return moveScope{}, refuse(http.StatusConflict, atTargetCode, atTargetMsg)
+		}
+	} else {
+		seen := map[string]bool{}
+		var unknown, there []string
+		for _, slug := range requested {
+			if seen[slug] {
+				continue
+			}
+			seen[slug] = true
+			switch nb, ok := s.reg.Get(slug); {
+			case !ok:
+				unknown = append(unknown, slug)
+			case atTarget(nb):
+				there = append(there, slug)
+			default:
+				picked = append(picked, nb)
+			}
+		}
+		if len(unknown) > 0 {
+			f := refuse(http.StatusNotFound, "no_such_notebook", "a notebook of the request does not exist")
+			f.body["slugs"] = unknown
+			return moveScope{}, f
+		}
+		if len(there) > 0 {
+			f := refuse(http.StatusConflict, atTargetCode, atTargetMsg)
+			f.body["slugs"] = there
+			return moveScope{}, f
+		}
+	}
+	sc := moveScope{}
+	for _, nb := range picked {
+		sc.slugs = append(sc.slugs, nb.Manifest.Slug)
+	}
+	sort.Strings(sc.slugs)
+	if len(picked) < len(all) || s.anyOwnMode() {
+		sc.only = sc.slugs
+	}
+	return sc, nil
+}
+
 type bookPlan struct {
 	Slug    string `json:"slug"`
 	Objects int64  `json:"objects"`
@@ -167,6 +252,7 @@ type toExternalPrep struct {
 	srcID   string
 	dstID   string
 	reuses  bool
+	scope   moveScope
 	plan    storemigrate.Plan
 	books   []bookPlan
 	have    string
@@ -175,10 +261,13 @@ type toExternalPrep struct {
 
 // conversionRefusal names why a notebook cannot be copied now: a conversion
 // is running, or one was left unfinished (files of both layouts on disk).
-func (s *Server) conversionRefusal() *refusal {
+func (s *Server) conversionRefusal(only []string) *refusal {
 	var running, pending []string
 	for _, nb := range s.reg.List() {
 		slug := nb.Manifest.Slug
+		if len(only) > 0 && !slices.Contains(only, slug) {
+			continue
+		}
 		switch {
 		case s.enc.busy(slug):
 			running = append(running, slug)
@@ -205,13 +294,14 @@ func locationRefusal(state objstore.TargetState) *refusal {
 
 // prepareToExternal checks everything a move needs and builds its plan. It
 // reads the store and the disks and writes nothing.
-func (s *Server) prepareToExternal(ctx context.Context) (toExternalPrep, *refusal) {
+func (s *Server) prepareToExternal(ctx context.Context, requested []string) (toExternalPrep, *refusal) {
 	var p toExternalPrep
 	if !s.cfg.S3Enabled() {
 		return p, refuse(http.StatusConflict, "storage_not_configured", "object storage is not configured (NOTEROOT_S3_*)")
 	}
-	if s.noteRemoteEnabled() {
-		return p, refuse(http.StatusConflict, "already_external", "the notes already live in the object store")
+	var f *refusal
+	if p.scope, f = s.resolveScope(requested, true); f != nil {
+		return p, f
 	}
 	if _, busy := s.migrationSnapshot(); busy {
 		return p, refuse(http.StatusConflict, "migration_exists", "a migration is already recorded")
@@ -219,7 +309,7 @@ func (s *Server) prepareToExternal(ctx context.Context) (toExternalPrep, *refusa
 	if _, pending, _ := storecfg.ReadPending(s.cfg.DataDir); pending {
 		return p, refuse(http.StatusConflict, "change_pending", "a storage change is already queued; cancel it first")
 	}
-	if r := s.conversionRefusal(); r != nil {
+	if r := s.conversionRefusal(p.scope.slugs); r != nil {
 		return p, r
 	}
 	dst, err := s.openOffsiteStore()
@@ -244,7 +334,7 @@ func (s *Server) prepareToExternal(ctx context.Context) (toExternalPrep, *refusa
 	if p.srcID, err = storemigrate.NewStoreID(); err != nil {
 		return p, refuse(http.StatusInternalServerError, "prepare_failed", "the move could not be prepared")
 	}
-	src := s.localSource(p.srcID, nil)
+	src := s.localSource(p.srcID, p.scope.only)
 	conflicts, err := src.BlobConflicts(ctx)
 	if err != nil {
 		return p, storeRefusal503(err)
@@ -252,20 +342,27 @@ func (s *Server) prepareToExternal(ctx context.Context) (toExternalPrep, *refusa
 	if len(conflicts) > 0 {
 		return p, unavailable("blob_conflict", "attachments with one name differ between notebooks; they cannot be copied faithfully", conflicts)
 	}
-	if p.plan, err = storemigrate.BuildPlan(ctx, s.migrationDeps(src, nil), p.srcID); err != nil {
+	deps := s.migrationDeps(src, nil)
+	if len(p.scope.only) > 0 {
+		deps.Notebooks = func() []string { return p.scope.only }
+	}
+	if p.plan, err = storemigrate.BuildPlan(ctx, deps, p.srcID); err != nil {
 		return p, storeRefusal503(err)
 	}
-	p.books = s.bookPlans(ctx, p.srcID)
+	p.books = s.bookPlans(ctx, p.srcID, p.scope.slugs)
 	p.dst = dst
 	p.have, _ = id.Load()
 	return p, nil
 }
 
 // bookPlans is the plan per notebook, so the owner sees where the bytes are.
-func (s *Server) bookPlans(ctx context.Context, srcID string) []bookPlan {
+func (s *Server) bookPlans(ctx context.Context, srcID string, slugs []string) []bookPlan {
 	out := []bookPlan{}
 	for _, nb := range s.reg.List() {
 		slug := nb.Manifest.Slug
+		if len(slugs) > 0 && !slices.Contains(slugs, slug) {
+			continue
+		}
 		d := s.migrationDeps(s.localSource(srcID, []string{slug}), nil)
 		d.Notebooks = func() []string { return []string{slug} }
 		bp := bookPlan{Slug: slug}
@@ -301,6 +398,9 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, f *refusal) {
 
 type toExternalRequest struct {
 	Confirm bool `json:"confirm"`
+	// Notebooks limits the move to these slugs (#360); none means every
+	// notebook that is not yet where the move goes.
+	Notebooks []string `json:"notebooks"`
 	// Replace (the move back to disk only) confirms that local files the store
 	// copy overwrites are replaced.
 	Replace bool `json:"replace"`
@@ -318,19 +418,20 @@ func decodeToExternal(w http.ResponseWriter, r *http.Request) (toExternalRequest
 // toExternalPlan handles POST /api/v1/storage/to-external/plan: what a move
 // would copy, or why it cannot. It writes nothing.
 func (s *Server) toExternalPlan(w http.ResponseWriter, r *http.Request) {
-	if _, ok := decodeToExternal(w, r); !ok {
+	req, ok := decodeToExternal(w, r)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), storageChangeTimeout)
 	defer cancel()
-	p, f := s.prepareToExternal(ctx)
+	p, f := s.prepareToExternal(ctx, req.Notebooks)
 	if f != nil {
 		s.answer(w, r, f)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"objects": p.plan.Objects, "bytes": p.plan.Bytes, "estimateSeconds": p.plan.EstimateSeconds,
-		"notebooks": p.books, "reusesStore": p.reuses,
+		"notebooks": p.books, "reusesStore": p.reuses, "whole": p.scope.only == nil,
 	})
 }
 
@@ -350,7 +451,8 @@ func (s *Server) toExternalStart(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), storageChangeTimeout)
 	defer cancel()
 
-	if cur, busy := s.migrationSnapshot(); busy && cur.Kind == storecfg.KindToExternal && cur.State == storecfg.MigrationFailed {
+	if cur, busy := s.migrationSnapshot(); busy && cur.Kind == storecfg.KindToExternal && cur.State == storecfg.MigrationFailed &&
+		sameBooks(cur.Books, req.Notebooks) {
 		cur.State, cur.Reason = storecfg.MigrationRunning, ""
 		if err := s.launchMigration(cur); err != nil {
 			s.answer(w, r, storeRefusal503(err))
@@ -360,12 +462,12 @@ func (s *Server) toExternalStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"migrating": true, "resumed": true, "migration": migrationProgress(cur)})
 		return
 	}
-	p, f := s.prepareToExternal(ctx)
+	p, f := s.prepareToExternal(ctx, req.Notebooks)
 	if f != nil {
 		s.answer(w, r, f)
 		return
 	}
-	m, err := storemigrate.StartKind(s.migrationDeps(s.localSource(p.srcID, nil), p.dst), storecfg.KindToExternal, nil,
+	m, err := storemigrate.StartKind(s.migrationDeps(s.localSource(p.srcID, p.scope.only), p.dst), storecfg.KindToExternal, p.scope.only,
 		s.configuredLocation(), p.srcID, p.dstID, p.plan)
 	if err != nil {
 		s.log.Error("storage move could not be recorded", "request_id", requestIDFrom(r.Context()))
@@ -386,6 +488,20 @@ func (s *Server) toExternalStart(w http.ResponseWriter, r *http.Request) {
 		"message": "Writes are paused while the notes are copied. Nothing on this server is changed or deleted; " +
 			"when the copy is verified, restart NoteRoot to switch. History ships in the background afterwards.",
 	})
+}
+
+// sameBooks reports whether a request for these notebooks continues the run
+// recorded for books: no names continue any run, names must be its own.
+func sameBooks(recorded, requested []string) bool {
+	if len(requested) == 0 {
+		return true
+	}
+	want := slices.Clone(requested)
+	sort.Strings(want)
+	want = slices.Compact(want)
+	have := slices.Clone(recorded)
+	sort.Strings(have)
+	return slices.Equal(have, want)
 }
 
 // clearDecline forgets an earlier "not now": the owner chose to move after all.
@@ -452,6 +568,42 @@ func (s *Server) shouldAsk(mode storecfg.Mode) bool {
 		!s.changeRecorded() && s.movable()
 }
 
+// bookStorage is one notebook's effective storage as the mode route shows it.
+type bookStorage struct {
+	Slug    string `json:"slug"`
+	Storage string `json:"storage"`
+}
+
+// effectiveStorage is where the notes live: external or local when every
+// notebook agrees (and the default when there is none), "mixed" otherwise,
+// with each notebook's own answer (#360).
+func (s *Server) effectiveStorage() (string, []bookStorage) {
+	books := []bookStorage{}
+	ext, loc := 0, 0
+	for _, nb := range s.reg.List() {
+		st := storecfg.ModeLocal
+		if s.noteRemoteFor(nb) {
+			st = storecfg.ModeExternal
+			ext++
+		} else {
+			loc++
+		}
+		books = append(books, bookStorage{Slug: nb.Manifest.Slug, Storage: st})
+	}
+	sort.Slice(books, func(i, j int) bool { return books[i].Slug < books[j].Slug })
+	switch {
+	case ext > 0 && loc > 0:
+		return "mixed", books
+	case ext > 0:
+		return storecfg.ModeExternal, books
+	case loc > 0:
+		return storecfg.ModeLocal, books
+	case s.noteRemoteEnabled():
+		return storecfg.ModeExternal, books
+	}
+	return storecfg.ModeLocal, books
+}
+
 // storageModeStatus handles GET /api/v1/storage/mode.
 func (s *Server) storageModeStatus(w http.ResponseWriter, r *http.Request) {
 	mode, _, err := storecfg.ReadMode(s.cfg.DataDir)
@@ -459,12 +611,9 @@ func (s *Server) storageModeStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the storage mode is unreadable"})
 		return
 	}
-	effective := storecfg.ModeLocal
-	if s.noteRemoteEnabled() {
-		effective = storecfg.ModeExternal
-	}
+	effective, books := s.effectiveStorage()
 	out := map[string]any{
-		"effective": effective, "mode": mode.Mode, "s3Configured": s.cfg.S3Enabled(),
+		"effective": effective, "notebooks": books, "mode": mode.Mode, "s3Configured": s.cfg.S3Enabled(),
 		"declined": !mode.DeclinedAt.IsZero(), "ask": s.shouldAsk(mode), "cleanupOffer": mode.CleanupOffer != nil,
 		"reverse": s.reverseStatus(),
 	}
@@ -475,6 +624,40 @@ func (s *Server) storageModeStatus(w http.ResponseWriter, r *http.Request) {
 		out["migration"] = migrationProgress(m)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// pruneBooks drops the mode entries of notebooks that no longer exist, from
+// the mode file only (the running configuration ignores them already). A file
+// that cannot be rewritten is logged and left: the entries are harmless, and a
+// delete must not fail over them.
+func (s *Server) pruneBooks(deleted string) {
+	storageChangeMu.Lock()
+	defer storageChangeMu.Unlock()
+	known := map[string]bool{}
+	for _, nb := range s.reg.List() {
+		known[nb.Manifest.ID] = true
+	}
+	// The registry is the evidence of what exists, but only when it loaded
+	// everything: a notebook it skipped (broken manifest, unreadable
+	// directory) is not a deleted one, so then only the id just deleted goes.
+	healthy := s.reg.Healthy()
+	if !healthy && deleted == "" {
+		s.log.Warn("storage mode: not pruning mode entries while some notebooks could not be loaded")
+		return
+	}
+	keep := func(id string) bool {
+		if id == deleted {
+			return false
+		}
+		return !healthy || known[id]
+	}
+	n, err := storecfg.PruneBooks(s.cfg.DataDir, keep)
+	switch {
+	case err != nil:
+		s.log.Warn("storage mode: the mode entries of deleted notebooks could not be dropped")
+	case n > 0:
+		s.log.Info("storage mode: mode entries of deleted notebooks dropped", "count", n)
+	}
 }
 
 // initStorageMode is the fresh-install rule, run once before the server

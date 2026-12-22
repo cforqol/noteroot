@@ -30,6 +30,9 @@ func (s *Server) reconcileStore(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !s.noteRemoteFor(nb) {
+			continue
+		}
 		if _, err := s.reconcileNotebook(ctx, nb); err != nil {
 			s.log.Warn("note storage: the reconcile did not run", "notebook", nb.Manifest.Slug, "reason", reconcileReason(err))
 		}
@@ -51,7 +54,7 @@ func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
 		return
 	}
-	if !s.noteRemoteEnabled() {
+	if !s.noteRemoteFor(nb) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "notes are not stored in the object store"})
 		return
 	}

@@ -41,17 +41,24 @@ func (s *Server) cleanupGate(mode storecfg.Mode) *refusal {
 	if ro, _ := s.storeHealth.ReadOnly(); ro {
 		return cleanupRefusal("store_read_only", "the object store is not working; try again when it is back")
 	}
-	if r := s.conversionRefusal(); r != nil {
+	if r := s.conversionRefusal(nil); r != nil {
 		r.body["code"] = codeCleanupUnavailable
 		return r
 	}
 	return nil
 }
 
+// externalBooks is the directories of the notebooks whose notes live in the
+// object store: the only ones a cleanup may touch (#360). A notebook kept on
+// this server's disk holds the only copy of its attachments.
+func (s *Server) externalBooks() []storemigrate.LocalBook {
+	return s.localBooksWhere(s.noteRemoteFor)
+}
+
 // cleanupStatus is the offer as GET /api/v1/storage/mode shows it: what would
 // be removed, counted from the disks as they are now.
 func (s *Server) cleanupStatus() map[string]any {
-	files, size, err := storemigrate.LocalBlobTotals(context.Background(), s.localBooks())
+	files, size, err := storemigrate.LocalBlobTotals(context.Background(), s.externalBooks())
 	out := map[string]any{"offered": true, "files": files, "bytes": size}
 	if err != nil {
 		out["error"] = "the attachment directories could not be read"
@@ -96,7 +103,7 @@ func (s *Server) cleanupRun(w http.ResponseWriter, r *http.Request) {
 	s.askCache.drop()
 	s.log.Info("storage cleanup started", "request_id", rid)
 	res := storemigrate.CleanBlobs(ctx, storemigrate.CleanupDeps{
-		Store: ob.store, Books: s.localBooks(), ObjTimeout: cleanupObjTimeout, Log: s.log,
+		Store: ob.store, Books: s.externalBooks(), ObjTimeout: cleanupObjTimeout, Log: s.log,
 	})
 	body := map[string]any{
 		"removed": res.Removed, "removedBytes": res.RemovedBytes, "skipped": res.Skipped,

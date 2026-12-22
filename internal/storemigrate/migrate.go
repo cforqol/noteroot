@@ -83,6 +83,10 @@ type Deps struct {
 	// ClockSkew is how far a store's clock may lag the local one; 0 means
 	// defaultClockSkew. See reconcile.
 	ClockSkew time.Duration
+	// BookIDs maps notebook slugs to their ids. A run limited to some
+	// notebooks (Migration.Books) records its result per notebook id, so a
+	// later rename of a slug cannot change which notebook the switch applies to.
+	BookIDs func(slugs []string) (map[string]string, error)
 	// Hook runs after each verified object with the number verified so far.
 	// An error stops the run (a test's "kill").
 	Hook func(verified int64) error
@@ -658,6 +662,21 @@ func (d Deps) finalize(ctx context.Context, m *storecfg.Migration) error {
 			if err := fin.RebuildNames(); err != nil {
 				return err
 			}
+		}
+	}
+	if len(m.Books) > 0 && m.Kind != "" {
+		// a run for some notebooks changes those only (#360)
+		if d.BookIDs == nil {
+			return errors.New("storemigrate: notebook ids are unavailable")
+		}
+		ids, err := d.BookIDs(m.Books)
+		if err != nil || len(ids) != len(m.Books) {
+			return errors.New("storemigrate: a notebook of the run no longer exists")
+		}
+		mode := p.Notes
+		p.Notes, p.Books = "", map[string]string{}
+		for _, id := range ids {
+			p.Books[id] = mode
 		}
 	}
 	return storecfg.WritePending(d.Dir, p)

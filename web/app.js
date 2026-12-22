@@ -8471,7 +8471,7 @@ refreshStorageChangePending();
 
 // Notes on the disk or in object storage (#358): status, plan, progress, cleanup.
 const storagePanel = createStoragePanel({
-  status: $("sl-status"), planBtn: $("sl-plan"), planText: $("sl-plan-text"), start: $("sl-start"),
+  status: $("sl-status"), books: $("sl-books"), planBtn: $("sl-plan"), planText: $("sl-plan-text"), start: $("sl-start"),
   progress: $("sl-progress"), bar: $("sl-bar"), progressText: $("sl-progress-text"), resume: $("sl-resume"),
   backBtn: $("sl-back"), backText: $("sl-back-text"), backStart: $("sl-back-start"),
   cleanup: $("sl-cleanup"), cleanupText: $("sl-cleanup-text"), cleanupRun: $("sl-cleanup-run"), cleanupKeep: $("sl-cleanup-keep"),

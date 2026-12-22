@@ -1474,6 +1474,22 @@ finished run empties the name index of notebooks that got new sealed notes
 (mark file `.nr-tolocal`). Code: `internal/httpapi/storage_tolocal.go`,
 `storemigrate/{tolocal,localsink}.go`.
 
+Moving one notebook at a time (#360): `Config.Books` (notebook id to mode,
+read by `applyStorageChoice`) is fixed at start. `noteRemoteFor(nb)` is the
+per-notebook answer (own mode, else global), `noteRemoteSlug` the same by
+slug, `attachmentsLocal(nb)` picks the attachment store, `gitShipFor` and
+`gitShipWanted` the history ship, and `noteRemoteEnabled()` is only "any
+notebook is external" for what is global. `resolveScope` turns the request's
+`notebooks` into the run's scope (`moveScope`: slugs for the plan, `only` for
+the record), `localSource`, `localSink` and `toLocalView` narrow both ends, and
+`bookPlans` and `backBookPlans` report the sizes per notebook. `scopedOut` lets
+`migrationGuard` pause only the writes about the run's notebooks.
+`storemigrate.Deps.BookIDs` turns the slugs into ids in `finalize`, which queues
+`Pending.Books`; `storecfg.Apply` merges it into the mode file. The cleanup
+works on `externalBooks()`. Code: `internal/httpapi/{notes_remote,storage_local,
+storage_tolocal,storage_migrate}.go`, `internal/storecfg`, `web/lib/storage-local.js`
+(the notebook checklist).
+
 **Object-store interface (#226, `internal/objstore`).** `objstore.Store` is the
 portable S3 subset: `Put` (atomic, exact size), `Get`, `Head`, `Delete`
 (missing is not an error) and a paged `List(prefix, token, limit)`. Keys are
