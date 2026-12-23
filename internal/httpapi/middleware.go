@@ -76,6 +76,9 @@ func securityHeadersMW(connectSrc, extraImageSources string, next http.Handler) 
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		// The page itself may record voice (#94); nested frames and
+		// plugins may not, and camera and location stay off.
+		w.Header().Set("Permissions-Policy", "microphone=(self), camera=(), geolocation=()")
 		next.ServeHTTP(w, r)
 	})
 }

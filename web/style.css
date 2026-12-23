@@ -1683,6 +1683,21 @@ a.wikilink.comment { color: inherit; background: var(--accent-soft); border-radi
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
 
+/* --- Voice recorder dialog (#94) ----------------------------------------- */
+.rec-body { display: flex; flex-direction: column; gap: 10px; }
+.rec-top { display: flex; align-items: center; gap: 12px; min-height: 28px; }
+.rec-clock { font-variant-numeric: tabular-nums; font-size: 1.6em; }
+.rec-badge { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.85em; }
+.rec-badge.rec-live::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #dc2626; }
+.rec-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.rec-controls button[hidden], .rec-badge[hidden], .dialog-buttons a[hidden] { display: none; }
+.rec-preview { width: 100%; }
+.rec-status { min-height: 1.2em; margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .rec-badge.rec-live::before { animation: rec-pulse 1.2s ease-in-out infinite; }
+}
+@keyframes rec-pulse { 50% { opacity: 0.25; } }
+
 /* Notebook checklist of the storage move (#360) */
 .sl-books { border: 0; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
 .sl-books[hidden] { display: none; }

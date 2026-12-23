@@ -100,7 +100,7 @@ func TestUpload_rawBody(t *testing.T) {
 // gets a kind to match.
 func TestUpload_rawBody_genericContentTypeSniffsExtension(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
-	rec := postResource(t, srv, "work", "clip.mp3", "application/octet-stream", []byte("not really mp3 bytes"))
+	rec := postResource(t, srv, "work", "clip.mp3", "application/octet-stream", []byte("ID3\x04 real mp3 header bytes"))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
@@ -111,19 +111,23 @@ func TestUpload_rawBody_genericContentTypeSniffsExtension(t *testing.T) {
 	}
 }
 
-// A genuinely ambiguous extension still ends up as octet-stream: the
-// fallback must only kick in for the generic/empty cases, never
-// override a real Content-Type the client already sent correctly.
+// A real Content-Type the client already sent is never overridden by the
+// extension fallback. Since #94 an audio type outside the allowlist is
+// refused outright (415) instead of being stored under its own name.
 func TestUpload_rawBody_realMIMEIsNeverOverridden(t *testing.T) {
 	srv := newTestServer(t, config.AuthNone, resourceFixture(t))
-	rec := postResource(t, srv, "work", "clip.mp3", "audio/x-custom-codec", []byte("x"))
+	rec := postResource(t, srv, "work", "clip.mp3", "audio/wav", append([]byte("RIFF\x24\x00\x00\x00WAVE"), make([]byte, 24)...))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	var raw map[string]any
 	decodeJSON(t, rec, &raw)
-	if raw["mime"] != "audio/x-custom-codec" {
-		t.Errorf("mime = %v, want the client's own audio/x-custom-codec untouched", raw["mime"])
+	if raw["mime"] != "audio/wav" {
+		t.Errorf("mime = %v, want the client's own audio/wav untouched", raw["mime"])
+	}
+	odd := postResource(t, srv, "work", "clip.mp3", "audio/x-custom-codec", []byte("x"))
+	if odd.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("unlisted audio type status = %d, want 415", odd.Code)
 	}
 }
 

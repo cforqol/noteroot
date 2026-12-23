@@ -1089,6 +1089,7 @@ argon2id), not reversibly encrypted. Integration secrets (S3, Karakeep,
 Slink, hook HMAC keys) are never returned by any API. The login-mode password is stored
 only as an argon2id hash (see [ADR 0005](adr/0005-login-auth-mode.md)).
 
+
 ## Errors and limits
 
 JSON `{"error": "..."}` bodies. `404` unknown notebook or note, `409`
@@ -1096,6 +1097,14 @@ conflict, `423` locked (content lock, or an encrypted notebook that is
 locked or converting — see above; or `code: storage_read_only` while notes are read-only), `503` + `Retry-After` while the notebook's circuit
 breaker is open, `507` over quota. Every response has an `X-Request-Id`;
 quote it when reporting a problem, it ties the response to the server log.
+
+`415` on an upload (`POST /n/{slug}/resources`, `POST .../uploads/{id}/complete`, `POST .../resources/confirm`):
+a blocked type (SVG), and, since #94, audio that is not allowlisted or whose first bytes are not the declared
+container. The audio allowlist (canonical type, accepted aliases): `audio/webm`, `audio/ogg`,
+`audio/mp4` (`audio/x-m4a`, `audio/aac`), `audio/mpeg` (`audio/mp3`), `audio/wav` (`audio/x-wav`, `audio/wave`),
+`audio/flac`. Only these are served inline and embedded as players; any other stored `audio/*` is
+`application/octet-stream` with `Content-Disposition: attachment`. Every response carries
+`Permissions-Policy: microphone=(self), camera=(), geolocation=()`.
 
 ## Example
 

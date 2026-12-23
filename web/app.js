@@ -125,6 +125,8 @@ import { isCommentPath, withoutCommentFolders } from '/lib/comment.js';
 import { createPdfPane } from '/lib/pdf-pane-ui.js';
 import { createPdfPrefs } from '/lib/pdf-pane.js';
 import { drawDialog } from '/lib/drawing-ui.js';
+import { openRecorder } from '/lib/recorder-ui.js';
+import { recordingSupported, voiceNoteName, voiceNoteBody, voiceLabel } from '/lib/recorder.js';
 import { createKeyManager, LockedError, MIN_LENGTH as PASSPHRASE_MIN } from '/lib/passphrase-lock.js';
 import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
@@ -5533,6 +5535,32 @@ async function attachNoteDialog() {
   refocusVim();
 }
 
+// Voice recording (#94, ADR 0014): upload the take, then link it at the caret. The file goes
+// straight to the notebook's resources: never through Slink, never queued offline.
+async function uploadVoice(file) {
+  const res = await uploadResource(file, (sent, total) => {
+    setSaveState(uploadProgressText(file.name, sent, total), "dirty");
+  });
+  if (!res || !/^[a-f0-9]{64}$/.test(res.sha || "")) throw new Error("upload returned no content hash");
+  return res;
+}
+
+async function actionRecordVoice() {
+  if (!editing) return;
+  await openRecorder({
+    title: "Record voice",
+    okLabel: "Insert",
+    commit: async ({ file, startedAt }) => {
+      if (!editing) throw new Error("The editor was closed. Download the recording or start again.");
+      const res = await uploadVoice(file);
+      await insertIntoEditor(markdownFor(slug, { sha: res.sha, filename: voiceLabel(startedAt), mime: file.type }));
+      markDirty();
+      setSaveState(`Voice recording added (${res.sha.slice(0, 8)}…)`, "dirty");
+    },
+  });
+  refocusVim();
+}
+
 $("attachbtn")?.addEventListener("click", (e) => {
   if (!editing) return;
   const r = e.currentTarget.getBoundingClientRect();
@@ -5544,6 +5572,7 @@ $("attachbtn")?.addEventListener("click", (e) => {
       if (!editing) { toast("The editor was closed, so the drawing was not inserted.", true); return; }
       handleFileUpload(f);
     } },
+    ...(recordingSupported(window) ? [{ label: "Record voice…", onSelect: () => actionRecordVoice() }] : []),
     { label: "Attach existing resource…", onSelect: () => openAttachmentsModal() },
     { label: "Insert link (URL)…", onSelect: () => attachUrlDialog() },
     { label: "Link to note…", onSelect: () => attachNoteDialog() },
@@ -6062,6 +6091,37 @@ async function actionNewNote(dir = contextDir()) {
     await refreshTree();
     await openNote(path, null);
     if (lastNote && lastNote.path === path) await openEditor();
+  });
+}
+
+// A new note that holds one voice recording (#94): record, upload, then create the note
+// with a heading and the link. A failed upload or create keeps the dialog and the take.
+async function actionNewVoiceNote(dir = contextDir()) {
+  if (!slug) { toast("Create or import a notebook first.", true); return; }
+  let created = null;
+  await openRecorder({
+    title: "New voice note",
+    okLabel: "Save",
+    nameField: { label: "Note name", value: voiceNoteName(new Date()) },
+    commit: async ({ file, name, startedAt }) => {
+      const c = resolveChild(dir, name, { asNote: true });
+      if (!c.ok) throw new Error(c.error);
+      const res = await uploadVoice(file);
+      const link = markdownFor(slug, { sha: res.sha, filename: voiceLabel(startedAt), mime: file.type });
+      const title = baseName(c.path).replace(/\.md$/i, "");
+      try {
+        await notesApi.createNote(slug, c.path, voiceNoteBody(title, link));
+      } catch (e) {
+        throw new Error(e.status === 412 ? "That name already exists." : e.status === 423 ? "That folder is locked: unlock it first." : e.message);
+      }
+      created = c.path;
+    },
+  });
+  if (!created) return;
+  await guarded(async () => {
+    ensureExpanded(parentDir(created));
+    await refreshTree();
+    await openNote(created, null);
   });
 }
 
@@ -6870,6 +6930,7 @@ $("new-more")?.addEventListener("click", (e) => {
     { label: "New note with name…", onSelect: run(() => actionNewNote()) },
     { label: "New note from template…", onSelect: run(() => actionNewNoteFromTemplate()) },
     { label: "New note from URL…", onSelect: run(() => actionNewNoteFromUrl()) },
+    ...(recordingSupported(window) ? [{ label: "Voice note", onSelect: run(() => actionNewVoiceNote()) }] : []),
     { label: "New folder", onSelect: run(() => actionNewFolder()) },
     { label: "Import file…", onSelect: run(() => importNoteFromFile()) },
   ]);

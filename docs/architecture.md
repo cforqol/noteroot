@@ -349,6 +349,11 @@ bytes differ from the stored representation.
 
 Pure `Policy` → `Pipeline` → `ResourceStore` / `Transformer`. `LocalStore` in
 v1. Upload journal with resume, verification, dedup, GC with grace.
+Audio (#94, [ADR 0014](adr/0014-voice-recordings.md)): `resources.AudioKind` (allowlist with aliases) and
+`SniffAudio`/`CheckAudio` (magic numbers) run on the direct and multipart POST, chunked `complete` and
+presign `confirm` (a 32-byte ranged read from the store); a mismatch is 415 `ErrBadMIME` and leaves no blob or
+journal row. `InlineSafe` and `embedMedia` accept only allowlisted audio; other `audio/*` is a download.
+
 `ffmpeg`/`ffprobe` produce stills and video posters; the narrow `Transformer`
 interface allows a vips-backed swap later.
 
@@ -569,7 +574,9 @@ is held to 100 % Jest coverage:
 | `lib/device-codec.js` | Encryption of the offline store at rest (#158); since #357 also `sealText(value, clear)` and `openText(text)` (a string envelope with base64 `iv` and `ct`, used by the crash pads, and read by `importCrashPad`): `createDeviceCodec()` makes an AES-GCM codec (`seal`/`open`/`isSealed`) under a non-extractable key kept in the `noteroot-offline-key` database (created once, two tabs end up with one key), or `null` without WebCrypto (an http page). The offline store takes it as its `codec`; `store.protect()` seals the records of an earlier plain store when it opens. Records are `{nrEnc: 1, iv, ct}`; a plain payload still opens, one that cannot be decrypted throws `UndecryptableError` |
 | `lib/autoscroll.js` | The reader's auto-scroll (#299): `createAutoscroll({el, getSpeed, onChange})` advances `scrollTop` from a frame loop with fractional pixels, reads the speed every frame, and stops on a wheel, touch, pointer or scrolling key, on a scroll position it did not set (scrollbar drag, anchor jump), at the end of the note and when the page is hidden. `app.js` wires the note bar's Scroll button and the phone menu item to it and stops it on a view or note change |
 | `lib/drawing.js` | Freehand drawing (#354), no DOM: `createDrawing()` (strokes, undo, redo, clear that redo takes back; caps of 2000 strokes and 5000 points; unknown colours and sizes fall back), `paint(ctx, strokes, w, h)` (white sheet, round lines, the eraser paints the sheet colour at three times the width), `sheetSize`, `drawingFileName` |
-| `lib/drawing-ui.js` | `createDrawingPad` (canvas, tools, pointer events with coalesced points, scaled to sheet pixels) and `drawDialog()` (a `formDialog` that resolves a PNG `File` for the editor's normal upload path, `handleFileUpload`) |
+| `lib/recorder.js` | Voice recording (#94, ADR 0014), no DOM: `createRecorder` (idle, recording, paused, stopped, error; injected getUserMedia, MediaRecorder, clock; 30 min and 25 MiB caps, 32 kbps), `pickFormat`, `recordingSupported`, file and note names, `micErrorMessage` |
+| `lib/recorder-ui.js` | `openRecorder`: the recorder dialog (aria-live status, preview, confirm on close, Retry, offline Download); the caller's `commit` uploads and inserts or creates the note |
+ `createDrawingPad` (canvas, tools, pointer events with coalesced points, scaled to sheet pixels) and `drawDialog()` (a `formDialog` that resolves a PNG `File` for the editor's normal upload path, `handleFileUpload`) |
 | `lib/pdf-pane.js` | The PDF reader pane's rules (#364), no DOM: `pdfSrc(href, slug)` accepts only the notebook's own `/n/<slug>/resources/<sha>` on the same origin, `layoutFor(width)` (side above 720 px, stack below), `clampFraction`/`fractionAt`/`tracks` for the divider (20-80 %, grid tracks in whole percents because `fr` values under 1 do not fill the grid) and `createPdfPrefs` (divider and per-notebook open document in `nr.pdfPane`, re-validated on read) |
 | `lib/pdf-pane-ui.js` | `createPdfPane({content, pane, frame, ...})`: opens and closes the frame (no referrer), applies the grid layout and follows resizes, pointer and keyboard divider, `restore()` on entering a notebook and `decorate(container)` adding **Open beside note** to PDF embeds |
 | `lib/highlight.js` | Highlights in the reader (#362), pure string functions: `blockOf(text, sl)` (the source of a block from the server's `data-sl="first-last"` body lines), `alignBlock(src, rendered)` (lays the rendered characters over the source, skipping emphasis marks, link targets, images, list/quote/heading/task markers, wikilink targets and entities; null when it cannot), `planHighlight` (wraps the selection piece by piece in `==`, never across markup, skipping code and existing marks) and `planRemove` (removes chosen `==` pairs, paired with the emphasis flanking rules in `markPairs`) |
@@ -603,7 +610,7 @@ API, so Vim mode shows the last synced buffer (open and each save) and no
 row:col. See [ui-guide.md](ui-guide.md).
 
 **Service worker and offline mode** — `web/sw.js` (#118) handles same-origin
-GETs only and keeps two Cache Storage buckets. `noteroot-static-v15-<hash>` is the
+GETs only and keeps two Cache Storage buckets. `noteroot-static-v16-<hash>` is the
 app shell, cache-first: the root page, `style.css`, the whole static
 `import` graph of `app.js`, the manifest and the four icons under `/icons`
 are precached at install (`cache.addAll` is all-or-nothing, so the list
@@ -815,7 +822,7 @@ object; #180). Two files are generated from those directories by
 `node scripts/gen-plugins.mjs` (`make plugins`; `--check` only verifies):
 `web/plugins/index.js` (`UI_PLUGINS`) and the `generated:plugins` block of
 `web/sw.js` (`PLUGIN_ASSETS` and `PLUGIN_VERSION`, an 8-hex hash of the plugin
-files). `STATIC_CACHE` is `noteroot-static-v15-${PLUGIN_VERSION}`: a changed
+files). `STATIC_CACHE` is `noteroot-static-v16-${PLUGIN_VERSION}`: a changed
 plugin file gets a new cache name and `activate` removes the old caches, so
 plugins load offline after one online visit. A jest test fails when the
 generated files are stale. Adding a shipped plugin is a new directory plus
@@ -1646,7 +1653,7 @@ trail (actor, action, resource, detail) — HTTP writes say who, plugin and
 hook writes say which extension. A Content-Security-Policy ships on every
 response (`SecurityHeaders`, `internal/httpapi/middleware.go`):
 `default-src 'none'`; `script-src 'self' 'wasm-unsafe-eval'`; `style-src 'self'`; `img-src 'self' data: blob:` plus the Slink origin and
-the `NOTEROOT_IMAGE_HOSTS` entries (#346); `media-src 'self' blob:`; `connect-src 'self'` plus the configured
+the `NOTEROOT_IMAGE_HOSTS` entries (#346); `media-src 'self' blob:`; `Permissions-Policy: microphone=(self), camera=(), geolocation=()` (#94); `connect-src 'self'` plus the configured
 S3/Slink origins; `font-src 'self'`; `worker-src`, `object-src` and
 `frame-src` `'self' blob:`; `frame-ancestors 'self'`; `base-uri 'self'`;
 `form-action 'self'` — alongside `X-Content-Type-Options: nosniff`,

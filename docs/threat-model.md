@@ -417,7 +417,7 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
   literal is accepted. The health probes are exempt. This blocks DNS rebinding.
 - Scoped tokens: a note move authorizes both `from` and `to` against the grant.
 - Attachments: media types are parsed (parameters ignored); only passive types
-  (png, jpeg, gif, webp, avif, bmp, pdf, text/plain, audio/*, video/*) are
+  (png, jpeg, gif, webp, avif, bmp, pdf, text/plain, allowlisted audio, video/*) are
   served inline, everything else is `application/octet-stream` with
   `Content-Disposition: attachment`; the resource route sends `nosniff` and
   `Content-Security-Policy: sandbox`. Attachments and thumbnails of encrypted
@@ -878,3 +878,27 @@ wikilink in a note's own text still names a locked target; a plugin or a hook
 receives the path of a note that changed (event payloads) whether or not it is
 locked; the notebook rename does not touch locks (they live in the notebook's own
 state database, the unlock cookie is per slug and is dropped with the old name).
+
+## Voice recordings (#94)
+
+- The microphone is requested only after a click on Record, never at load, in the background or from a
+  plugin frame: every response sends `Permissions-Policy: microphone=(self), camera=(), geolocation=()`.
+  A reverse proxy must not replace it with `microphone=()`.
+- Nothing leaves the device before Save or Insert after Stop: no streaming, no timeslice upload, no
+  draft in IndexedDB (memory only). The one `localStorage` trace: a take larger than one upload chunk keeps
+  `noteroot_upload_<slug>_<sha>` (an opaque upload id and the content hash, no audio bytes) until the upload
+  is stored. Every exit stops the tracks, also when a track ends by itself (the take is kept for preview);
+  Pause keeps the microphone open, so the browser indicator stays on until Stop or Discard. A closing tab
+  with a take asks first, but `pagehide` (also a bfcache navigation) discards it without asking (accepted). The file name holds local time only; device labels and audio details are not logged.
+- No transcription and no third party: Slink never receives audio. A stored recording is a normal
+  attachment (content-addressed, sealed in encrypted notebooks, content locks apply).
+- Hostile or polyglot audio: only allowlisted types are accepted, and their first bytes must match the
+  declared container (webm, ogg, mp4, mp3, wav, flac) on direct, chunked and presigned uploads, URL fetch and
+  archive import (415 otherwise; an archive member is skipped). The presign confirm fails safe: a rejected
+  object is deleted only on a real mismatch and only when no committed entry owns the sha; a failed ownership
+  lookup counts as owned, and a store or journal read error is a 503 that deletes and commits nothing.
+  Release note: `audio/*` types outside the list (`.aiff`, `.mid`, `.wma`, `.amr`, raw ADTS `.aac`) now get 415. Serving keeps `nosniff` and
+  `Content-Security-Policy: sandbox`; stored `audio/*` outside the allowlist is a download.
+- Residual: EBML is shared by WebM audio and Matroska video, so the declared type decides; a video file
+  uploaded as `audio/webm` plays in an `<audio>` element and nothing more.
+- Resource exhaustion: client caps of 30 minutes and 25 MiB; server 50 MiB per file and the quota.

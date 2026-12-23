@@ -432,6 +432,9 @@ func (f *foreignImport) upload(member string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkAudioFile(p, mimeType); err != nil {
+		return "", err
+	}
 	reqID := requestIDFrom(f.r.Context())
 	if mimeType == "application/octet-stream" {
 		s.log.Warn("import archive: attachment type unknown", "notebook", slug, "member", member,
@@ -474,6 +477,22 @@ func (f *foreignImport) upload(member string) (string, error) {
 		s.log.Error("import archive: journal commit failed", "notebook", slug, "sha", sha, "err", err)
 	}
 	return sha, nil
+}
+
+// checkAudioFile applies resources.CheckAudio to the first bytes of a
+// staged archive member (#94). Non-audio types return nil without a read.
+func checkAudioFile(path, mimeType string) error {
+	if base, ok := resources.BaseMIME(mimeType); !ok || !strings.HasPrefix(base, "audio/") {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return errors.New("unreadable")
+	}
+	defer func() { _ = file.Close() }()
+	head := make([]byte, resources.AudioHeadLen)
+	n, _ := io.ReadFull(file, head)
+	return resources.CheckAudio(mimeType, head[:n])
 }
 
 const maxArchiveManifest = 8 << 20

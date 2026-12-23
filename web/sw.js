@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v15-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v16-${PLUGIN_VERSION}`;
 // v2 (#357): entries are sealed with the device key; the v1 cache held plain
 // bodies and is deleted on activate.
 const OFFLINE_CACHE = "noteroot-offline-v2";
@@ -102,6 +102,8 @@ const STATIC_ASSETS = [
   "/lib/paste.js",
   "/lib/plugin-registry.js",
   "/lib/prefs.js",
+  "/lib/recorder-ui.js",
+  "/lib/recorder.js",
   "/lib/scratchpad.js",
   "/lib/services.js",
   "/lib/sidebar-nav.js",

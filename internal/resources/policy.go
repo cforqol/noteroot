@@ -106,7 +106,10 @@ func InlineSafe(m string) (string, bool) {
 	if !ok {
 		return "application/octet-stream", false
 	}
-	if inlineSafe[base] || strings.HasPrefix(base, "audio/") || strings.HasPrefix(base, "video/") {
+	if canon, ok := AudioKind(base); ok {
+		return canon, true
+	}
+	if inlineSafe[base] || strings.HasPrefix(base, "video/") {
 		return base, true
 	}
 	return "application/octet-stream", false

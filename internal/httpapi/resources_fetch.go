@@ -16,6 +16,7 @@ package httpapi
 // that safe: see its doc comment.
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,6 +139,15 @@ func (s *Server) fetchResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Audio is vetted by its first bytes before any journal row or blob
+	// exists (#94); the peeked bytes stay in the reader for Put.
+	br := bufio.NewReader(resp.Body)
+	head, _ := br.Peek(resources.AudioHeadLen)
+	if err := resources.CheckAudio(mimeType, head); err != nil {
+		writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
+		return
+	}
+
 	entryID, err := s.reserveQuota(r.Context(), journal, sanitizedName, mimeType, checkSize)
 	if err != nil {
 		if errors.Is(err, ErrQuotaExceeded) {
@@ -148,7 +158,7 @@ func (s *Server) fetchResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sha, storedSize, created, err := store.Put(io.LimitReader(resp.Body, maxSize+1))
+	sha, storedSize, created, err := store.Put(io.LimitReader(br, maxSize+1))
 	if err != nil {
 		s.undo(r.Context(), r.PathValue("slug"), "journal abort", journal.Abort(entryID), "entry", entryID)
 		s.serverError(w, r, http.StatusBadGateway, "store failed", err, "notebook", nb.Manifest.Slug)

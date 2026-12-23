@@ -323,7 +323,17 @@ works in both the plain and Vim editors):
   sheet is refused. No SVG is ever stored. A saved drawing is a plain image
   attachment: it cannot be re-opened in the pad yet. Covered by
   `web/e2e/drawing.spec.js`.
-- **Insert link (URL)…** — a validated link: `http`, `https`, `mailto` or a
+- **Record voice…** (#94) — records from the microphone into the note. The browser asks for
+  the microphone only when you press **Record**. **Pause**, **Resume**, **Stop**, then listen in
+  the preview; **Discard** throws it away, **Insert** uploads it and puts
+  `[Voice recording 14:03](/n/<notebook>/resources/<sha>)` at the cursor (the reader shows an
+  audio player). A recording stops by itself at 30 minutes or 25 MiB and is kept. Closing with an
+  unsaved take asks first. Offline, nothing is queued: keep the dialog open (it saves when you are
+  back) or press **Download**. The entry is hidden where the browser cannot record or the page is
+  not https. **New note ▾ → Voice note** does the same into a new note named
+  `Voice note YYYY-MM-DD HHmm` (editable): a heading and the link; if the name exists or the
+  folder is locked the take stays open to retry. Covered by `web/e2e/voice.spec.js`.
+ `http`, `https`, `mailto` or a
   relative path (`/n/…`, `../x.md`, `#anchor`). `javascript:`/`data:` URLs are
   rejected. The dialog previews the exact markdown as you type; spaces and
   parens in the target are percent-encoded, brackets in the label escaped.
@@ -1115,7 +1125,7 @@ keys in the current browser.
 Unsaved drafts (`nr.pad.*`) are sealed with the browser's device key since 0.7.0, like the offline store: the
 text is not readable in `localStorage` (the note name in the key is). The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage, with sealed bodies (`noteroot-offline-v2` for notes and
-images, `noteroot-static-v15-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v16-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 
