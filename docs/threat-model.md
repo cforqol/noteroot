@@ -891,7 +891,9 @@ state database, the unlock cookie is per slug and is dropped with the old name).
   Pause keeps the microphone open, so the browser indicator stays on until Stop or Discard. A closing tab
   with a take asks first, but `pagehide` (also a bfcache navigation) discards it without asking (accepted). The file name holds local time only; device labels and audio details are not logged.
 - No transcription and no third party: Slink never receives audio. A stored recording is a normal
-  attachment (content-addressed, sealed in encrypted notebooks, content locks apply).
+  attachment (content-addressed, sealed in encrypted notebooks). A content lock hides the note and its
+  attachment listing (refs), not the blob itself: the resource routes need the 256-bit sha, which only
+  appears in the locked note (unchanged since earlier releases).
 - Hostile or polyglot audio: only allowlisted types are accepted, and their first bytes must match the
   declared container (webm, ogg, mp4, mp3, wav, flac) on direct, chunked and presigned uploads, URL fetch and
   archive import (415 otherwise; an archive member is skipped). The presign confirm fails safe: a rejected
