@@ -1096,7 +1096,7 @@ test('sidebar sections: locked by default, draggable once unlocked, order persis
 
   // Locked by default: a plain click still folds the section, not a drag.
   await expect(page.locator('#daily-notes-toggle')).not.toHaveJSProperty('draggable', true);
-  const before = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections'));
+  const before = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections' && n !== 'comments'));
   expect(before).toEqual(['daily-notes', 'tags', 'trash']);
 
   try {
@@ -1107,13 +1107,13 @@ test('sidebar sections: locked by default, draggable once unlocked, order persis
     await expect(page.locator('#trash-toggle')).toHaveJSProperty('draggable', true);
 
     await page.locator('#trash-toggle').dragTo(page.locator('#tags-toggle'));
-    const after = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections'));
+    const after = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections' && n !== 'comments'));
     expect(after).toEqual(['daily-notes', 'trash', 'tags']);
 
     // Persists across reload.
     await page.reload();
     await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
-    const afterReload = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections'));
+    const afterReload = await page.$$eval('#sidebar [data-sidebar-section]', (els) => els.map((e) => e.dataset.sidebarSection).filter((n) => n !== 'collections' && n !== 'comments'));
     expect(afterReload).toEqual(after);
   } finally {
     await page.evaluate(() => {

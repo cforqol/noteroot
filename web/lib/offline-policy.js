@@ -167,7 +167,7 @@ export async function storeFetchedNote(store, slug, path, response, fields) {
   return true;
 }
 
-/** Unsynced work in a scope: {dirtyNotes, outbox, conflicts, total}. */
+/** Unsynced work in a scope: {dirtyNotes, outbox, conflicts, blobs, total} (`blobs`: queued images, also counted in `outbox`). */
 export async function unsyncedIn(store, slug, path = '') {
   let u;
   if (path === '') {
@@ -175,7 +175,7 @@ export async function unsyncedIn(store, slug, path = '') {
   } else {
     const notes = (await store.listNotes(slug)).filter((n) => n.dirty && within(n.path, path));
     const ops = (await store.listOutbox()).filter((o) => o.slug === slug && within(o.path || '', path));
-    u = { dirtyNotes: notes.length, outbox: ops.length, conflicts: 0 };
+    u = { dirtyNotes: notes.length, outbox: ops.length, conflicts: 0, blobs: ops.filter((o) => o.type === 'upload').length };
   }
   return { ...u, total: u.dirtyNotes + u.outbox + u.conflicts };
 }
@@ -192,6 +192,7 @@ export function describeUnsynced(u) {
   if (u.dirtyNotes) parts.push(`${u.dirtyNotes} unsaved note ${u.dirtyNotes === 1 ? 'copy' : 'copies'}`);
   if (u.outbox) parts.push(`${u.outbox} queued ${u.outbox === 1 ? 'change' : 'changes'}`);
   if (u.conflicts) parts.push(`${u.conflicts} unresolved ${u.conflicts === 1 ? 'conflict' : 'conflicts'}`);
+  if (u.blobs) parts.push(`${u.blobs} queued ${u.blobs === 1 ? 'image' : 'images'}`);
   return parts.join(', ');
 }
 
@@ -215,7 +216,12 @@ export async function clearScope(store, slug, path = '') {
     return;
   }
   for (const n of await store.listNotes(slug)) if (within(n.path, path)) await store.removeNote(slug, n.path);
-  for (const o of await store.listOutbox()) if (o.slug === slug && within(o.path || '', path)) await store.completeOp(o.seq);
+  for (const o of await store.listOutbox()) {
+    if (o.slug !== slug || !within(o.path || '', path)) continue;
+    // A queued image goes with its bytes (completeOp would leave them behind, #157).
+    if (o.type === 'upload') await store.discardOp(o.seq);
+    else await store.completeOp(o.seq);
+  }
 }
 
 /** Remove every local record (sign-out). */

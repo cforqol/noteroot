@@ -124,15 +124,45 @@ export function createFakeBus() {
  * In-memory store with the calls the sync engine makes. `ops` are outbox
  * records (`seq` assigned); `notes` maps "slug/path" to `{content}`.
  */
-export function createMemStore({ ops = [], notes = {} } = {}) {
+export function createMemStore({ ops = [], notes = {}, blobs = [] } = {}) {
   let seq = 0;
   const outbox = ops.map((o) => ({ state: 'pending', attempts: 0, nextAttemptAt: 0, type: 'update', slug: 'nb', ...o, seq: ++seq }));
   const copies = new Map(Object.entries(notes).map(([k, v]) => [k, { ...v }]));
   const calls = [];
+  const images = blobs.map((b, i) => ({ id: `b${i + 1}`, slug: 'nb', state: 'queued', createdAt: 0, ...b }));
   const store = {
     calls,
     outbox,
     copies,
+    images,
+    // Make getBlob throw this (e.g. an UndecryptableError).
+    blobFailure: null,
+    async listBlobs(slug) {
+      return images.filter((b) => b.slug === slug).map(({ bytes, ...meta }) => ({ ...meta }));
+    },
+    async getBlob(id, { bytes = false } = {}) {
+      if (store.blobFailure) throw store.blobFailure;
+      const b = images.find((x) => x.id === id);
+      if (!b) return null;
+      const { bytes: data, ...meta } = b;
+      return bytes && data !== undefined ? { ...meta, bytes: data } : { ...meta };
+    },
+    async listNotes(slug) {
+      return [...copies].filter(([k]) => k.startsWith(`${slug}/`)).map(([k, v]) => ({ path: k.slice(slug.length + 1), ...v }));
+    },
+    async completeUpload(s, { sha }) {
+      const i = outbox.findIndex((x) => x.seq === s);
+      if (i < 0) return null;
+      const [o] = outbox.splice(i, 1);
+      const b = images.find((x) => x.id === o.blobId);
+      if (b) { b.state = 'done'; delete b.bytes; }
+      for (const [k, v] of copies) {
+        if (k.startsWith(`${o.slug}/`) && v.content?.includes(`nr-upload:${sha}`)) copies.set(k, { ...v, content: v.content.split(`nr-upload:${sha}`).join(`/n/${o.slug}/resources/${sha}`) });
+      }
+      store.uploaded = { seq: s, sha };
+      calls.push('completeUpload');
+      return { rewritten: 0 };
+    },
     failNext: null,
     async listOutbox() {
       calls.push('listOutbox');

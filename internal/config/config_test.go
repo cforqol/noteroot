@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -668,5 +669,152 @@ func TestLoad_changeEndpointsAreListedAndTrimmed(t *testing.T) {
 	}
 	if len(cfg.S3ChangeEndpoints) != 2 || cfg.S3ChangeEndpoints[0] != "https://a.example.com" || cfg.S3ChangeEndpoints[1] != "http://10.0.0.5:9000" {
 		t.Fatalf("%q", cfg.S3ChangeEndpoints)
+	}
+}
+
+func s3Env(t *testing.T, dir string) {
+	t.Helper()
+	setenv(t, "NOTEROOT_DATA_DIR", dir)
+	setenv(t, "NOTEROOT_S3_ENDPOINT", "http://x")
+	setenv(t, "NOTEROOT_S3_BUCKET", "b")
+	setenv(t, "NOTEROOT_S3_REGION", "r")
+	setenv(t, "NOTEROOT_S3_ACCESS_KEY", "a")
+	setenv(t, "NOTEROOT_S3_SECRET_KEY", "s")
+}
+
+func TestLoad_storageModeFileBeatsTheNotesEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		env, mode        string
+		notes, dataLocal bool
+		wantWarn         bool
+	}{
+		{"", "", false, false, false},
+		{"true", "", true, false, false},
+		{"", storecfg.ModeExternal, true, false, false},
+		{"false", storecfg.ModeExternal, true, false, true},
+		{"true", storecfg.ModeLocal, false, true, true},
+		{"", storecfg.ModeLocal, false, true, false},
+	} {
+		dir := t.TempDir()
+		s3Env(t, dir)
+		if tc.env == "" {
+			unsetenv(t, "NOTEROOT_S3_NOTES")
+		} else {
+			setenv(t, "NOTEROOT_S3_NOTES", tc.env)
+		}
+		if tc.mode != "" {
+			if err := storecfg.WriteMode(dir, storecfg.Mode{Mode: tc.mode}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, err := Load()
+		if err != nil || cfg.S3Notes != tc.notes || cfg.DataLocal != tc.dataLocal {
+			t.Errorf("%+v: notes=%v local=%v err=%v", tc, cfg.S3Notes, cfg.DataLocal, err)
+			continue
+		}
+		warned := false
+		for _, w := range cfg.Warnings() {
+			warned = warned || strings.Contains(w, storecfg.ModeFile)
+		}
+		if warned != tc.wantWarn {
+			t.Errorf("%+v: warned=%v", tc, warned)
+		}
+	}
+}
+
+func TestLoad_storageModeWithoutS3OnlyAllowsLocal(t *testing.T) {
+	dir := t.TempDir()
+	setenv(t, "NOTEROOT_DATA_DIR", dir)
+	for _, k := range []string{"NOTEROOT_S3_NOTES", "NOTEROOT_S3_ENDPOINT", "NOTEROOT_S3_BUCKET", "NOTEROOT_S3_REGION", "NOTEROOT_S3_ACCESS_KEY", "NOTEROOT_S3_SECRET_KEY"} {
+		unsetenv(t, k)
+	}
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Mode: storecfg.ModeLocal})
+	if cfg, err := Load(); err != nil || cfg.S3Notes || !cfg.DataLocal {
+		t.Fatalf("local: %+v %v", cfg.S3Notes, err)
+	}
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Mode: storecfg.ModeExternal})
+	if _, err := Load(); err == nil {
+		t.Fatal("external notes without S3 settings must fail the start")
+	}
+}
+
+func TestLoad_aSwitchAppliedAtStartIsVisibleInTheSameLoad(t *testing.T) {
+	dir := t.TempDir()
+	s3Env(t, dir)
+	unsetenv(t, "NOTEROOT_S3_NOTES")
+	err := storecfg.WritePending(dir, storecfg.Pending{
+		Location: storecfg.Location{Endpoint: "https://new.example.com", Bucket: "new", Region: "eu-west-1"},
+		StoreID:  "0123456789abcdef0123456789abcdef", Choice: storecfg.ChoiceMigrate, Notes: storecfg.ModeExternal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil || !cfg.S3Notes || cfg.S3Bucket != "new" {
+		t.Fatalf("%v %+v", err, cfg.S3Notes)
+	}
+}
+
+func TestLoad_brokenStorageModeFileFailsTheStart(t *testing.T) {
+	dir := t.TempDir()
+	setenv(t, "NOTEROOT_DATA_DIR", dir)
+	_ = os.WriteFile(filepath.Join(dir, storecfg.ModeFile), []byte(`{"mode":"cloud"}`), 0o600)
+	if _, err := Load(); err == nil {
+		t.Fatal("a broken mode file was ignored")
+	}
+}
+
+// notebook ids in the real format (frontmatter.NewID)
+const (
+	bkA = "0000000000000000000000000AAA"
+	bkB = "0000000000000000000000000BBB"
+	bkC = "0000000000000000000000000CCC"
+)
+
+func TestLoad_perNotebookModesAreKeptByNotebookID(t *testing.T) {
+	dir := t.TempDir()
+	s3Env(t, dir)
+	unsetenv(t, "NOTEROOT_S3_NOTES")
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Books: map[string]string{bkA: storecfg.ModeExternal, bkB: storecfg.ModeLocal}})
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Books[bkA] != storecfg.ModeExternal || cfg.Books[bkB] != storecfg.ModeLocal || cfg.S3Notes || cfg.DataLocal {
+		t.Fatalf("books %v notes=%v local=%v", cfg.Books, cfg.S3Notes, cfg.DataLocal)
+	}
+}
+
+func TestLoad_aNotebookInTheStoreNeedsStoreSettings(t *testing.T) {
+	dir := t.TempDir()
+	setenv(t, "NOTEROOT_DATA_DIR", dir)
+	for _, k := range []string{"NOTEROOT_S3_NOTES", "NOTEROOT_S3_ENDPOINT", "NOTEROOT_S3_BUCKET", "NOTEROOT_S3_REGION", "NOTEROOT_S3_ACCESS_KEY", "NOTEROOT_S3_SECRET_KEY"} {
+		unsetenv(t, k)
+	}
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Books: map[string]string{bkA: storecfg.ModeExternal}})
+	if _, err := Load(); err == nil {
+		t.Fatal("a notebook in the store without S3 settings must fail the start")
+	}
+	_ = storecfg.WriteMode(dir, storecfg.Mode{Books: map[string]string{bkA: storecfg.ModeLocal}})
+	if cfg, err := Load(); err != nil || cfg.Books[bkA] != storecfg.ModeLocal {
+		t.Fatalf("%v %v", cfg.Books, err)
+	}
+}
+
+func TestLoad_aPerNotebookSwitchAppliedAtStartIsVisibleInTheSameLoad(t *testing.T) {
+	dir := t.TempDir()
+	s3Env(t, dir)
+	unsetenv(t, "NOTEROOT_S3_NOTES")
+	err := storecfg.WritePending(dir, storecfg.Pending{
+		Location: storecfg.Location{Endpoint: "http://s3.example", Bucket: "b", Region: "r"},
+		StoreID:  strings.Repeat("ab", 16), Choice: storecfg.ChoiceMigrate,
+		Books: map[string]string{bkA: storecfg.ModeExternal},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.Books[bkA] != storecfg.ModeExternal {
+		t.Fatalf("%v %v", cfg.Books, err)
 	}
 }

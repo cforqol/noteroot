@@ -501,6 +501,20 @@ func (s *Server) completeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Audio must be the container it claims to be (#94); a mismatch ends
+	// the upload like a corrupted one.
+	if base, ok := resources.BaseMIME(u.entry.MIME); ok && strings.HasPrefix(base, "audio/") {
+		head := make([]byte, resources.AudioHeadLen)
+		n, _ := f.ReadAt(head, 0)
+		if err := resources.CheckAudio(u.entry.MIME, head[:n]); err != nil {
+			_ = f.Close()
+			_ = os.RemoveAll(u.dir)
+			s.undo(r.Context(), r.PathValue("slug"), "journal abort", u.journal.Abort(id), "entry", id)
+			writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
+			return
+		}
+	}
+
 	if err := s.renewUploadReservation(r.Context(), u.journal, u.entry); err != nil {
 		writeReservationError(w, err)
 		return

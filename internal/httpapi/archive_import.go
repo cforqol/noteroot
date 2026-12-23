@@ -74,6 +74,10 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 		}
 		dest = clean
 	}
+	gate, gok := s.importGateFor(w, r, slug)
+	if !gok {
+		return
+	}
 	s.log.Info("import archive: start", "notebook", slug, "dest", dest, "dry_run", dryRun, "request_id", reqID)
 
 	scratch, err := s.importStaging(nb)
@@ -119,7 +123,7 @@ func (s *Server) importForeignArchive(w http.ResponseWriter, r *http.Request) {
 	s.log.Debug("import archive: extracted", "notebook", slug, "format", format,
 		"files", len(res.Files), "ignored", res.Ignored, "request_id", reqID)
 
-	imp := &foreignImport{s: s, r: r, nb: nb, root: root, dryRun: dryRun, index: archiveimport.NewIndex(res.Files),
+	imp := &foreignImport{s: s, r: r, nb: nb, root: root, dryRun: dryRun, gate: gate, index: archiveimport.NewIndex(res.Files),
 		v: vault.Open(nb.Layout.Vault()), taken: map[string]bool{}, shas: map[string]string{}, bad: map[string]string{}}
 	defer imp.close()
 	if !dryRun {
@@ -254,6 +258,7 @@ type foreignImport struct {
 	root   string
 	dryRun bool
 	index  *archiveimport.Index
+	gate   importGate // the paths the request may not write (SEC-14)
 
 	taken map[string]bool   // vault paths claimed by this import
 	shas  map[string]string // archive member -> committed sha
@@ -329,7 +334,17 @@ func (f *foreignImport) note(member, dest string) archiveNoteResult {
 		nr.Path = archiveimport.NotePath(dest, member)
 		return fail("invalid path")
 	}
+	// Where the note would go is decided before the vault is asked for a free
+	// name: a locked folder, notebook or note answers the same whether or not
+	// the name is taken, so the import is no way to probe or write behind a lock.
+	if f.gate.blocked(rel) {
+		nr.Path = rel
+		return fail(importLockedMessage)
+	}
 	nr.Path = f.freePath(rel)
+	if f.gate.blocked(nr.Path) { // a numbered name can sit behind a lock of its own
+		return fail(importLockedMessage)
+	}
 	raw, err := os.ReadFile(filepath.Join(f.root, filepath.FromSlash(member)))
 	if err != nil {
 		return fail("read failed")
@@ -417,6 +432,9 @@ func (f *foreignImport) upload(member string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkAudioFile(p, mimeType); err != nil {
+		return "", err
+	}
 	reqID := requestIDFrom(f.r.Context())
 	if mimeType == "application/octet-stream" {
 		s.log.Warn("import archive: attachment type unknown", "notebook", slug, "member", member,
@@ -459,6 +477,22 @@ func (f *foreignImport) upload(member string) (string, error) {
 		s.log.Error("import archive: journal commit failed", "notebook", slug, "sha", sha, "err", err)
 	}
 	return sha, nil
+}
+
+// checkAudioFile applies resources.CheckAudio to the first bytes of a
+// staged archive member (#94). Non-audio types return nil without a read.
+func checkAudioFile(path, mimeType string) error {
+	if base, ok := resources.BaseMIME(mimeType); !ok || !strings.HasPrefix(base, "audio/") {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return errors.New("unreadable")
+	}
+	defer func() { _ = file.Close() }()
+	head := make([]byte, resources.AudioHeadLen)
+	n, _ := io.ReadFull(file, head)
+	return resources.CheckAudio(mimeType, head[:n])
 }
 
 const maxArchiveManifest = 8 << 20

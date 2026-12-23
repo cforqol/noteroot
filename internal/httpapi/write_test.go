@@ -201,9 +201,7 @@ func TestPut_bodyBeyondReaderLimit(t *testing.T) {
 func TestPut_indexFailureStillWrites(t *testing.T) {
 	reg := notesFixture(t, map[string]string{"keep.md": "x"})
 	nb, _ := reg.Get("work")
-	if err := os.WriteFile(nb.Layout.App(), []byte("blocker"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	blockIndexDB(t, nb)
 	srv := newTestServer(t, config.AuthNone, reg)
 	if rec := put(t, srv, putNotePath("n.md"), []byte("hello\n"), nil); rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201: index failure must not fail the write", rec.Code)

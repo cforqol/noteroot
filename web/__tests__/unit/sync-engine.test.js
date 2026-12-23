@@ -836,7 +836,7 @@ describe('state, subscription and logging', () => {
     const s = engine.getState();
     expect(Object.isFrozen(s)).toBe(true);
     expect(Object.isFrozen(s.counts)).toBe(true);
-    expect(Object.keys(s).sort()).toEqual(['coordination', 'counts', 'leader', 'nextAttemptAt', 'runId', 'state']);
+    expect(Object.keys(s).sort()).toEqual(['coordination', 'counts', 'leader', 'nextAttemptAt', 'progress', 'runId', 'state']);
     off();
     const n = seen.length;
     await engine.replayNow();
@@ -1904,6 +1904,24 @@ describe('structure operations (#152)', () => {
     });
     await engine.start();
     expect(store.outbox.map((o) => o.state)).toEqual(['failed', 'failed', 'failed']);
+  });
+
+  test('a queued folder move, delete or rename refused for a content lock (423) stays queued as failed', async () => {
+    const { engine, store, structure } = setup({
+      ops: [
+        bare('rename', 'dir', { folder: true, newPath: 'dir2' }),
+        bare('delete', 'locked', { folder: true }),
+        bare('delete', 'locked/a.md', { baseSha: 's' }),
+      ],
+      sendStructure: async () => { throw httpError(423, { message: 'locked' }); },
+    });
+    await engine.start();
+    expect(classifyFailure(httpError(423))).toBe('failed');
+    expect(store.outbox.map((o) => [o.path, o.state, o.lastError?.status])).toEqual([
+      ['dir', 'failed', 423], ['locked', 'failed', 423], ['locked/a.md', 'pending', undefined],
+    ]);
+    // refused, not retried in a loop: each operation was sent once
+    expect(structure.filter((s) => s.path === 'dir')).toHaveLength(1);
   });
 
   test('a created note whose local copy is gone fails without a request', async () => {

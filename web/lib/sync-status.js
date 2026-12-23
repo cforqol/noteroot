@@ -88,6 +88,25 @@ const TYPE_LABELS = {
   rename: ['Rename', 'Rename folder'],
   move: ['Move', 'Move folder'],
   delete: ['Delete', 'Delete folder'],
+  upload: ['Image', 'Image'],
+};
+
+/** "512 B", "1.5 KB", "2.1 MB" (a size for a row; '' when unknown). */
+export function sizeText(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Why an image upload was refused, by the reason code the engine stored (never the server's own text). */
+const UPLOAD_REASON_TEXT = {
+  'too-large': 'The image is too large for the server.',
+  type: 'The server does not allow this kind of file.',
+  quota: 'The server storage quota is full. Free some space, then use Retry.',
+  checksum: 'The image changed on its way to the server. Use Retry.',
+  locked: 'The notebook is locked, so the image cannot be stored.',
+  rejected: 'The server did not accept this image.',
 };
 
 /** `Edit`, `New folder`, ...; an unknown type shows as itself. */
@@ -114,33 +133,44 @@ export function describeError(op) {
   const e = op?.lastError;
   if (!e) return op?.state === 'conflict' ? 'The note changed on the server.' : null;
   switch (e.kind) {
-    case 'http': return `The server refused this change${e.status ? ` (HTTP ${e.status})` : ''}.`;
+    case 'http': return UPLOAD_REASON_TEXT[e.reason] || `The server refused this change${e.status ? ` (HTTP ${e.status})` : ''}.`;
     case 'transient': return `The server was busy${e.status ? ` (HTTP ${e.status})` : ''}. It will be tried again.`;
     case 'network': return 'The server could not be reached. It will be tried again.';
     case 'key-reused': return 'The server saw this change twice with different text.';
-    case 'local-missing': return 'The local copy of this note is missing.';
+    case 'local-missing': return op?.type === 'upload' ? 'The saved copy of this image is missing on this device.' : 'The local copy of this note is missing.';
+    case 'local-corrupt': return 'The saved copy of this image is damaged on this device.';
+    case 'waiting-upload': return null;
     default: return 'This change failed.';
   }
 }
 
 const STATE_LABELS = { inflight: 'Sending', failed: 'Needs attention', conflict: 'Needs attention', paused: 'Paused' };
 
-/** One row of the pending-changes list. */
-export function describeOp(op, now) {
+/**
+ * One row of the pending-changes list. `progress` (`{seq, pct}`, the engine's) names the
+ * image being sent and how far it is.
+ */
+export function describeOp(op, now, progress = null) {
   const hasText = !op.folder && (op.type === 'update' || op.type === 'create');
   const waiting = op.state === 'pending' && op.nextAttemptAt > now;
-  const target = op.newPath !== undefined && op.newPath !== op.path ? `${op.path} → ${op.newPath}` : op.path;
+  const image = op.type === 'upload';
+  let target = op.newPath !== undefined && op.newPath !== op.path ? `${op.path} → ${op.newPath}` : op.path;
+  if (image) target = [op.name, sizeText(op.size) && `(${sizeText(op.size)})`].filter(Boolean).join(' ');
+  let state = waiting ? 'Waiting to retry' : (STATE_LABELS[op.state] || 'Waiting');
+  if (image && op.state === 'inflight' && progress?.seq === op.seq) state = `Uploading ${progress.pct}%`;
+  if (op.lastError?.kind === 'waiting-upload' && op.state === 'pending') state = 'Waiting for image upload';
   return {
     seq: op.seq,
     type: describeOpType(op),
     target,
     age: ageText(op.createdAt, now),
-    state: waiting ? 'Waiting to retry' : (STATE_LABELS[op.state] || 'Waiting'),
+    state,
     error: describeError(op),
     needsAttention: op.state === 'failed' || op.state === 'conflict',
     canRetry: op.state === 'failed' || op.state === 'conflict' || op.state === 'paused' || waiting || (op.state === 'pending' && !!op.lastError),
     canDiscard: op.state !== 'inflight',
     hasText,
+    ...(image ? { image: true } : {}),
   };
 }
 

@@ -77,10 +77,10 @@ beforeEach(() => {
 });
 
 describe('sidebar section order is applied at boot (#115)', () => {
-  test('default order: Daily Notes, Tags, Collections, Trash', async () => {
+  test('default order: Daily Notes, Tags, Collections, Comments, Trash', async () => {
     await bootApp();
     const order = qa('#sidebar [data-sidebar-section]').map((el) => el.dataset.sidebarSection);
-    expect(order).toEqual(['daily-notes', 'tags', 'collections', 'trash']);
+    expect(order).toEqual(['daily-notes', 'tags', 'collections', 'comments', 'trash']);
   });
 
   test('a saved order is applied instead of the default', async () => {
@@ -88,7 +88,7 @@ describe('sidebar section order is applied at boot (#115)', () => {
     await bootApp();
     const order = qa('#sidebar [data-sidebar-section]').map((el) => el.dataset.sidebarSection);
     // An order saved before Collections existed gets it appended.
-    expect(order).toEqual(['trash', 'daily-notes', 'tags', 'collections']);
+    expect(order).toEqual(['trash', 'daily-notes', 'tags', 'collections', 'comments']);
   });
 });
 
@@ -134,7 +134,7 @@ describe('dragging a section title reorders the sidebar (#115)', () => {
   // Stubs getBoundingClientRect for the three sections as if stacked
   // vertically in their default order, 20px tall each.
   function stackSectionsVertically() {
-    const order = ['daily-notes', 'tags', 'collections', 'trash'];
+    const order = ['daily-notes', 'tags', 'collections', 'comments', 'trash'];
     order.forEach((key, i) => {
       $(`${key}-section`).getBoundingClientRect = () => ({ top: i * 20, height: 20, bottom: i * 20 + 20 });
     });
@@ -162,7 +162,7 @@ describe('dragging a section title reorders the sidebar (#115)', () => {
     $('trash-toggle').dispatchEvent(dragend);
 
     const order = qa('#sidebar [data-sidebar-section]').map((el) => el.dataset.sidebarSection);
-    expect(order).toEqual(['daily-notes', 'trash', 'tags', 'collections']);
+    expect(order).toEqual(['daily-notes', 'trash', 'tags', 'collections', 'comments']);
     expect(JSON.parse(localStorage.getItem('nr.sidebarSectionOrder'))).toEqual(order);
   });
 

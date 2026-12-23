@@ -76,6 +76,9 @@ func securityHeadersMW(connectSrc, extraImageSources string, next http.Handler) 
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		// The page itself may record voice (#94); nested frames and
+		// plugins may not, and camera and location stay off.
+		w.Header().Set("Permissions-Policy", "microphone=(self), camera=(), geolocation=()")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -460,31 +463,94 @@ func csrfWithOpts(publicOrigin string, allowMultipart bool) func(http.Handler) h
 					return
 				}
 			}
-			if origin := r.Header.Get("Origin"); origin != "" {
-				if !originAllowed(origin, publicOrigin, r.Host) {
-					writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin forbidden"})
-					return
-				}
-			} else if ref := r.Header.Get("Referer"); ref != "" {
-				if !originAllowed(ref, publicOrigin, r.Host) {
-					writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin forbidden"})
-					return
-				}
+			// Origin is the browser's own word; Referer (a full URL) is only
+			// looked at when Origin is absent.
+			value := r.Header.Get("Origin")
+			if value == "" {
+				value = r.Header.Get("Referer")
+			}
+			if value != "" && !originAllowed(value, publicOrigin, requestHosts(r)...) {
+				slog.Warn("cross-origin request refused",
+					"origin", loggedOrigin(value), "public_origin", publicOrigin, "host", clip(r.Host),
+					"forwarded_host", clip(r.Header.Get("X-Forwarded-Host")), "request_id", requestIDFrom(r.Context()))
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error": "cross-origin forbidden",
+					"hint":  "the browser's origin does not match NOTEROOT_PUBLIC_ORIGIN or the Host the proxy passes on; see docs/traefik-auth.md",
+				})
+				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
-func originAllowed(value, publicOrigin, host string) bool {
-	if publicOrigin != "" {
-		return value == publicOrigin
+// loggedOrigin is what a refusal logs of an Origin or Referer: the origin
+// only (a Referer path or query may name a note), or a clipped raw value when
+// it is not a URL at all.
+func loggedOrigin(value string) string {
+	if o, ok := originOf(value); ok {
+		return o
 	}
-	u, err := url.Parse(value)
-	if err != nil || u.Host == "" {
+	return clip(value)
+}
+
+// requestHosts are the host names this request may legitimately be addressed
+// as: the Host header and, from a trusted proxy, the forwarded one.
+func requestHosts(r *http.Request) []string {
+	hosts := []string{r.Host}
+	if fh := r.Header.Get("X-Forwarded-Host"); fh != "" && peerTrusted(r) {
+		first, _, _ := strings.Cut(fh, ",")
+		hosts = append(hosts, strings.TrimSpace(first))
+	}
+	return hosts
+}
+
+// originOf reduces an Origin or Referer value to scheme://host[:port], lower
+// case, without the default port. ok is false for anything that is not an
+// absolute http(s) URL.
+func originOf(value string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" || (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		return u.Scheme + "://" + hostWithBrackets(host), true
+	}
+	return u.Scheme + "://" + hostWithBrackets(host) + ":" + port, true
+}
+
+func hostWithBrackets(h string) string {
+	if strings.Contains(h, ":") {
+		return "[" + h + "]"
+	}
+	return h
+}
+
+// originAllowed reports whether an Origin or Referer value is this site. With
+// a public origin configured it must be that origin (compared as scheme, host
+// and port, so a trailing slash, a Referer path, letter case or a default
+// port do not matter); otherwise its host must be the request's own.
+func originAllowed(value, publicOrigin string, hosts ...string) bool {
+	got, ok := originOf(value)
+	if !ok {
 		return false
 	}
-	return u.Host == host
+	if publicOrigin != "" {
+		want, ok := originOf(publicOrigin)
+		if !ok {
+			return value == publicOrigin
+		}
+		return got == want
+	}
+	u, _ := url.Parse(strings.TrimSpace(value))
+	for _, h := range hosts {
+		if h != "" && strings.EqualFold(u.Host, h) {
+			return true
+		}
+	}
+	return false
 }
 
 // SharedArrayBuffer enables SharedArrayBuffer for vim.wasm (Web Worker +

@@ -61,7 +61,8 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, nb *notebooks
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "index update failed"})
 		return nil, false
 	}
-	hits, err := h.Index().Search(ctx, q, limit)
+	idx := h.Index()
+	hits, err := idx.Search(ctx, q, limit)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad query"})
 		return nil, false
@@ -69,17 +70,22 @@ func (s *Server) runSearch(w http.ResponseWriter, r *http.Request, nb *notebooks
 
 	// Locked notes are dropped from results rather than failing the whole
 	// search: the query is not secret, only the matching content is.
+	// When the lock list cannot be read the search answers no hit at all (a
+	// title or snippet could belong to a locked note) rather than guess.
 	ls, lok := s.openLockState(r, slug)
-	if lok {
-		defer ls.close()
+	if !lok {
+		s.log.Warn("search: no hits, cannot check locks", "notebook", slug)
+		return []map[string]any{}, true
 	}
+	defer ls.close()
 
 	out := make([]map[string]any, 0, len(hits))
 	for _, h := range hits {
-		if lok {
-			if blocked, err := lockBlocked(ls, r, h.Path); err == nil && blocked {
-				continue
-			}
+		if blocked, err := lockBlocked(ls, r, h.Path); err != nil || blocked {
+			continue
+		}
+		if commentHidden(ctx, ls, r, idx, h.Path) {
+			continue
 		}
 		out = append(out, map[string]any{
 			"path":    h.Path,

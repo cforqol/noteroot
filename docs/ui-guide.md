@@ -312,7 +312,28 @@ works in both the plain and Vim editors):
   OS file) carries only a generic placeholder name (`image`/`image.png`);
   the editor recovers the source's real filename from the page's `<img>`
   tag and uploads under that name instead.
-- **Insert link (URL)…** — a validated link: `http`, `https`, `mailto` or a
+- **Draw…** (#354) — a freehand drawing pad. Pen and eraser, seven colours,
+  three line sizes, **Undo** and **Redo** (buttons, `Ctrl/⌘+Z`, with
+  `Shift` for redo) and **Clear** (which Redo takes back). It works with a
+  mouse, a finger or a pen (pointer events, `touch-action: none`, so the
+  page does not scroll while drawing) and the sheet fits a phone screen
+  (4:3, at most 800 px wide). **Insert** saves the picture as a PNG
+  (`drawing-YYYYMMDD-HHMMSS.png`) through the normal upload and puts
+  `![drawing-….png](/n/<notebook>/resources/<sha>)` at the cursor; an empty
+  sheet is refused. No SVG is ever stored. A saved drawing is a plain image
+  attachment: it cannot be re-opened in the pad yet. Covered by
+  `web/e2e/drawing.spec.js`.
+- **Record voice…** (#94) — records from the microphone into the note. The browser asks for
+  the microphone only when you press **Record**. **Pause**, **Resume**, **Stop**, then listen in
+  the preview; **Discard** throws it away, **Insert** uploads it and puts
+  `[Voice recording 14:03](/n/<notebook>/resources/<sha>)` at the cursor (the reader shows an
+  audio player). A recording stops by itself at 30 minutes or 25 MiB and is kept. Closing with an
+  unsaved take asks first. Offline, nothing is queued: keep the dialog open (it saves when you are
+  back) or press **Download**. The entry is hidden where the browser cannot record or the page is
+  not https. **New note ▾ → Voice note** does the same into a new note named
+  `Voice note YYYY-MM-DD HHmm` (editable): a heading and the link; if the name exists or the
+  folder is locked the take stays open to retry. Covered by `web/e2e/voice.spec.js`.
+ `http`, `https`, `mailto` or a
   relative path (`/n/…`, `../x.md`, `#anchor`). `javascript:`/`data:` URLs are
   rejected. The dialog previews the exact markdown as you type; spaces and
   parens in the target are percent-encoded, brackets in the label escaped.
@@ -356,6 +377,26 @@ link always sits right below the frame, so the document stays reachable if
 the frame itself ever fails to render (e.g. a browser or proxy that blocks
 even same-origin framing). **Epub** links render as a small icon-and-name
 row instead of an embed; there is no in-browser reader for them yet.
+
+**PDF reader pane (#364).** Each PDF embed in the note panel has an **Open
+beside note** button. It opens the document in a reader pane (`#pdf-pane`):
+on a screen wider than 720 px the PDF sits to the right of the note, on a
+phone it sits below it. The note stays readable and editable while the PDF is
+open. The divider (`#pdf-divider`, `role="separator"`) is dragged with a
+pointer or moved 5 % at a time with the arrow keys (left/right side by side,
+up/down stacked); the PDF takes 20 % to 80 % of the area. The divider position
+is remembered per browser, and so is the open document per notebook (its path,
+not its name): it returns when the notebook is opened again and is open (a
+locked or encrypted notebook brings it back after the unlock), until the ✕
+closes it or you sign out. Locking a scope or the notebook closes the pane.
+Home and End on the divider give the PDF its smallest and largest share. The second
+pane and the reader share the room: opening one closes the other. Only the
+notebook's own attachment URLs (`/n/<notebook>/resources/<sha>`) can be shown;
+the frame carries no referrer, and the server serves a PDF as a passive
+`application/pdf` (any other type is a download), so a document cannot run
+script in the app. The same notebook rules apply as for any attachment
+(protected and encrypted notebooks need their sign-in or password). Covered by
+`web/e2e/pdf-pane.spec.js`. EPUB is a follow-up.
 
 **Manager**: Settings → *Attachments* → **Open manager…** lists every
 committed attachment as a scrollable, full-width row (not a fixed-width card
@@ -554,6 +595,20 @@ with a status badge: *loaded*, *error* (the plugin has a problem; shown as
 that has no name is listed as *(unnamed plugin)*. These plugins can publish status panels to the
 status strip at the foot of the window. **Reload server-side plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
+
+A server-side plugin cannot enter a password, so it sees only the notes that no
+content lock covers. A note, folder or notebook you have locked is invisible to
+plugins even while you have it unlocked: a plugin reading it gets "not found" and
+a plugin writing into it gets an error. This is intended; it keeps locked text
+out of what a plugin produces. Unlocking does not change it; only removing the
+lock does.
+
+Exports and imports honour locks too: an export leaves out the notes behind a
+lock you have not opened and says how many ("N notes behind a closed lock were
+left out"; the git history is also left out while any lock is closed), and an
+import refuses entries that would land under one. When the server cannot read the
+lock list (a damaged state database) imports, folder moves and deletes answer
+"lock state unavailable" and nothing is changed.
 
 ## Startpage
 
@@ -1004,7 +1059,29 @@ those changes are queued the same way and sent in order.
   copy from this browser. The app itself stays available offline. Changes
   that have not synced yet are kept unless you confirm the dialog that lists
   them.
-- **Not supported offline:** uploading attachments (it waits until you are
+- **Images offline** (#157, [ADR 0013](adr/0013-offline-image-uploads.md)): paste or
+  drop a PNG, JPEG, GIF, WebP or AVIF image into the editor while offline. It is
+  kept on this device (sealed like the rest of the offline data), the note gets
+  `![name](nr-upload:...)` where it goes and the save state says "Image saved on
+  this device, will upload when online". When the connection is back the image is
+  uploaded first (a cut upload resumes where the server stopped; an image the
+  server already has is not sent again), the placeholder becomes the real link (in the plain editor and in
+  Vim mode) and then the note is sent; while an image is still waiting, saving the
+  note online keeps the text on the device instead of sending the placeholder, and
+  it goes up right after the image. Text that merely quotes `nr-upload:` followed by
+  64 hex digits, with no image behind it, is ordinary text. At most 10 MiB per image and 50 MiB waiting on the device;
+  other file types, SVG and the split pane are not accepted offline, and neither is
+  anything in a locked, encrypted or unchecked notebook. If the browser has no room
+  you are told and the note is not changed. Settings → Offline counts the queued
+  images and *Clear cache* asks before it removes them. The browser's file name is
+  kept (a pasted screenshot is `image.png`), and EXIF data such as GPS position is
+  not removed from a photo, as for an online upload. In the *Pending changes* list
+  an image row shows its name, size and progress. If the server refuses it (too
+  large, type not allowed, storage quota full, notebook locked) the row says why
+  with **Retry** and **Discard**; the placeholder stays in the note and the note's
+  own edit waits ("Waiting for image upload") so nothing is lost. **Discard** turns
+  the placeholder into the plain text `[image not uploaded: name]`.
+- **Not supported offline:** uploading other attachments (they wait until you are
   back online), search over notes you have not opened (offline search covers
   the kept notes only), and anything in a locked or encrypted notebook.
 
@@ -1045,9 +1122,10 @@ drafts (`nr.pad.*`), sessionStorage and unknown keys in the file are counted
 as skipped and ignored. **Reset preferences** still only clears the listed
 keys in the current browser.
 
-The offline copies (see Offline mode, above) are not `localStorage` keys: they
-live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v14-…` for the app itself). Exporting, importing or
+Unsaved drafts (`nr.pad.*`) are sealed with the browser's device key since 0.7.0, like the offline store: the
+text is not readable in `localStorage` (the note name in the key is). The offline copies (see Offline mode, above) are not `localStorage` keys: they
+live in the browser's Cache Storage, with sealed bodies (`noteroot-offline-v2` for notes and
+images, `noteroot-static-v16-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 
@@ -1146,8 +1224,30 @@ kept by this browser" when the browser offers encryption (an https page or
 localhost), otherwise "Not encrypted" with the reason. The notes and the edits
 waiting to sync are stored as ciphertext; the key stays in the browser and is
 not exportable. Opening the app after an update seals what an older version
-had stored. The service worker's cache of notes you opened and the unsaved-text
-drafts are not encrypted yet.
+had stored. Since 0.7.0 the service worker's cache of notes you opened and the
+unsaved-text drafts are sealed with the same key.
+
+### Passphrase lock (#356)
+
+For a shared computer, **Set passphrase…** (Settings → Offline → *Passphrase lock*)
+replaces the browser's own key by one made from a passphrase (at least 8
+characters, typed twice). The notes kept on this device, the edits waiting to
+sync and the unsaved-text drafts are re-sealed under it, and the offline copies
+of opened pages are dropped and **not kept while the lock is on**. The passphrase
+is never stored. Each tab asks for it when it first needs the notes kept on this
+device, shortly after the app opens ("Unlock the notes kept on this device"; a wrong one asks again; **Not now** goes on without the local
+notes, and **Unlock…** in the Offline settings asks again). While locked nothing is
+read or written locally, so offline reading and offline edits wait for the
+passphrase; online work is unaffected, and edits made online are not kept as drafts.
+
+- **Remove passphrase…** asks for it once and returns to the browser's own key.
+- **Forgot it…** cannot recover anything: it removes the local notes (including
+  edits that were not synced yet), the drafts and the lock. Notes on the server
+  are not touched.
+- Another tab that is open when the lock changes is told to reload.
+- The lock only slows down guessing against a copy of the profile files (PBKDF2,
+  600 000 rounds); choose a long phrase. A page that is not https or localhost has
+  no encryption and shows no lock.
 
 ## Auto-scroll while reading (#299)
 
@@ -1161,6 +1261,55 @@ Up/Down, Home, End or Space, dragging the scrollbar), at the end of the note,
 when the page is hidden, when you open another note and when you start editing.
 It does nothing on a note that fits on the screen. The speed is a per-browser
 preference and is part of the preferences export.
+
+## Highlights (#362)
+
+`==text==` in a note is drawn as a highlight (a `<mark>`) in the reader, the second
+pane and the note panel. It is plain markdown, so it survives editing, export,
+import and git. A run of exactly two `=` opens or closes it, with the same rules as
+emphasis: `a == b` and `===` stay as typed, and code spans, code blocks and the
+frontmatter are never touched.
+
+To highlight, select text in the reader: a small bar appears next to the selection
+with **Highlight**. Clicking an existing highlight (or selecting over it) offers
+**Remove highlight**, which takes the `==` out and leaves the text. The change is
+saved like any edit (conditional write, queued offline, a conflict is reported).
+
+- A selection must stay inside one paragraph, heading or list item. Table cells,
+  code and text already highlighted are not marked.
+- Across bold, italics or a link the highlight is made piece by piece
+  (`==a== **==b==**`), so it never crosses the markup.
+- The place in the source is found from the paragraph's own lines, so the same
+  words elsewhere in the note are not touched. If the note changed since it was
+  drawn, or the text cannot be placed, nothing is saved and the page says so.
+- Comments on a selection are a separate feature (#363).
+
+## Comments on selected text (#363)
+
+Select plain text in the reader: the bar next to the selection offers
+**Comment** and **Attach comment** beside **Highlight**.
+
+- **Comment** opens a small dialog for the text (Markdown). Saving creates the
+  comment as a note, `_comments/<id>.md` in the commented note's folder, and then
+  turns the selection into a link `[[<id>|selected text]]`. Cancel creates nothing.
+  The two writes are saved in that order, also offline.
+- **Attach comment** links the selection to a comment that already exists
+  (comments no text links to are listed first); only the link is written.
+- A commented text is underlined with a dotted line. Hover it (after a short
+  delay), focus it with the keyboard, or tap it: a popup shows the comment as
+  rendered text, without its frontmatter. Click or tap pins it; Esc closes it.
+  Buttons: **Edit** (a text box with the comment only; a conflicting change is
+  reported and nothing is overwritten), **Open** (the comment note), **Remove
+  link** (the text stays, the comment note is kept and becomes "not linked"),
+  **Delete comment** (to the trash; restore it from there; its links keep their text).
+- The sidebar **Comments** section lists the notebook's comments with a "not
+  linked" badge for orphans; like the other sections it can be hidden in
+  Settings. The note panel has a **Comments** heading for the open note, and the
+  Outgoing links and Backlinks lists leave comment notes out.
+- The `_comments` folders are not shown in the notebook tree. Comment notes are
+  indexed and searchable, and are exported and imported with the notebook.
+- A selection across bold, links, highlights or code cannot be commented
+  ("Select plain text inside one paragraph").
 
 ## D2 diagrams (#353)
 

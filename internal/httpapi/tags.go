@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"slices"
 )
 
 // listTags serves GET /n/{slug}/tags: every frontmatter tag in the
@@ -54,6 +55,16 @@ func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
 		s.log.ErrorContext(ctx, "tags: index query failed", "notebook", slug, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "index unavailable"})
 		return
+	}
+	hider := s.lazyReadHider(r, nb, v)
+	defer hider.close()
+	for tag, paths := range tags {
+		paths = slices.DeleteFunc(paths, hider.hide) // behind a closed lock, or a comment of a locked note (#363, SEC-17)
+		if len(paths) == 0 {
+			delete(tags, tag)
+			continue
+		}
+		tags[tag] = paths
 	}
 	s.log.DebugContext(ctx, "tags served from index", "notebook", slug, "tags", len(tags))
 	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})

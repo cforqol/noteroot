@@ -31,6 +31,17 @@ func (s *Server) listFolderPrefs(w http.ResponseWriter, r *http.Request) {
 		s.vaultError(w, r, err)
 		return
 	}
+	// a folder inside a locked folder or notebook is not named to a request that
+	// has not opened the lock; the locked folder itself is, like the tree lists it
+	if g, ok := s.lockGateFor(r, r.PathValue("slug")); !ok {
+		clear(prefs) // fail closed
+	} else if g.anyClosed() {
+		for p := range prefs {
+			if g.blocksCanon(parentDir(p)) {
+				delete(prefs, p)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"prefs": prefs})
 }
 
@@ -64,12 +75,27 @@ func (s *Server) setFolderPref(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.lockGuardDir(w, r, r.PathValue("slug"), req.Path) {
+		return
+	}
+
 	pref := cleanFolderPref(req.Emoji, req.Color)
 	if _, err := folderprefs.Set(nb.Layout.FolderPrefs(), nb.Layout.Vault(), req.Path, pref); err != nil {
 		s.vaultError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": req.Path, "emoji": pref.Emoji, "color": pref.Color})
+}
+
+// parentDir is the folder form of the folder that holds the folder p ("" for
+// a top-level folder, which only a notebook lock covers). Folder paths are
+// stored canonical, so no vault round trip is needed.
+func parentDir(p string) string {
+	i := strings.LastIndex(strings.TrimSuffix(p, "/"), "/")
+	if i < 0 {
+		return ""
+	}
+	return p[:i+1]
 }
 
 // cleanFolderPref mirrors the browser-side validation the feature had

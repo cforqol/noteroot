@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,7 +30,14 @@ func TestImportArchive_sameAttachmentTwiceDedupes(t *testing.T) {
 func TestImportArchive_attachmentStoreUnavailableSkipsLink(t *testing.T) {
 	srv, v := archiveServer(t, 0)
 	nb, _ := srv.reg.Get("work")
-	blockStateDB(t, nb)
+	// a file where the attachment store's directory belongs: it cannot open, while
+	// the lock state the import reads first still can
+	if err := os.MkdirAll(filepath.Dir(nb.Layout.Resources()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nb.Layout.Resources(), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	rec := postArchive(t, srv, "", zipOf(t, []amember{{"u.md", "![p](p.png)"}, {"p.png", "PNGDATA"}}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body)

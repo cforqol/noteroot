@@ -159,7 +159,7 @@ type Wikilink struct {
 // way in both paths.
 var extractMD = sync.OnceValue(func() goldmark.Markdown {
 	return goldmark.New(
-		goldmark.WithExtensions(extension.GFM, extension.Footnote, &wikilinkExtension{}),
+		goldmark.WithExtensions(extension.GFM, extension.Footnote, &wikilinkExtension{}, &markExtension{}),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 	)
 })

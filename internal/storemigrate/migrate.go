@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"log/slog"
@@ -35,6 +36,12 @@ var (
 	ErrVerify = errors.New("storemigrate: a copied object did not verify")
 	// ErrSourceChanged: the source is not the store the migration started from.
 	ErrSourceChanged = errors.New("storemigrate: the source is not the store this migration started from")
+	// ErrLocalWrite: this server's disk refused a write of the move back to
+	// disk (permission, I/O, a full disk). It is no store failure and carries
+	// no path.
+	ErrLocalWrite = errors.New("storemigrate: this server's disk could not be written")
+	// ErrNoSpace is an ErrLocalWrite because the disk (or the quota) is full.
+	ErrNoSpace = fmt.Errorf("%w: no space left", ErrLocalWrite)
 )
 
 var (
@@ -76,6 +83,10 @@ type Deps struct {
 	// ClockSkew is how far a store's clock may lag the local one; 0 means
 	// defaultClockSkew. See reconcile.
 	ClockSkew time.Duration
+	// BookIDs maps notebook slugs to their ids. A run limited to some
+	// notebooks (Migration.Books) records its result per notebook id, so a
+	// later rename of a slug cannot change which notebook the switch applies to.
+	BookIDs func(slugs []string) (map[string]string, error)
 	// Hook runs after each verified object with the number verified so far.
 	// An error stops the run (a test's "kill").
 	Hook func(verified int64) error
@@ -229,9 +240,16 @@ func BuildPlan(ctx context.Context, d Deps, srcID string) (Plan, error) {
 // Start records a new migration (state running) and returns it. The caller
 // has checked that the destination is empty.
 func Start(d Deps, dest storecfg.Location, srcID, dstID string, p Plan) (storecfg.Migration, error) {
+	return StartKind(d, "", nil, dest, srcID, dstID, p)
+}
+
+// StartKind is Start for a migration of a direction (storecfg.KindToExternal
+// and KindToLocal): the kind and the notebook slugs it is limited to are in
+// the first record, so a resume after a kill rebuilds the same view.
+func StartKind(d Deps, kind string, books []string, dest storecfg.Location, srcID, dstID string, p Plan) (storecfg.Migration, error) {
 	d = d.defaults()
 	m := storecfg.Migration{
-		Dest: dest, SrcID: srcID, DstID: dstID, Units: p.Units,
+		Kind: kind, Books: books, Dest: dest, SrcID: srcID, DstID: dstID, Units: p.Units,
 		TotalObjects: p.Objects, TotalBytes: p.Bytes,
 		State: storecfg.MigrationRunning, StartedAt: d.Now().UTC(),
 	}
@@ -248,6 +266,10 @@ func reasonOf(err error) string {
 		return "verify"
 	case errors.Is(err, ErrSourceChanged):
 		return "source_changed"
+	case errors.Is(err, ErrNoSpace):
+		return "insufficient_space"
+	case errors.Is(err, ErrLocalWrite):
+		return "local_write"
 	case errors.Is(err, objstore.ErrTimeout):
 		return "timeout"
 	case errors.Is(err, objstore.ErrAccessDenied):
@@ -286,6 +308,12 @@ func Run(ctx context.Context, d Deps, m *storecfg.Migration) (err error) {
 	m.State, m.Reason = storecfg.MigrationRunning, ""
 	if err = storecfg.WriteMigration(d.Dir, *m); err != nil {
 		return err
+	}
+	// a move to disk leaves no hidden temp file of the sink behind, before it
+	// starts or however it ends (a kill is covered by the next start)
+	if sw, ok := d.Dst.(interface{ SweepTemps() }); ok {
+		sw.SweepTemps()
+		defer sw.SweepTemps()
 	}
 	mk, merr := objstore.ReadMarker(ctx, d.Src)
 	switch {
@@ -488,6 +516,9 @@ func (d Deps) copyVerified(ctx context.Context, it item, precheck bool) error {
 		if mt.mismatch {
 			return ErrVerify
 		}
+		if errors.Is(err, ErrLocalWrite) {
+			return err // the disk, not the store: Typed would call it unavailable
+		}
 		return objstore.Typed(err)
 	}
 	if mt.n != it.size {
@@ -618,5 +649,35 @@ func (d Deps) finalize(ctx context.Context, m *storecfg.Migration) error {
 	default:
 		return ErrVerify // someone else's marker is in the destination
 	}
-	return storecfg.WritePending(d.Dir, storecfg.Pending{Location: m.Dest, StoreID: m.DstID, Choice: storecfg.ChoiceMigrate})
+	p := storecfg.Pending{Location: m.Dest, StoreID: m.DstID, Choice: storecfg.ChoiceMigrate}
+	switch m.Kind {
+	case storecfg.KindToExternal:
+		p.Notes = storecfg.ModeExternal // the notes live in the store from the next start
+	case storecfg.KindToLocal:
+		// the notes live on disk from the next start; the store they came from
+		// stays this server's, as the backup target
+		p.StoreID, p.Choice, p.Notes = m.SrcID, storecfg.ChoiceToLocal, storecfg.ModeLocal
+		// the notebooks that got new sealed notes rebuild their name index
+		if fin, ok := d.Dst.(interface{ RebuildNames() error }); ok {
+			if err := fin.RebuildNames(); err != nil {
+				return err
+			}
+		}
+	}
+	if len(m.Books) > 0 && m.Kind != "" {
+		// a run for some notebooks changes those only (#360)
+		if d.BookIDs == nil {
+			return errors.New("storemigrate: notebook ids are unavailable")
+		}
+		ids, err := d.BookIDs(m.Books)
+		if err != nil || len(ids) != len(m.Books) {
+			return errors.New("storemigrate: a notebook of the run no longer exists")
+		}
+		mode := p.Notes
+		p.Notes, p.Books = "", map[string]string{}
+		for _, id := range ids {
+			p.Books[id] = mode
+		}
+	}
+	return storecfg.WritePending(d.Dir, p)
 }

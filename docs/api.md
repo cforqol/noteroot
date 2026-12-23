@@ -348,6 +348,72 @@ Logging: DEBUG records the notebook slug and counts, WARN records a bad
 parameter, ERROR records an index failure. Paths and titles are never
 logged.
 
+## Notebook comments (browser API)
+
+`GET /n/{slug}/comments` (#363) lists the comment notes of a notebook. A
+comment is an ordinary note at `DIR/_comments/ID.md` (`DIR` is the folder of the
+commented note), linked from the commented note by the wikilink
+`[[ID|selected text]]`; this endpoint reads the index to list them. It uses the
+same authentication as the tags endpoint, is read only, and never returns a
+comment's body (open the note for that).
+
+Query parameter, optional: `limit`, 1 to 500, default 500, the largest number
+of comment notes returned. A value outside the range answers `400`
+`{"error": ...}`.
+
+```
+200 OK
+{"comments": [
+  {"path": "a/_comments/01HV...XYZ.md", "id": "01HV...XYZ",
+   "title": "Comment: the selected text",
+   "linkedFrom": ["a/note.md"], "orphan": false},
+  {"path": "_comments/01HW...ABC.md", "id": "01HW...ABC",
+   "title": "Comment: another quote", "linkedFrom": [], "orphan": true}]}
+```
+
+- A comment note is a markdown file directly in a folder named `_comments`,
+  at any depth. The list is in path order; `[]` when there are none.
+- `linkedFrom` names the notes that link to the comment. `orphan` is true when
+  no note links to it (the link text was deleted or unlinked; the note is
+  kept).
+- Content locks: comments are not available on a note covered by any content
+  lock (the browser does not offer them). A comment behind an unopened lock is
+  left out of the list, and so is a comment that any note linking to it, found by
+  the index's backlinks, has behind an unopened lock; so no name of a locked note
+  is listed. Every route that answers with the text or title of one requested
+  path applies the same rule and answers `404` like a missing note: `GET note`,
+  `GET raw`, `GET note/history`, `GET note/diff`, `GET note/export`,
+  `GET note/export/archive` and `GET trash/note` (a trashed comment is hidden
+  while any content lock of the notebook is closed, because the links into the
+  trash are gone). Routes that list notes leave a hidden comment out: search and
+  collection results, `GET export/selection`, `GET export` and `GET export/html`
+  (and the archive an export job builds), the `outgoing` and `backlinks` of a note,
+  `GET tags`, `GET duplicates` (a group that falls below two notes is dropped),
+  `GET resources/{sha}/refs` and `GET integrations/karakeep/bookmarks`. A comment
+  nothing links to is not covered. If the lock state, the lock list or the index
+  cannot be read, every comment is treated as locked (the list is empty, a read is
+  `404`). The index is refreshed at most every 2 s on these checks: a link written
+  behind the server's back (a file edited on disk) shows after up to 2 s, while
+  every write through the API refreshes at once. The backups are not filtered
+  (advisory lock, see [threat-model.md](threat-model.md)); the git history bundle
+  of a notebook export is left out while any lock is closed (see "Content locks
+  and bulk routes" below).
+- Importing a single-note archive (`POST /n/{slug}/note/import`) applies the lock
+  to every path in it, the note and its comments, dry run included: a blocked path
+  is an entry with status `error` and is not written, with one message whether or
+  not its content is identical. At most 1000 comment notes and 16 MiB of them are
+  taken (extras are error entries), and a comment file name must equal the `id`
+  in its frontmatter.
+- Not filtered here: `outgoing` and `backlinks` of the note endpoint still
+  list comment paths; the browser separates them.
+
+While the first index build is still running the endpoint answers `202
+Accepted` with `Retry-After: 1` and `{"building": true, "indexed": ..,
+"total": ..}`, like the tags endpoint. A locked encrypted notebook answers
+`423` `{"error":"notebook is locked","code":"encryption_locked"}`; an unknown
+notebook `404`. Logging: DEBUG records the slug and a count, WARN a bad limit,
+ERROR an index failure; paths, titles and quotes are never logged.
+
 ## Collections (saved searches)
 
 A collection (#259, parent #40) is a saved search: per notebook, `{id, name,
@@ -448,6 +514,7 @@ only; no user name and no ids.
 
 | Route | Extra answers with the opt-in |
 |---|---|
+| `POST /api/v1/notebooks` | `409` the notebook would live in the object store (the global default is external) and objects already sit under its slug (left by an earlier notebook of that name that was moved back or deleted on disk; noteroot never deletes from the store, remove them in the bucket); `503`, `504`, `502` as below. A notebook created while the default is disk, or after notebooks were moved one by one, follows the global default, that is disk unless the whole server was switched (#360). |
 | `PATCH /api/v1/notebooks/{slug}` | `409` the object store already holds data under the new name; `503`, `504`, `502` store unavailable, timed out or failing (also when the retry of leftovers from an earlier rename or delete fails); `423` the usual store refusal. On any of them the notebook keeps its old slug. |
 | `DELETE /api/v1/notebooks/{slug}` | `409` the archive prefix is not empty (a second delete of the same slug in the same second; retry a second later); `503`, `504`, `502`, `423` as above; the notebook stays. On success the objects are under `archived_notebooks/<slug>-<unixtime>`; `archived` names the local archive. |
 
@@ -461,6 +528,134 @@ is never a service credential. Every route above answers `423 Locked`
 (`{"error":"locked","path":...}`) for locked content, or leaves it out of
 the response. `internal/httpapi/api_lock_audit_test.go` asserts this for
 every route in the table with a token holding every scope.
+
+### Content locks and bulk routes
+
+A lock covers its path and everything under it: a notebook lock the whole
+notebook, a folder lock `dir/` and what is inside, a note lock one note. "Open"
+means this request holds a session for the lock (the per-notebook cookie of a
+person who typed the password); a token never does. What each bulk route does
+for a lock that is not open (#372):
+
+| Route | Notebook lock | Folder or note lock |
+|---|---|---|
+| `POST import`, `POST import/jobs/{id}/complete` | every note entry is an `error` entry | the entries under the lock are `error` entries; the others are imported |
+| `POST import/archive` | every note is an `error` entry | notes whose destination is under the lock (or whose numbered name is) are `error` entries |
+| `GET export`, `GET export/html`, `POST export/jobs`, `GET /api/v1/n/{slug}/export`, `POST /api/v1/n/{slug}/export/jobs` | `423` | the notes under the lock (and the comments of locked notes) are left out |
+| `GET export/selection` | `404 nothing to export` | the notes under the lock are left out |
+| `PATCH folder`, `DELETE folder`, `POST trash/restore-folder`, `DELETE trash/folder` | `423` | `423` when the folder or an ancestor is locked, or any lock inside it (`path` of the lock in the answer) is not open; a move is checked at its source and at its destination |
+| `POST trash/restore` | `423` | `423` when the place the note came from is under the lock |
+| `PUT folder-prefs` | `423` | `423` when the folder or an ancestor is locked |
+| `GET folder-prefs`, `GET tags`, `GET duplicates`, `GET resources/{sha}/refs`, `GET integrations/karakeep/bookmarks`, `backlinks` and `outgoing` of a note | nothing is listed | a note under the lock is not listed; a tag left with no visible note is dropped; a locked folder itself is still listed in `folder-prefs` (the tree shows it too) |
+
+- Import: the decision is made on the canonical path of each entry, before the
+  vault is read, in a dry run and when applying, so an entry under a lock answers
+  `error` with the message `locked: unlock it before importing here` whether its
+  content is identical to the note's or different, and is not written. The
+  bundled git history (`history.bundle`) is not grafted in while any lock is
+  closed; the answer then carries `"historySkipped": true`. A lock state that
+  cannot be read refuses the whole import, every entry point and a dry run
+  included, with `503 {"error":"lock_state_unavailable"}` before the archive is
+  looked at (see the table below).
+- Export: a skipped note is counted, never named. The streamed exports set
+  `X-Noteroot-Export-Skipped: <n>` (a zip of the selection too); an export job
+  reports `skipped` and, when the history was left out, `historyOmitted: true` in
+  its status. The git history bundle holds every note, so it is omitted while any
+  lock is closed for the request (including a lock the request cannot open that
+  covers a single note elsewhere): the streamed exports then set
+  `X-Noteroot-Export-History: omitted`. A request that holds every lock gets the
+  full export with the history. An unreadable lock state skips every note. The
+  header and the `skipped` field reveal a count only, never a name; the count
+  does depend on what exists behind a lock, so a selection of one path inside a
+  locked folder answers `skipped=1` or `404 nothing to export` according to
+  whether the note exists (an existence hint of one bit per path, accepted: the
+  tree lists a locked folder's name anyway).
+- Folder routes: the lock is keyed by path and does not travel with the folder, so
+  a move or delete that covers a lock the request has not opened is refused;
+  locks are not re-keyed. A request that holds every lock under the folder may
+  move it, and the locks then stay at the old paths (the moved notes are no
+  longer covered).
+- Plugins and hooks run without a session. The note store they use reads only
+  notes that no lock covers (a covered path reads as missing) and refuses writes
+  to a covered path, whatever the person who triggered the plugin has open. A
+  lock that is open for the signed-in person still hides its notes from plugins:
+  a plugin cannot enter a password and its output (a note it writes, a list it
+  builds) would carry what the lock hides to whoever reads it later. A plugin
+  write whose lock list cannot be read fails with an error (closed). The lock
+  list is cached for 2 s per notebook and dropped when a lock is set or removed
+  through the API.
+- Trash: deleting one entry or emptying the whole trash (`DELETE trash`,
+  `POST trash/purge?all=1`) needs the locks of the place the note came from (all
+  locks, for the whole trash) open, as a restore does.
+
+#### When the lock state cannot be read, and what a client can cause
+
+All lock decisions read the notebook's state database on a context of their own,
+detached from the request (`context.WithoutCancel`, bounded at 10 s). A client
+that disconnects, half-closes the connection or times out cancels its request
+context, and that must never open a lock: the answer to such a request is the
+answer the lock gives (`423` and so on), whether or not the client is still
+there to read it. The state database is never renamed or recreated because of
+such a failure: it is quarantined (`state.db.corrupt`, a new empty database in
+its place, an ERROR in the log) only when SQLite itself reports a corrupt or
+not-a-database file or a failed integrity check; a cancelled or expired context,
+a busy database or an I/O error is returned as the error it is and the file is
+left alone. A quarantine still discards the locks, sessions and note identities
+it held (recover them from a backup); it cannot be caused through the API.
+
+What is left is a state database that is busy for longer than its 5 s timeout, or
+missing or unreadable on disk. Then:
+
+| Route | Lock state unreadable |
+|---|---|
+| import (`import`, `import/jobs/{id}/complete`, `import/archive`, `note/import`), dry run included | `503 lock_state_unavailable`, nothing read or written |
+| `POST folder`, `PATCH folder`, `DELETE folder`, `POST trash/restore-folder`, `DELETE trash/folder`, `POST trash/purge?all=1` | `503 lock_state_unavailable` |
+| bulk reads: exports (skipped notes), `folder-prefs`, `tags`, `duplicates`, `resources/{sha}/refs`, `karakeep/bookmarks`, `backlinks` and `outgoing`, comments | nothing is listed, every note skipped |
+| `GET search` (and saved searches) | no hit |
+| plugin note store (read and write) | an error |
+| one-note routes (`GET`, `PUT`, `DELETE note`, `raw`, `history`, `note/export`, rename, single trash restore and delete), `GET tree` | `503 lock_state_unavailable`, nothing read or written (the tree is not served) |
+| lock set and remove (`PUT`/`DELETE contentlock`) | `500`, nothing changed |
+| attachment and image `Cache-Control` | `no-store` |
+| trash retention sweep (boot, schedule, settings save, `POST trash/purge`) | skipped, nothing is purged |
+
+Everything fails closed (SEC-19.1): when nothing says whether a note is locked, no
+route guesses. The cost is availability: a notebook whose `state.db` cannot be
+read (busy beyond its timeout, an external exclusive lock, permissions, I/O)
+answers `503` on every guarded route until that is fixed, whether or not it holds
+any lock, because the lock list is what cannot be read. A notebook without a
+`state.db`, or whose damaged `state.db` was quarantined and recreated empty, simply
+has no locks. To recover, find the WARN log line `lock state unavailable` with its
+`reason` (`timeout`, `busy`, `permission`, `io`) and `err`, fix the file named
+there (release the lock another process holds, restore permissions, or move a
+damaged `state.db` away so it is rebuilt empty, losing its locks, sessions and
+identities) and retry; no restart is needed. The integrity check of `state.db`
+runs once per process and path (not per request), and is repeated after a failed
+open.
+
+The trash retention sweep leaves entries whose original place is covered by a
+content lock (open or closed: the sweep has no session) alone; they expire once
+the lock is removed (QA-2.1). A notebook that is encrypted and locked answers its usual
+`423 encrypted` instead of the `503`.
+
+Lock paths are compared exactly as stored: case-sensitively, like the vault on
+Linux. On a case-insensitive filesystem (a macOS or Windows volume mounted under
+the vault) `F/g.md` reaches the folder `f`, so a lock on `f` is not enforced for
+that spelling; keep the data directory on a case-sensitive filesystem.
+
+Paths and locks: every `path` (query, or `path`, `from` and `to` in a JSON
+body) is canonicalised with the function the vault resolves files with
+(`vault.Rel`: surrounding whitespace trimmed, `\` read as `/`, dot segments and
+repeated separators collapsed) before a lock is looked up, so `a/./b.md`,
+`a//b.md`, `a\b.md` and `a/b.md ` get exactly the answer `a/b.md` gets, `423`
+included. A path the vault refuses (absolute, `..` out of the vault, `.git`, a
+control character, a reserved or trailing-dot or trailing-space segment, more
+than 5 levels) answers `400 {"error":"invalid path"}` on a note, raw, history,
+diff, export, write, delete, move, rename and folder route; a bearer token
+whose scope does not cover it answers `403` first. Folder routes (create, move,
+delete, delete from trash) check the folder form, so a lock on a folder also
+covers deleting or moving that folder itself. A trailing `/` on a note path
+(`a/b.md/`, `a/b.md/./`, `a/b.md//`) is dropped like the other spellings: it names
+the note, never a folder, and answers what `a/b.md` answers.
 
 Offline cache header: a response carrying content from behind an opened
 content lock, or any note-content `GET /n/{slug}/...` read (note, raw, tree,
@@ -714,6 +909,52 @@ Browser API (needs a signed-in person). Credentials are never sent: the candidat
 - **Undoing a completed switch.** After the restart `s3-location.json` in the data directory overrides the environment's endpoint, bucket and region; remove it (and set the environment) to go back. A notebook encrypted after the store was first opened records no fingerprint, so attach refuses it with a message until one is recorded (a known limit).
 - Errors never contain a credential, endpoint or presigned URL: `502`, `503` or `504` with a classified `reason`; `409 storage_not_configured` when no credentials are set; `409 same_location`.
 
+### Moving the notes from this server's disks to the object store (#358, ADR 0007)
+
+Session routes (CSRF protected for `POST`, not on the bearer table), under the storage prefix, so they stay open while the writes are paused. The configured location (`NOTEROOT_S3_*`) is the destination; the notebooks on disk are the source. Progress and cancel reuse `GET` and `DELETE /api/v1/storage/change` (the migration there carries `"kind":"to_external"`).
+
+| Method | Path | Effect |
+|---|---|---|
+| `GET` | `/api/v1/storage/mode` | `{"effective","mode","s3Configured","declined","ask","cleanupOffer"}`, plus `"migration"` while a run is recorded. `effective` is `local` or `external`; `mode` is what `storage-mode.json` says (empty until chosen). `ask` is derived: object storage is configured, its connection test answers (location empty or this server's own store), `mode` is empty, no `declinedAt`, no migration or queued change, and some notebook holds notes, trash or attachments on disk. No secret, endpoint or bucket is returned. |
+| `POST` | `/api/v1/storage/to-external/plan` | Read-only. `200 {"objects","bytes","estimateSeconds","notebooks":[{"slug","objects","bytes"}],"reusesStore"}`. Writes nothing. |
+| `POST` | `/api/v1/storage/to-external/start` | Body `{"confirm":true}` (`400 confirm_required` otherwise). Starts the background copy: `202 {"migrating":true,"migration","plan","message"}`. A failed run of this kind is resumed (`"resumed":true`) to the same location. |
+| `POST` | `/api/v1/storage/to-external/decline` | The owner's "not now": stores `declinedAt` in `storage-mode.json` (other fields kept) and `ask` stays false. A later start clears it. `200 {"declined":true}`. |
+| `GET` | `/api/v1/storage/mode` (cleanup) | While a cleanup offer exists (written when a move to the object store is applied at start, withdrawn by a move back) the answer carries `"cleanup":{"offered":true,"files","bytes"}`: the regular attachment files under each notebook's `.notebook/resources/<ab>/<sha>` that are on disk now (`"error"` when a directory cannot be read). |
+| `POST` | `/api/v1/storage/cleanup` | Body `{"confirm":true}` (`400 confirm_required` otherwise). Removes the local attachment copies the object store provably holds, nothing else: vault notes, `.git`, trash, databases and every object in the store stay (the cleanup only reads the store). Per file, the bare-sha key (the one the attachment reader uses) must have the same size and the bytes of the local file and of the stored object must hash (sha256) equal; only then is the file unlinked. The hash of the bytes need not equal the file's name: the files of an encrypted notebook are sealed, and the store holds those same sealed bytes. Symlinks and non-regular files are never followed or removed. `200 {"removed","removedBytes","skipped","failed","left","done"}`; `done` and the cleared offer when nothing is left. Skipped files (different, missing, changed) stay and keep the offer. A failing store stops the run: `502 {"code":"cleanup_incomplete","reason",...}` with the same counts; run it again to carry on. Refusals (nothing removed): `409 cleanup_not_offered`, `409 cleanup_unavailable` with `reason` `mode_not_external`, `change_recorded` (a move is recorded or queued), `store_read_only`, `conversion_running` or `conversion_pending`; `5xx` with a `reason` when the store cannot be opened or is not this server's. Reports `offerKept:true` if the offer could not be cleared. |
+| `POST` | `/api/v1/storage/cleanup/decline` | The owner keeps the local copies: clears the offer (the mode and the other fields stay). Idempotent. `200 {"declined":true}`. |
+
+- **Refusals** (nothing is recorded): `409 storage_not_configured`, `409 already_external`, `409 migration_exists`, `409 change_pending`, and `409 to_external_unavailable` with a `reason`: `conversion_running` or `conversion_pending` (an encryption or decryption is running or unfinished; `slugs` lists the notebooks), `blob_conflict` (one attachment name with different sizes in two notebooks), `location_<state>` (the location holds another store or unknown data). A store that cannot be reached is `502`, `503` or `504` with the same code and a classified `reason`.
+- **What is copied.** Vault notes (plain notes and the opaque objects of encrypted notebooks, never decrypted), trash with its records and attachments. Git history, the platform snapshot and the indexes are regenerated afterwards; folder preferences and collections stay local.
+- **Store id.** A location that already holds this server's own store (used for attachments and backups) keeps its id; an empty location gets a new one. The copy runs through the same engine as the storage migration of #253: each object is read back and compared, transient failures are retried, writes are paused (`423`, codes `storage_migrating`, `storage_migration_failed`, `storage_migrated_restart`), a killed server resumes at the next start.
+- **The switch.** After the verified copy a change is queued with notes mode `external`; the owner restarts NoteRoot to switch, or cancels with `DELETE /api/v1/storage/change` (the mode stays untouched). Nothing local is modified or deleted.
+- **Fresh install.** At start, with object storage configured, no mode chosen, no answer recorded and every notebook empty, the notes go to the object store at once and `storage-mode.json` records `external`.
+
+### Moving the notes back from the object store to this server's disks (#359, ADR 0007)
+
+The reverse of the move above, with the same machinery: session routes under the storage prefix (open while the writes are paused), progress and cancel through `GET` and `DELETE /api/v1/storage/change` (the migration there carries `"kind":"to_local"`). `GET /api/v1/storage/mode` also reports `"reverse":{"available":true}`, or `{"available":false,"reason"}` with `storage_not_configured`, `not_external` (the notes already live on disk) or `change_recorded`; available means the notes are effectively in the object store and no migration or change is recorded.
+
+| Method | Path | Effect |
+|---|---|---|
+| `POST` | `/api/v1/storage/to-local/plan` | Read-only. `200 {"objects","bytes","estimateSeconds","needObjects","needBytes","newObjects","replacedObjects","freeBytes","requiredBytes","spaceChecked","skippedObjects"}`. `objects` and `bytes` are everything the move would verify; `needObjects` and `needBytes` are the objects missing locally or of another size (the bytes that will be written), split into `newObjects` (no local file yet) and `replacedObjects` (a local file of another size that the store copy overwrites; a same-size file counts as present, so a same-size file with other bytes is replaced without being counted); `freeBytes` and `requiredBytes` are the figures of one filesystem, the one with the least headroom (the need on it plus a safety margin), so they read together; `spaceChecked` is false when nothing is written or the platform cannot measure; `skippedObjects` counts the objects in the store that the move cannot place on this disk and leaves there: keys no notebook directory could hold (including a sealed id of a notebook that is not encrypted), attachments a notebook references that were never uploaded, and attachments no notebook references (orphans). Writes nothing. |
+| `POST` | `/api/v1/storage/to-local/start` | Body `{"confirm":true}` (`400 confirm_required` otherwise), plus `"replace":true` when the plan has `replacedObjects` above 0 (`400 replace_confirm_required` with the plan figures otherwise: nothing is recorded or written). Starts the background copy: `202 {"migrating":true,"migration","plan","message"}`. A failed run of this kind is resumed (`"resumed":true`) after the room it still needs is measured again (the replace confirmation was given at its first start). A run that stops records its reason: `local_write` when this server's disk refused a write (permission, I/O), `insufficient_space` when it is full (also at resume), and `unavailable` only for the object store. After a successful run the name index of every notebook that got new sealed notes is emptied, so the next unlock rebuilds it from the sealed headers. |
+
+- **Free space.** Per filesystem touched (the vault, trash and attachment directories of every notebook, grouped by device), `need` is the bytes of source objects that are missing locally or have another size, and `required = need + max(5 % of need, 256 MiB)`. When the free space (`Bavail × Bsize`) is below that, plan and start answer `409 {"code":"insufficient_space","needBytes","freeBytes","requiredBytes"}` for the filesystem that falls short by most, before anything is recorded or written. A resume repeats the check: a start refuses the same way and leaves the failed record as it is; a resume at server start stops the run with the reason `insufficient_space` (writes stay paused until freed space and a start, or a cancel). A platform without statfs skips the check and logs a warning once per check.
+- **Other refusals** (nothing is recorded): `409 storage_not_configured`, `409 not_external`, `409 migration_exists`, `409 change_pending`, and `409 to_local_unavailable` with `conversion_running` or `conversion_pending`; a store that is not this server's (marker or id mismatch, no marker) or cannot be reached is `502`, `503` or `504` with `to_local_unavailable` and a classified `reason`.
+- **Source and destination.** The source is this server's own object store (its marker must match the remembered store id), read only: a counting test asserts that the run makes no write or delete request. Only `vault/`, `trash/` and the attachments each notebook references (its live attachments, read through the scoped key with the bare-sha fallback) are copied; git bundles, backups, platform snapshots, key fingerprints and `meta/` stay in the store. The destination is the notebooks' own directories, written in place (hidden temp file, fsync, rename, fsync of the directory; no staging copy). A key is accepted only when it is the canonical key of a file the notebook itself would hold; a path that climbs out, a symlink on the way or in the file's place, or a directory where a file belongs is refused. A file that exists locally is replaced only after the new bytes are fully written and verified (writes are paused, so the store is authoritative); identical files are left untouched, files only on disk are never deleted.
+- **The switch.** After the verified copy a change is queued with notes mode `local` that keeps this server's store id (the store stays the target of offsite backups); the owner restarts NoteRoot to switch, or cancels with `DELETE /api/v1/storage/change`. At the next start `storage-mode.json` says `local`, the notes and attachments are read from disk and no request for them goes to the store. Offsite backups, the connection test and the capability probe still use object storage. The copy in the store is never modified or deleted by NoteRoot.
+- Writes are paused (`423`, the codes of the other move) while it runs and until the restart.
+
+### Moving one notebook at a time (#360, ADR 0007)
+
+Both moves above take an optional scope. The body of `to-external/plan`, `to-external/start`, `to-local/plan` and `to-local/start` may carry `"notebooks":["slug",...]`:
+
+- **No list or an empty list** means every notebook that is not yet where the move goes. When that is every notebook and no notebook has a mode of its own, it is the whole-server move of #358 and #359 (the global mode changes at the switch). Otherwise the record is limited to the notebooks it names.
+- **A list** moves exactly those notebooks (duplicates are ignored). `404 no_such_notebook {"slugs"}` names the unknown ones; `409 already_external` (to-external) or `409 not_external` (to-local) with `"slugs"` names those already at the target. Nothing is recorded in either case. One run is one record: a second start while one exists is `409 migration_exists`, except that a failed run is resumed by a start naming the same notebooks (or none).
+- **Plans** list the selected notebooks only: `"notebooks":[{"slug","objects","bytes"}]` and `"whole"` (true for the whole-server move). The numbers of the plan are those of the selection, free space included for the move back.
+- **The pause.** While a run limited to some notebooks is recorded, a write is refused with `423` (`storage_migrating`, `storage_migration_failed` or `storage_migrated_restart`, the body carries `"notebooks"`) only when it is about one of them: a path under `/n/{slug}/`, `/api/v1/n/{slug}/` or `/hooks/{slug}/`, or `PATCH` and `DELETE /api/v1/notebooks/{slug}` (rename, delete). Every other write, other notebooks and account level routes alike, goes on; reads are never paused. A run without a list pauses all writes as before.
+- **The switch.** At the restart the run's notebooks get their own mode in `storage-mode.json` `books` (keyed by notebook id, so a rename of the slug changes nothing); the global `mode` is left as it is. A notebook without an entry follows the global mode, then `NOTEROOT_S3_NOTES`. Removing the local attachment copies (cleanup) only ever looks at notebooks that live in the object store.
+- `GET /api/v1/storage/mode` adds `"notebooks":[{"slug","storage"}]` (`local` or `external`, effective, sorted by slug) and reports `"effective":"mixed"` when the notebooks differ; the migration object carries `"notebooks"` for a limited run. `reverse.available` is true when any notebook lives in the object store.
+
 ### Storage status and read-only notes (#231)
 
 
@@ -848,6 +1089,7 @@ argon2id), not reversibly encrypted. Integration secrets (S3, Karakeep,
 Slink, hook HMAC keys) are never returned by any API. The login-mode password is stored
 only as an argon2id hash (see [ADR 0005](adr/0005-login-auth-mode.md)).
 
+
 ## Errors and limits
 
 JSON `{"error": "..."}` bodies. `404` unknown notebook or note, `409`
@@ -855,6 +1097,14 @@ conflict, `423` locked (content lock, or an encrypted notebook that is
 locked or converting — see above; or `code: storage_read_only` while notes are read-only), `503` + `Retry-After` while the notebook's circuit
 breaker is open, `507` over quota. Every response has an `X-Request-Id`;
 quote it when reporting a problem, it ties the response to the server log.
+
+`415` on an upload (`POST /n/{slug}/resources`, `POST .../uploads/{id}/complete`, `POST .../resources/confirm`):
+a blocked type (SVG), and, since #94, audio that is not allowlisted or whose first bytes are not the declared
+container. The audio allowlist (canonical type, accepted aliases): `audio/webm`, `audio/ogg`,
+`audio/mp4` (`audio/x-m4a`, `audio/aac`), `audio/mpeg` (`audio/mp3`), `audio/wav` (`audio/x-wav`, `audio/wave`),
+`audio/flac`. Only these are served inline and embedded as players; any other stored `audio/*` is
+`application/octet-stream` with `Content-Disposition: attachment`. Every response carries
+`Permissions-Policy: microphone=(self), camera=(), geolocation=()`.
 
 ## Example
 
@@ -866,3 +1116,5 @@ curl -X PUT -H "Authorization: Bearer $NR_TOKEN" --data-binary @todo.md \
 curl -H "Authorization: Bearer $NR_TOKEN" \
   "https://notes.example/api/v1/n/work/search?q=invoice"
 ```
+
+Scoped moves (#360): while a run names only some notebooks, `423` applies to writes about those notebooks; writes that name no notebook (creating a notebook, the storage endpoints, Karakeep and Slink handlers) stay open. A run of every notebook with no per-notebook modes pauses every write.

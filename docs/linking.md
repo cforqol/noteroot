@@ -158,6 +158,29 @@ scan the table (it also serves `Backlinks`).
   panel (outgoing, with unresolved targets listed as plain text).
 - Panels are plain lists of clickable paths — no graph view in v1.
 
+### Comments on selected text (#363)
+
+A comment is an ordinary note linked by an ordinary wikilink, so everything in
+this document applies to it: `[[<comment-id>|selected text]]` in the commented
+note, resolved by the durable frontmatter `id` (section 5, step 1), listed in
+Outgoing and Backlinks, kept by rename and move, and carried by export and
+import (import keeps the `id`). There is no new syntax, parser or index table.
+
+- The comment note lives in `DIR/_comments/ID.md`, `DIR` being the folder of the
+  commented note. Its frontmatter has `id`, `title` ("Comment: " and the first
+  40 characters of the quote), `type: comment`, `quote` (the selection, at most
+  200 characters), `created` and `updated`; the body is the comment, Markdown.
+- A wikilink label is plain text without `[`, `]`, `|` or a line break, so only
+  a selection of plain text inside one paragraph can be commented. A selection
+  across bold, links, highlights or code is refused, as a highlight is.
+- A comment with no incoming link is an **orphan** (listed with a badge). A link
+  whose comment note is gone is an ordinary dead link: the text stays.
+- `GET /n/{slug}/comments` lists the comment notes (see api.md). The browser
+  keeps comment paths out of the general Outgoing and Backlinks lists and shows
+  them under their own "Comments" heading.
+- Importing the same archive twice into one notebook duplicates ids; ambiguous
+  ids resolve to nothing (dead links), as for every id link.
+
 ## 9. Non-goals
 
 - Note embeds and block references (`[[note#heading]]` is not v1;

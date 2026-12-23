@@ -313,6 +313,229 @@ Plain notebooks leak vault paths in commit messages and the tree to the bucket o
 
 `platform.db` holds secrets, so snapshots are never stored in plain text. The server-held key is derived (HKDF-SHA256, label `noteroot platform.db snapshot v1`) from `NOTEROOT_BACKUP_SIGNING_KEY`; no new key to manage, but snapshots need S3 and that key. Rotating the signing key makes old snapshots unreadable: restore logs a hint and reports `no_valid_snapshot`. Keep the old key or accept losing the secrets.
 
+## Decisions for #358 (local disk to object storage)
+
+Owner decision (#105): reuse the #253 migration with the local disk as the
+source. The source is a read-only view of the notebooks (`storemigrate.LocalStore`),
+so verification, resume and the write pause are the same code. Notes, trash and
+attachments are copied; git bundles, the platform snapshot and the indexes are
+regenerated from what stays on the disk; folder prefs and collections stay local
+(follow-up). The owner is asked once when object storage is configured and notes
+are on the disk; "keep them here" is remembered (`declinedAt`) and nothing
+changes, the move stays available in Settings. A fresh install (no notes) with
+object storage configured and a passing connection test uses it from the start.
+After the verified switch the owner may remove the local attachment copies; each
+file is compared by size and hash with the store's copy first, vault notes and
+`.git` stay (they are the cache of the durable store, and deleting them would
+record deletions in git). Nothing is ever deleted from the object store.
+Attachments follow today's behaviour: with S3 configured, new attachments
+already go to object storage, so declining the move concerns the notes only
+(the ticket's acceptance criterion is reworded accordingly).
+
+## Decisions for #359 (object storage back to local disk)
+
+Owner decision (#105): the same machinery as #358 with the disk as the
+destination. The source is the configured store (its marker must be this
+server's own id), read only by construction (`storemigrate.ReadOnly`), narrowed
+to `vault/` and `trash/` (`NotesOnly`) plus an overlay that presents each
+notebook's live attachment shas as scoped keys (`<id>/<nb>/blobs/<sha>`, read
+through `objstore.Blobs` with the bare-sha fallback the live reader uses). The
+destination is `LocalStore{Sink: true}`, which writes straight into the
+notebooks' real vault, trash and attachment directories (hidden temp file,
+fsync, rename), so the move needs no staging copy and no doubled disk use. A
+key is mapped to a file by the inverse of the listing, strictly: the canonical
+key of a note the vault package accepts (`vault.LocalRel`, `IsNote`,
+`IsOpaqueObject`), of a trash name or of a sha, nothing else, never through a
+symlink. Objects no notebook could hold (they are not shown by hydration
+either) are left in the store and counted. Writes are paused, so the store is
+authoritative: an existing local file is replaced only after the new bytes are
+completely written; an identical one is left alone; local-only files are never
+deleted. The sealed bytes of encrypted notebooks are copied as they are.
+
+Free space (`internal/diskspace`, statfs behind a unix build tag, a skipping
+stub elsewhere, injectable): need is the bytes of source objects missing or of
+another size locally, required is need plus the larger of 5 % and 256 MiB, per
+filesystem (device) touched. Short of room, plan and start answer
+`409 insufficient_space {needBytes, freeBytes, requiredBytes}` before anything
+is recorded; the check repeats on every resume. A same-size file counts as
+present: a replacement needs one temp file at a time, which the margin covers.
+
+At finalize the pending change is `{choice: to_local, notes: local}` with the
+source store's id, so the store stays this server's backup target; `Apply`
+writes mode `local`, forgets the migration record, and `config.Load` sets
+`DataLocal`. With `DataLocal` attachments use the local store
+(`resources.NewStore` with an empty S3 config) and the notes are local
+(`noteRemoteEnabled` is false, so git shipping, hydration, reconcile and the
+probe loop are off); what still uses S3 is offsite backups, the platform
+snapshot, drills, the connection test and the capability probe. The marker of
+the destination is synthetic (its id is in the migration record), so nothing
+is written for it. NoteRoot never writes to or deletes from the store in this
+direction; the owner removes the copies there if they are unwanted.
+Per-notebook scope (#360) is not part of this change.
+
+Review round 1 of #359:
+
+- The plan reports what the move leaves in the store (`skippedObjects`): keys
+  no notebook directory could hold, a sealed id (`vault/ab/<hex>`) of a
+  notebook that is not encrypted (it would flip the notebook to the opaque
+  layout; `LocalBook.Encrypted` gates it), referenced attachments never
+  uploaded, and orphan attachments (scoped or legacy) no notebook references.
+- The view looks every attachment up once per view (one view per run, a new
+  run builds a new one): HEAD requests grow with the attachments, not with
+  units times attachments. The note listing is still rebuilt when a listing
+  starts over, so reconcile sees notes that changed during the copy.
+- A failed local write is `ErrLocalWrite` (`local_write`; a full disk or quota,
+  `ErrNoSpace`, is `insufficient_space`), never `unavailable`: the store is
+  not what failed. Source read errors are not mistaken for disk errors
+  (`tagWriter`).
+- The plan splits `newObjects` from `replacedObjects`. The store is
+  authoritative only for edits that went through the app, so a start that
+  would overwrite differing local files needs `replace:true`
+  (`replace_confirm_required`); the web button says "Copy and replace N
+  files". No hidden backup of the replaced file is kept: the owner is told
+  before, and the file is replaced atomically.
+- A sealed note written for the first time leaves an empty mark file
+  (`.nr-tolocal`) in the vault root. Finalize, before the switch is queued,
+  empties the manifest of each marked vault and removes the mark, so the next
+  unlock rebuilds the name index from the sealed headers (as a hydration into
+  an empty cache does). The mark survives a kill, so a resumed run still does
+  it; a manifest that is a link or not a plain file is left alone.
+- Hidden temp files (`.<name>.nrtmp`) of the sink are swept at the start of a
+  run and when it ends in any way (done, failed, cancelled); a kill is covered
+  by the next start.
+- Creates, renames and removes of a write go through an `os.Root` opened on
+  the notebook directory (portable, `openat` with no-follow on unix): a parent
+  swapped for a link after the per-component check cannot lead a write out of
+  the notebook directory. `markOpaque` no longer follows a link at the
+  manifest's name (Lstat, then temp file and rename).
+- Free space: statfs uses `f_frsize`; a statfs failure is logged (error class,
+  no path); `freeBytes`, `requiredBytes` and `needBytes` of a verdict are one
+  filesystem's.
+
+## Decisions for #360 (one notebook at a time)
+
+Owner decision (#105): with more than one notebook a run may move some of
+them, resume after a crash and pause only those notebooks. Option (b) of the
+design: a per-notebook mode, not a copy-all-switch-all.
+
+- **Where it is kept.** `storage-mode.json` `books` maps notebook id to
+  `external` or `local`. The id (not the slug) survives a rename (#283), and
+  the manifest cannot hold it because the manifest travels with exports.
+  `config.Load` reads it into `Config.Books`; the effective storage of a
+  notebook is `books[id]`, else the global mode, else `NOTEROOT_S3_NOTES`.
+  `noteRemoteFor(nb)` answers it and replaces `noteRemoteEnabled()` at every
+  place that concerns one notebook (read, write, trash, conversion, reconcile,
+  the history ship, key visibility, the start fill). `noteRemoteEnabled()`
+  stays as "any notebook is external" for what is global: the probe loop, the
+  health route, the store cleanup list and the start fill's trigger.
+  Attachments follow the notebook: they are local only when the notebook's
+  own mode (or the default mode) is `local`, otherwise they stay where they
+  have always been, in the object store when it is configured.
+- **Scope of a run.** `Migration.Books` (slugs) limits both directions:
+  `LocalStore.Only` for the disk side and the `ToLocalView` filter for the store
+  side, so `BuildPlan` yields the units of those notebooks only. Multi-select
+  is allowed, one record at a time. A selection that is every notebook and
+  meets no per-notebook mode is recorded without books, so the whole-server
+  flow of #358 and #359 is unchanged byte for byte.
+- **The switch.** `finalize` asks `Deps.BookIDs` for the ids of the run's
+  notebooks and queues `Pending.Books` (id to mode) with no global notes mode;
+  `Apply` merges it into the mode file (idempotent, a crash-repeated `Apply`
+  converges) and keeps the first cleanup offer. A notebook that was renamed or
+  deleted between the start and the end fails the run instead of queuing a
+  switch for another notebook.
+- **The pause.** `migrationGuard` consults `Migration.Books`: empty means all
+  writes (today); otherwise only a write about a listed notebook gets `423`.
+  The route helper covers the `/n/`, `/api/v1/n/` and `/hooks/` paths and the
+  rename and delete routes under `/api/v1/notebooks/{slug}`; a request about no
+  notebook (create, sidebar, sign-in) is never held by a limited run. The
+  routes under `/api/v1/storage/` stay exempt as before. The lock covers the run
+  and the wait for the restart.
+- **Resume.** The record keeps unit and cursor, so a killed limited run
+  restarts at its cursor with the same scope (`initMigration` rebuilds the same
+  view from `Books`). A failed one is resumed by a start that names the same
+  notebooks or none; other names get `migration_exists`.
+- **Mixed mode is coherent, not complete.** A second move to the same store
+  reuses its id (the marker is this server's). The cleanup offer is one offer,
+  but a cleanup removes attachment copies of external notebooks only, never of
+  a notebook kept on disk. Offsite backups, the platform snapshot and drills
+  are unchanged: they ship to the configured store whatever a notebook's mode.
+  The ask state and the fresh-install rule stay global (they look at "any").
+- **Still needs a restart** (D3 of the design): the probe loop and the start
+  fill are started at boot, so a live flip stays a follow-up.
+- **Decisions of the #360 reviews.**
+  - The store copy of a notebook that was moved back stays: noteroot never
+    deletes from the store. Deleting such a notebook (it lives on disk) does
+    not purge or archive that copy; the owner removes the objects in the
+    bucket by hand. To keep the old content from coming back, creating a
+    notebook that lives in the object store (the global default is external)
+    is refused with `409` when its slug already has objects under the store
+    prefix (`storePrefixFree`, one listing of one key). A notebook created
+    while the default is disk reads nothing from the store. The remaining
+    hole: a disk notebook created under such a slug and moved to the store
+    later meets the old objects like any move into a prefix that is not
+    empty (accepted, not covered by this check).
+  - A mode entry of a notebook that no longer exists counts for nothing:
+    `noteRemoteEnabled`, `anyOwnMode` (the scoped-record rule of
+    `resolveScope`) and `bookMode` look at registered notebooks only. Deleting
+    a notebook drops its entry (and any other ghost) from the mode file
+    (`storecfg.PruneBooks`, idempotent, a file that cannot be rewritten is
+    logged and does not fail the delete); the server start prunes the same way,
+    since `Apply` runs before the notebook registry exists.
+  - Notebook ids in `storage-mode.json` and in a pending change must have the
+    manifest's own format (28 characters of the Crockford alphabet, the same
+    `frontmatter.ValidID`); any other file is refused with an error naming the
+    notebook id, like a broken file, instead of being used.
+  - A notebook created while notebooks are mixed (or after every notebook was
+    moved one by one) has no mode of its own and follows the global mode,
+    which is the disk unless it was switched as a whole (the fresh-install
+    rule or `NOTEROOT_S3_NOTES`). Move it with its own run.
+  - The key fingerprint objects (a hash, never a key) of every encrypted
+    notebook are recorded in the store when its client is first opened,
+    whether the notebook lives there or on disk, because a later attach of a
+    location checks them. A notebook on disk makes no note call.
+
+## Decisions for #370 (object names are the keys, exactly)
+
+The S3 client used to put the key into the request URL unescaped, so a key
+with a percent escape (`my%20note.md`, from `Keyspace.VaultPath`) was decoded
+once by the server and stored as `my note.md`; listing returned the decoded
+name and Head/List disagreed (migration and reconcile failed with reason
+`verify` for notes with a space or a non-ASCII character). Now every key is
+escaped for the URL path (`escapeKey` in `internal/resources/s3.go`: every
+byte outside `A-Za-z0-9-_.~` is `%XX`-encoded, `/` is kept), in both
+addressing styles; the presigned and the signed (PUT) canonical URI is that
+same escaped path, so the server stores the object under the key byte for
+byte. Nothing else builds object URLs and listing returns the `<Key>` text
+unchanged.
+
+**Legacy objects.** Notes written in S3 mode before the fix sit under the
+decoded name. The adapter (`internal/objstore/s3`) reads them through a
+fallback with two conditions. The key must contain a percent escape and decode
+to a different, valid key D. And D must not itself be a key the current scheme
+could have produced: per path segment, `u = PathUnescape(seg)` and the segment
+is current-scheme-shaped iff `PathEscape(u) == seg`; the fallback applies only
+if at least one segment of D is not. This matters because `a b.md` has key
+`vault/a%20b.md` and `a%20b.md` has key `vault/a%2520b.md`, whose decoded name
+`a%20b.md` is the exact key of the other note: without the second condition
+deleting, overwriting or reading one note would hit the other (QA/security
+finding, data loss). When D is current-scheme-shaped there is no fallback at
+all (no read, no put-time delete, no delete-time delete). Where it applies:
+Get/Head that find no exact object try D; Put writes the exact key and then
+deletes D; Delete removes both so a deleted note cannot come back through the
+fallback. The delete of D is best effort and logged without the key: after the
+exact write or delete succeeded, a failure there does not fail the call, and a
+failed rewrite never loses the only copy. Cost: one extra request for a miss,
+a trailing DELETE per Put or Delete of such a key, nothing for other keys.
+List is not remapped: a legacy object is listed under its decoded name until
+its note is next written or deleted, and reading it through its exact key still
+works. PutIfAbsent does not look at, or retire, the legacy name.
+
+**Residual edge.** An old-scheme object of a note whose name contains a literal
+`%` (for example `100%.md`, key `100%25.md`) was stored under a decoded name
+that is itself current-scheme-shaped or looks like another note's key, so it is
+not reachable by the fallback: it stays listed under its decoded name and needs
+a manual rename or re-save. This is the price of never aliasing two notes.
+
 ## Open points
 
 - Defaults for N, M and the backoff, to be tuned in #231.

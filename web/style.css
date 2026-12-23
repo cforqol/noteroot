@@ -401,6 +401,7 @@ article#split-note { padding: 16px 20px 28px; }
 body[data-sidebar-locked="off"] #daily-notes-section .daily-notes-header,
 body[data-sidebar-locked="off"] #tags-section .tags-header,
 body[data-sidebar-locked="off"] #collections-section .collections-toggle,
+body[data-sidebar-locked="off"] #comments-section .comments-header,
 body[data-sidebar-locked="off"] #trash-section .trash-toggle {
   cursor: grab;
 }
@@ -1294,17 +1295,17 @@ body.offline .online-dot { background: var(--danger); }
   #sidebar .sidebar-section {
     flex: 1 1 auto; min-height: 0; overflow-y: auto; border-top: 0; overscroll-behavior: contain;
   }
-  #sidebar .sidebar-section :is(.tags-list, .collections-list, .daily-notes-list, .trash-sidebar-list) {
+  #sidebar .sidebar-section :is(.tags-list, .collections-list, .comments-list, .daily-notes-list, .trash-sidebar-list) {
     max-height: none; overflow: visible;
   }
   /* the header names the view instead of folding it */
   #sidebar .sidebar-section .caret { display: none; }
-  #daily-notes-toggle, #tags-toggle, #collections-toggle, #trash-toggle { pointer-events: none; }
-  #sidebar .sidebar-section :is(.tags-header, .collections-toggle, .daily-notes-header, .trash-toggle) {
+  #daily-notes-toggle, #tags-toggle, #collections-toggle, #comments-toggle, #trash-toggle { pointer-events: none; }
+  #sidebar .sidebar-section :is(.tags-header, .collections-toggle, .comments-header, .daily-notes-header, .trash-toggle) {
     font-size: 12px; padding-top: 10px; padding-bottom: 6px;
   }
   /* comfortable rows to tap */
-  #sidebar .sidebar-section :is(.tag-item, .collection-item, .trash-item, .daily-note-item) { min-height: 44px; }
+  #sidebar .sidebar-section :is(.tag-item, .collection-item, .comment-item, .trash-item, .daily-note-item) { min-height: 44px; }
 
   /* note panel: same sheet as the sidebar, contents first */
   #readpane { width: 100%; }
@@ -1609,3 +1610,95 @@ img.img-blocked { min-width: 24px; min-height: 24px; outline: 1px dashed var(--l
 .d2-diagram img { max-width: 100%; height: auto; background: transparent; }
 .d2-error-msg { margin: 1em 0 0; padding: 6px 10px; border: 1px solid var(--danger); border-radius: var(--radius); background: var(--danger-bg); color: var(--fg); font-size: 13px; white-space: pre-wrap; }
 pre.d2-error { margin-top: 0; }
+
+/* ==highlight== (#362): a translucent marker that reads on both themes */
+mark { background: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px; padding: 0 1px; }
+#note mark { cursor: pointer; }
+.hl-pop { position: fixed; z-index: 60; display: flex; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+.hl-pop[hidden] { display: none; }
+
+/* Comments (#363): a linked note on selected text, shown in a popup */
+a.wikilink.comment { color: inherit; background: var(--accent-soft); border-radius: 2px; text-decoration: underline dotted var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px; cursor: pointer; }
+.cm-pop {
+  position: fixed; z-index: 70; width: min(28rem, calc(100vw - 16px)); max-height: 60vh; overflow: auto;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.cm-pop[hidden] { display: none; }
+.cm-pop:focus { outline: none; }
+.cm-body { padding: 8px 12px; font-size: 14px; overflow-wrap: anywhere; }
+.cm-body > :first-child { margin-top: 0; }
+.cm-body > :last-child { margin-bottom: 0; }
+.cm-body.cm-plain { white-space: pre-wrap; }
+.cm-body .cm-edit { width: 100%; box-sizing: border-box; font: inherit; resize: vertical; }
+.cm-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--line); }
+.comments-section { border-top: 1px solid var(--line); flex: none; }
+.comments-header {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 10px 3px;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; text-align: left;
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+}
+.comments-header .count { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; }
+.comments-list { max-height: 22vh; overflow-y: auto; padding: 2px 6px 6px; }
+.comment-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 3px 6px; border-radius: var(--radius); font-size: 13px; }
+.comment-item:hover, .comment-item.active { background: var(--accent-soft); }
+.comment-item-link { color: var(--fg); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.comment-item-note { color: var(--muted); flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge-orphan { padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: 10px; color: var(--muted); }
+@media (max-width: 720px) {
+  .cm-pop { left: 8px !important; right: 8px; top: auto !important; bottom: 8px; width: auto; }
+  .cm-actions .btn { min-height: 44px; }
+}
+
+/* --- PDF reader pane (#364) ---------------------------------------------- */
+/* A PDF beside the note, below it on a phone. The grid tracks come from the
+   script (the divider changes them); this places the pieces. */
+#pdf-pane {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative;
+  background: var(--surface);
+}
+#content.pdf-on { display: grid; }
+#content.pdf-on > #note-bar { grid-column: 1; grid-row: 1; min-width: 0; flex-wrap: wrap; }
+#content.pdf-on > #note-bar .split-path { flex: 1 1 4em; min-width: 0; }
+#content.pdf-on > #note, #content.pdf-on > #editor { grid-column: 1; grid-row: 2; min-width: 0; min-height: 0; }
+#content.pdf-on[data-pdf-layout="side"] > #pdf-pane { grid-column: 2; grid-row: 1 / span 2; border-left: 1px solid var(--line); }
+#content.pdf-on[data-pdf-layout="stack"] > #pdf-pane { grid-column: 1; grid-row: 3; border-top: 1px solid var(--line); }
+#pdf-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--bg); }
+.pdf-divider { position: absolute; z-index: 5; background: transparent; touch-action: none; }
+.pdf-divider:hover, .pdf-divider:focus-visible { background: var(--accent-soft); outline: none; }
+#content[data-pdf-layout="side"] .pdf-divider { left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; }
+#content[data-pdf-layout="stack"] .pdf-divider { top: 0; left: 0; right: 0; height: 14px; cursor: row-resize; }
+.embed-pdf-open { margin: 0 0 1em; }
+
+/* --- Freehand drawing pad (#354) ----------------------------------------- */
+.draw-pad { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.draw-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.draw-bar button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); outline: 2px solid var(--accent); outline-offset: -2px; }
+.draw-swatch { width: 28px; height: 28px; min-width: 28px; padding: 0; border: 1px solid var(--line-strong); border-radius: 50%; cursor: pointer; }
+.draw-swatch[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: 1px; }
+.draw-size { display: inline-flex; align-items: center; justify-content: center; width: 32px; }
+.draw-dot { display: block; border-radius: 50%; background: currentColor; }
+.draw-canvas {
+  display: block; width: 100%; height: auto; max-width: 100%; background: #fff;
+  border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: crosshair;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}
+
+/* --- Voice recorder dialog (#94) ----------------------------------------- */
+.rec-body { display: flex; flex-direction: column; gap: 10px; }
+.rec-top { display: flex; align-items: center; gap: 12px; min-height: 28px; }
+.rec-clock { font-variant-numeric: tabular-nums; font-size: 1.6em; }
+.rec-badge { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.85em; }
+.rec-badge.rec-live::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #dc2626; }
+.rec-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.rec-controls button[hidden], .rec-badge[hidden], .dialog-buttons a[hidden] { display: none; }
+.rec-preview { width: 100%; }
+.rec-status { min-height: 1.2em; margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .rec-badge.rec-live::before { animation: rec-pulse 1.2s ease-in-out infinite; }
+}
+@keyframes rec-pulse { 50% { opacity: 0.25; } }
+
+/* Notebook checklist of the storage move (#360) */
+.sl-books { border: 0; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.sl-books[hidden] { display: none; }
+.sl-book { display: flex; align-items: center; gap: 6px; }

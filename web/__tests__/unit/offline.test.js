@@ -2,7 +2,7 @@ import { jest } from '@jest/globals';
 import {
   isOnline, setOnline, onOfflineChange, syncOnlineFromResponse,
   OfflineError, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_HEADER, OFFLINE_CACHE_HEADER_VALUE,
-  OFFLINE_CACHE_NAME, purgeOfflineNotebook, whenOnline,
+  OFFLINE_CACHE_NAME, LEGACY_OFFLINE_CACHE_NAME, deleteOfflineCaches, purgeOfflineNotebook, whenOnline,
   noteCacheStatus, cachedNoteTimestamps, offlineCacheSize,
   pingServer, startHeartbeat, stopHeartbeat, HEARTBEAT_INTERVAL_MS,
   cacheIfUncontrolled,
@@ -151,6 +151,34 @@ describe('purgeOfflineNotebook', () => {
   test('never throws: a failing cache counts as nothing purged', async () => {
     const broken = { open: async () => { throw new Error('quota'); } };
     expect(await purgeOfflineNotebook('work', broken)).toBe(0);
+  });
+
+  test('also empties the notebook from the plain cache of an older release when it exists (#357)', async () => {
+    const plain = new Map([['http://localhost/n/work/note?path=a.md', { url: 'http://localhost/n/work/note?path=a.md' }]]);
+    const sealed = new Map();
+    const open = jest.fn(async (name) => {
+      const store = name === LEGACY_OFFLINE_CACHE_NAME ? plain : sealed;
+      return { keys: async () => [...store.values()], delete: jest.fn(async (req) => store.delete(req.url)) };
+    });
+    expect(await purgeOfflineNotebook('work', { open, has: async (n) => n === LEGACY_OFFLINE_CACHE_NAME })).toBe(1);
+    expect(plain.size).toBe(0);
+    open.mockClear();
+    await purgeOfflineNotebook('work', { open, has: async () => false });
+    expect(open).toHaveBeenCalledTimes(1); // the old cache is not opened just to look
+    expect(open).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
+  });
+});
+
+describe('deleteOfflineCaches (#357)', () => {
+  test('deletes the current cache and the plain one of an older release', async () => {
+    const del = jest.fn(async (n) => n === OFFLINE_CACHE_NAME);
+    expect(await deleteOfflineCaches({ delete: del })).toBe(true);
+    expect(del).toHaveBeenCalledWith(LEGACY_OFFLINE_CACHE_NAME);
+    expect(del).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
+  });
+
+  test('is a no-op where Cache Storage does not exist', async () => {
+    expect(await deleteOfflineCaches(undefined)).toBe(false);
   });
 });
 
@@ -444,15 +472,25 @@ describe('cacheIfUncontrolled (#125)', () => {
     const cache = { put: jest.fn(async () => {}) };
     return { open: jest.fn(async () => cache), cache };
   }
+  // Stands for NoterootCacheSeal: "seals" by wrapping the clone it is given.
+  const seal = { sealResponse: jest.fn(async (r) => ({ sealed: r })) };
 
   test('writes directly to the offline cache when the page is not service-worker controlled', async () => {
     const c = fakeCaches();
     const res = { clone: () => 'cloned-response' };
-    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', res, c));
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', res, c, seal));
     expect(c.open).toHaveBeenCalledWith(OFFLINE_CACHE_NAME);
-    // The original response is cloned before being handed to cache.put —
-    // a caller still needs the original, unconsumed, for its own use.
-    expect(c.cache.put).toHaveBeenCalledWith('/n/nb/note?path=a.md', 'cloned-response');
+    // The original response is cloned before it is sealed (the caller still
+    // needs it unconsumed), and the sealed copy is what is stored (#357).
+    expect(seal.sealResponse).toHaveBeenCalledWith('cloned-response', { create: true });
+    expect(c.cache.put).toHaveBeenCalledWith('/n/nb/note?path=a.md', { sealed: 'cloned-response' });
+  });
+
+  test('nothing is written when there is no device key to seal with (#357)', async () => {
+    const c = fakeCaches();
+    const noKey = { sealResponse: jest.fn(async () => null) };
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', { clone: () => 'x' }, c, noKey));
+    expect(c.cache.put).not.toHaveBeenCalled();
   });
 
   test('content behind a lock is never written: the deny header and a 423 are refused (#158)', async () => {
@@ -460,23 +498,23 @@ describe('cacheIfUncontrolled (#125)', () => {
     const clone = () => 'cloned-response';
     const denied = { clone, status: 200, headers: new Headers({ 'X-Noteroot-Offline-Cache': 'deny' }) };
     const locked = { clone, status: 423, headers: new Headers() };
-    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', denied, c));
-    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', locked, c));
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', denied, c, seal));
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', locked, c, seal));
     expect(c.open).not.toHaveBeenCalled();
     const plain = { clone, status: 200, headers: new Headers() };
-    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', plain, c));
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', plain, c, seal));
     expect(c.cache.put).toHaveBeenCalledTimes(1);
   });
 
   test('a response without a working clone() is swallowed, not thrown', async () => {
     const c = fakeCaches();
-    await withServiceWorker(null, () => expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, c)).resolves.toBeUndefined());
+    await withServiceWorker(null, () => expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, c, seal)).resolves.toBeUndefined());
     expect(c.cache.put).not.toHaveBeenCalled();
   });
 
   test('does nothing once the service worker is controlling the page — its own fetch interception already caches it', async () => {
     const c = fakeCaches();
-    await withServiceWorker({}, () => cacheIfUncontrolled('/n/nb/note?path=a.md', {}, c));
+    await withServiceWorker({}, () => cacheIfUncontrolled('/n/nb/note?path=a.md', {}, c, seal));
     expect(c.open).not.toHaveBeenCalled();
   });
 
@@ -486,7 +524,7 @@ describe('cacheIfUncontrolled (#125)', () => {
 
   test('never throws: a failing cache is swallowed', async () => {
     const broken = { open: async () => { throw new Error('quota'); } };
-    await withServiceWorker(null, () => expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, broken)).resolves.toBeUndefined());
+    await withServiceWorker(null, () => expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, broken, seal)).resolves.toBeUndefined());
   });
 });
 

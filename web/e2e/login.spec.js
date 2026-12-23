@@ -198,8 +198,8 @@ test('an expired session removes the read copies but keeps what was typed and no
   await expect(page.locator('#note')).toContainText('essay');
   const readCache = () => page.evaluate(async () => {
     const keys = await caches.keys();
-    if (!keys.includes('noteroot-offline-v1')) return 0;
-    return (await (await caches.open('noteroot-offline-v1')).keys()).length;
+    if (!keys.includes('noteroot-offline-v2')) return 0;
+    return (await (await caches.open('noteroot-offline-v2')).keys()).length;
   });
   await expect.poll(readCache).toBeGreaterThan(0);
   const storedNotes = () => page.evaluate(() => new Promise((resolve) => {

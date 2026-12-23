@@ -8,10 +8,12 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"noteroot/internal/config"
 	"noteroot/internal/crypt"
+	"noteroot/internal/diskspace"
 	"noteroot/internal/git"
 	"noteroot/internal/index"
 	"noteroot/internal/integrations"
@@ -61,6 +63,9 @@ type Server struct {
 	// server the guard would otherwise block (loopback).
 	fetchClient *http.Client
 
+	// pluginLocks caches the lock paths the plugin note store checks.
+	pluginLocks pluginLockCache
+
 	// idxc holds one open search index per plain notebook (#137).
 	idxc *indexCache
 
@@ -97,8 +102,17 @@ type Server struct {
 	reconcileGrace time.Duration
 	// notesRemote is the object store of the S3-primary note mode (#251).
 	notesRemote notesRemote
+	// notesFresh is set when a fresh install chose the object store at start
+	// (#358): cfg is a value read without a lock, so the decision taken after
+	// Load is an atomic flag beside it.
+	notesFresh atomic.Bool
+	// askCache holds the expensive part of the ask state of the storage mode.
+	askCache askCache
 	// migr is the recorded migration to a new store location (#253).
 	migr migrationRun
+	// diskProbe measures free space for the move back to disk (#359); nil
+	// means the real statfs. Tests inject it.
+	diskProbe diskspace.Prober
 	// storeHealth is the read-only switch of the notes store (#231).
 	storeHealth *objstore.Health
 	// probe is the last capability probe of the S3 store (#236).
@@ -170,6 +184,8 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		breakerCooldown = notebooks.DefaultBreakerCooldown
 	}
 	s.breakers = notebooks.NewBreakers(cfg.BreakerThreshold, breakerCooldown)
+	s.pruneBooks("")
+	s.initStorageMode() // before anything asks where the notes live
 
 	mux := http.NewServeMux()
 	authMW := s.authMiddleware()
@@ -214,6 +230,14 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/storage/change", auth(s.storageChangeStatus))
 	mux.Handle("POST /api/v1/storage/change", mutating(s.checkStorageChange))
 	mux.Handle("DELETE /api/v1/storage/change", mutating(s.cancelStorageChange))
+	mux.Handle("GET /api/v1/storage/mode", auth(s.storageModeStatus))
+	mux.Handle("POST /api/v1/storage/to-external/plan", mutating(s.toExternalPlan))
+	mux.Handle("POST /api/v1/storage/to-external/start", mutating(s.toExternalStart))
+	mux.Handle("POST /api/v1/storage/to-external/decline", mutating(s.toExternalDecline))
+	mux.Handle("POST /api/v1/storage/to-local/plan", mutating(s.toLocalPlan))
+	mux.Handle("POST /api/v1/storage/to-local/start", mutating(s.toLocalStart))
+	mux.Handle("POST /api/v1/storage/cleanup", mutating(s.cleanupRun))
+	mux.Handle("POST /api/v1/storage/cleanup/decline", mutating(s.cleanupDecline))
 	mux.Handle("POST /api/v1/storage/change/confirm", mutating(s.confirmStorageChange))
 	mux.Handle("GET /api/v1/user/sidebar", auth(s.getUserSidebar))
 	mux.Handle("PUT /api/v1/user/sidebar", mutating(s.putUserSidebar))
@@ -228,6 +252,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/note/diff", nbAuth(s.noteDiff))
 	mux.Handle("GET /n/{slug}/tags", nbAuth(s.listTags))
 	mux.Handle("GET /n/{slug}/duplicates", nbAuth(s.listDuplicates))
+	mux.Handle("GET /n/{slug}/comments", nbAuth(s.listComments))
 	mux.Handle("GET /n/{slug}/search", nbAuth(s.search))
 	mux.Handle("GET /n/{slug}/collections", nbAuth(s.listCollections))
 	mux.Handle("GET /n/{slug}/collections/{id}/notes", nbAuth(s.collectionNotes))
@@ -452,7 +477,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		mws = append(mws, hostGuard(cfg.ListenAddr, cfg.AllowedHosts))
 	}
 	mws = append(mws, s.conversionGuard, s.migrationGuard, SharedArrayBuffer, secHdrs, s.hsts, Gzip)
-	h := Chain(mux, mws...)
+	h := Chain(canonicalQueryPaths(mux), mws...)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,
@@ -543,8 +568,23 @@ func (s *Server) purgeNotebookTrash(ctx context.Context, nb *notebooks.Notebook)
 			"reason", offsiteReason(err))
 		return 0
 	}
+	// An entry whose original place is under a content lock (open or closed:
+	// the sweep has no session) is not destroyed by the clock; it expires once
+	// the lock is removed (QA-2.1). An unreadable lock list skips the sweep.
+	locks, lerr := s.pluginLockPaths(nb)
+	if lerr != nil {
+		s.log.Warn("trash purge skipped: lock state unavailable", "notebook", nb.Manifest.Slug,
+			"reason", lockStateReason(lerr))
+		return 0
+	}
 	tr := vault.OpenTrash(v, nb.Layout.Trash())
-	n, err := tr.Purge(cutoff)
+	n, err := tr.PurgeUnless(cutoff, func(e vault.TrashEntry) bool {
+		if len(locks) == 0 {
+			return false
+		}
+		c, cerr := canonPath(e.OrigPath)
+		return cerr != nil || coveredByAny(locks, c)
+	})
 	if err != nil {
 		s.log.Warn("trash purge failed", "notebook", nb.Manifest.Slug, "err", err)
 	} else if n > 0 {
@@ -642,7 +682,7 @@ func (s *Server) markGitDirty(nb *notebooks.Notebook, op git.Op) {
 	f, ok := s.git[nb.Manifest.Slug]
 	if !ok {
 		f = git.New(nb.Layout.Vault(), s.log)
-		if s.gitShipEnabled() {
+		if s.gitShipFor(nb.Manifest.Slug) {
 			slug := nb.Manifest.Slug
 			f.SetGate(func() bool { return s.gitCommitAllowed(nb) })
 			f.SetOnCommit(func() { s.kickGitShip(slug) })

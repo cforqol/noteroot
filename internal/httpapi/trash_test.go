@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"noteroot/internal/config"
@@ -202,7 +203,11 @@ func TestTrash_requiresAuth_in_forward_mode(t *testing.T) {
 func TestTrash_listFailure(t *testing.T) {
 	reg := notesFixture(t, map[string]string{"a.md": "x"})
 	nb, _ := reg.Get("work")
-	if err := os.WriteFile(nb.Layout.App(), []byte("blocker"), 0o644); err != nil {
+	// the trash directory cannot be listed (the lock state stays readable)
+	if err := os.MkdirAll(filepath.Dir(nb.Layout.Trash()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nb.Layout.Trash(), []byte("blocker"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	srv := newTestServer(t, config.AuthNone, reg)

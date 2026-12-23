@@ -51,6 +51,8 @@ func (s *Server) listKarakeepBookmarks(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	v := vault.Open(nb.Layout.Vault())
+	hider := s.lazyReadHider(r, nb, v)
+	defer hider.close()
 	byKey := make(map[string]*karakeepBookmark)
 	order := make([]string, 0)
 	scanned := 0
@@ -68,7 +70,7 @@ func (s *Server) listKarakeepBookmarks(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(rerr, crypt.ErrLocked) {
 			return rerr
 		}
-		if rerr != nil || !bytes.Contains(data, []byte("([archived](")) {
+		if rerr != nil || !bytes.Contains(data, []byte("([archived](")) || hider.hide(rel) {
 			return nil
 		}
 		for _, m := range karakeepArchivedRe.FindAllStringSubmatch(string(data), -1) {

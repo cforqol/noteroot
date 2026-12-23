@@ -502,6 +502,7 @@ export const SIDEBAR_SECTION_INFO = [
   { id: 'daily-notes', label: 'Daily Notes' },
   { id: 'tags', label: 'Tags' },
   { id: 'collections', label: 'Collections' },
+  { id: 'comments', label: 'Comments' },
   { id: 'trash', label: 'Trash', pinned: true }, // always visible (#277)
 ];
 

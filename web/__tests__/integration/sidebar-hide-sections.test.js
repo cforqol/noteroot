@@ -110,7 +110,7 @@ describe('hide sidebar sections (#277)', () => {
     $('settings-btn')?.click();
     await until(() => box('tags'), 'settings list');
     expect(qa('#sidebar-sections-settings input').map((i) => i.dataset.section))
-      .toEqual(['daily-notes', 'tags', 'collections', 'trash']);
+      .toEqual(['daily-notes', 'tags', 'collections', 'comments', 'trash']);
     expect(box('trash').disabled).toBe(true);
     expect(box('trash').checked).toBe(true);
   });

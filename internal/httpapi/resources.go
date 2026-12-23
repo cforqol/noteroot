@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -60,6 +61,12 @@ func (s *Server) openResourcesRaw(ctx context.Context, nb *notebooks.Notebook) (
 		SSE:       s.cfg.S3SSE,
 		SSEKeyID:  s.cfg.S3SSEKeyID,
 		Transport: s.transport,
+	}
+	if s.attachmentsLocal(nb) {
+		// the notes were moved back to this server's disks (#359, per
+		// notebook #360): the attachments are there too. S3 stays configured
+		// for offsite backups.
+		s3Cfg = resources.S3Config{}
 	}
 	store, err := resources.NewStore(nb.Layout.Resources(), s3Cfg)
 	if err != nil {
@@ -276,6 +283,17 @@ func (s *Server) uploadResource(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
 		return
+	}
+	// Audio must be an allowlisted type whose bytes are that container
+	// (#94). Peeked before any journal row or blob exists.
+	if base, ok := resources.BaseMIME(mime); ok && strings.HasPrefix(base, "audio/") {
+		br := bufio.NewReaderSize(src, 4096)
+		head, _ := br.Peek(resources.AudioHeadLen)
+		if err := resources.CheckAudio(mime, head); err != nil {
+			writeJSON(w, policyErrorStatus(err), map[string]string{"error": err.Error()})
+			return
+		}
+		src = br
 	}
 
 	// Quota check + journal begin as one atomic reservation. An unknown
@@ -510,7 +528,7 @@ func (s *Server) resourceStats(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("stats: quota snapshot failed", "notebook", nb.Manifest.Slug, "err", err)
 	}
 	backend := "local"
-	if s.cfg.S3Enabled() {
+	if s.cfg.S3Enabled() && !s.attachmentsLocal(nb) {
 		backend = "s3"
 	}
 	var globalUsed, globalReserved int64
@@ -556,6 +574,72 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request) {
 	s.undo(r.Context(), r.PathValue("slug"), "journal mark deleted", journal.MarkDeleted(sha), "sha", sha)
 	s.emit(r, nb, "resource.delete", sha, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": sha})
+}
+
+// errAudioUnreadable marks a store read failure while vetting audio: not
+// a verdict on the bytes, so callers must not delete anything.
+var errAudioUnreadable = errors.New("audio unreadable")
+
+// checkStoredAudio applies resources.CheckAudio to the first bytes of a
+// blob already in the store. Non-audio types return nil without a read.
+func checkStoredAudio(store confirmStore, mime, sha string) error {
+	if base, ok := resources.BaseMIME(mime); !ok || !strings.HasPrefix(base, "audio/") {
+		return nil
+	}
+	rc, err := store.Get(sha)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errAudioUnreadable, err)
+	}
+	defer func() { _ = rc.Close() }()
+	head := make([]byte, resources.AudioHeadLen)
+	n, _ := io.ReadFull(rc, head)
+	return resources.CheckAudio(mime, head[:n])
+}
+
+type confirmStore interface {
+	Get(sha string) (io.ReadCloser, error)
+	Delete(sha string) error
+}
+
+type confirmJournal interface {
+	Get(id string) (resources.JournalEntry, error)
+	MIMEBySHA(shas ...string) (map[string]string, error)
+	Abort(id string) error
+}
+
+// vetConfirmedAudio checks the first bytes of a direct-to-S3 audio object
+// before its entry is committed (#94). It returns (0, nil) to proceed.
+// Only a real magic-number mismatch deletes the object, and only when no
+// committed entry owns it; an ownership lookup error counts as owned.
+// Any read failure (journal or store) is a 503 that destroys nothing.
+func (s *Server) vetConfirmedAudio(ctx context.Context, slug string, store confirmStore, journal confirmJournal, entryID, sha string) (int, error) {
+	entry, err := journal.Get(entryID)
+	if errors.Is(err, resources.ErrEntryNotFound) {
+		return 0, nil // Commit reports the missing entry
+	}
+	if err != nil {
+		s.log.Warn("confirm: journal read failed", "notebook", slug, "entry", entryID, "err", err)
+		return http.StatusServiceUnavailable, errors.New("upload check unavailable, retry")
+	}
+	herr := checkStoredAudio(store, entry.MIME, sha)
+	if herr == nil {
+		return 0, nil
+	}
+	if errors.Is(herr, errAudioUnreadable) {
+		s.log.Warn("confirm: stored audio unreadable", "notebook", slug, "sha", sha, "err", herr)
+		return http.StatusServiceUnavailable, errors.New("upload check unavailable, retry")
+	}
+	// Delete the object only when no committed entry owns it: a hostile
+	// confirm must not remove somebody else's blob, and when ownership
+	// cannot be established the blob is treated as owned.
+	owned, oerr := journal.MIMEBySHA(sha)
+	if oerr != nil {
+		s.log.Warn("confirm: ownership lookup failed, keeping blob", "notebook", slug, "sha", sha, "err", oerr)
+	} else if owned[sha] == "" {
+		s.undo(ctx, slug, "blob delete", store.Delete(sha), "sha", sha)
+	}
+	s.undo(ctx, slug, "journal abort", journal.Abort(entryID), "entry", entryID)
+	return policyErrorStatus(herr), herr
 }
 
 // presignUpload serves POST /n/{slug}/resources/presign.
@@ -722,6 +806,12 @@ func (s *Server) confirmUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "blob not found in store"})
 		return
 	}
+	// Direct-to-S3 audio never passed through this server: check the
+	// first bytes now, before the entry is committed (#94).
+	if code, herr := s.vetConfirmedAudio(r.Context(), r.PathValue("slug"), store, journal, req.EntryID, req.SHA); herr != nil {
+		writeJSON(w, code, map[string]string{"error": herr.Error()})
+		return
+	}
 	if err := journal.Commit(req.EntryID, req.SHA); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -854,6 +944,8 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	v := vault.Open(nb.Layout.Vault())
+	hider := s.lazyReadHider(r, nb, v)
+	defer hider.close()
 	needle := []byte(sha)
 	var refs []string
 	scanned := 0
@@ -874,7 +966,7 @@ func (s *Server) listResourceRefs(w http.ResponseWriter, r *http.Request) {
 		if rerr != nil {
 			return nil
 		}
-		if bytes.Contains(data, needle) {
+		if bytes.Contains(data, needle) && !hider.hide(rel) {
 			refs = append(refs, rel)
 		}
 		return nil

@@ -39,7 +39,7 @@ func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
 		return
 	}
-	if !s.lockGuard(w, r, r.PathValue("slug"), req.Path) {
+	if !s.lockGuardDir(w, r, r.PathValue("slug"), req.Path) {
 		return
 	}
 
@@ -94,7 +94,9 @@ func (s *Server) moveFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := r.PathValue("slug")
-	if !s.lockGuard(w, r, slug, req.From) || !s.lockGuard(w, r, slug, req.To) {
+	// both ends: the locks inside the folder do not travel with it, and what
+	// arrives under a lock must be allowed there (SEC-15)
+	if !s.lockGuardTree(w, r, slug, req.From) || !s.lockGuardTree(w, r, slug, req.To) {
 		return
 	}
 
@@ -150,7 +152,7 @@ func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, r.PathValue("slug"), rel) {
+	if !s.lockGuardTree(w, r, r.PathValue("slug"), rel) {
 		return
 	}
 

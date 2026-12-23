@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -108,10 +109,13 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "job create failed"})
 		return
 	}
-	includeHistory := r.URL.Query().Get("include_history") != "false"
+	// What the request may read is decided now, on its own sessions: the build
+	// outlives this request. The count of what was left out is kept with the job.
+	plan := s.planExport(r, nb, wantsHistory(r))
+	s.writeExportReport(dir, plan)
 	// The build outlives this request: keep its id for the traces, not
 	// its cancellation.
-	go s.runExportJob(context.WithoutCancel(r.Context()), nb, dir, includeHistory)
+	go s.runExportJob(context.WithoutCancel(r.Context()), nb, dir, plan.includeHistory, plan.skip)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": "building"})
 }
@@ -119,14 +123,14 @@ func (s *Server) createExportJob(w http.ResponseWriter, r *http.Request) {
 // runExportJob builds the archive into dir in the background. It always
 // writes to the ".part" name first and renames into place on success, so
 // a status check never observes a half-written archive as "done".
-func (s *Server) runExportJob(ctx context.Context, nb *notebooks.Notebook, dir string, includeHistory bool) {
+func (s *Server) runExportJob(ctx context.Context, nb *notebooks.Notebook, dir string, includeHistory bool, skip map[string]bool) {
 	partPath := filepath.Join(dir, exportPartName)
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		s.failExportJob(dir, err)
 		return
 	}
-	buildErr := s.buildExportArchive(ctx, nb, f, includeHistory)
+	buildErr := s.buildExportArchive(ctx, nb, f, includeHistory, skip)
 	closeErr := f.Close()
 	if buildErr == nil {
 		buildErr = closeErr
@@ -157,12 +161,39 @@ type exportJobState struct {
 	Status string `json:"status"` // "building" | "done" | "error" | "not_found"
 	Size   int64  `json:"size,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Skipped counts the notes left out because a content lock covers them, and
+	// HistoryOmitted says the git history was left out for the same reason
+	// (SEC-16). Never a path.
+	Skipped        int  `json:"skipped,omitempty"`
+	HistoryOmitted bool `json:"historyOmitted,omitempty"`
+}
+
+const exportReportName = "report.json"
+
+// writeExportReport keeps what the plan left out next to the job's files, so
+// the status answer can say so. A failure is logged: the export itself is fine.
+func (s *Server) writeExportReport(dir string, p exportPlan) {
+	b, _ := json.Marshal(exportJobState{Skipped: len(p.skip), HistoryOmitted: p.historyOmitted})
+	if err := os.WriteFile(filepath.Join(dir, exportReportName), b, 0o600); err != nil {
+		s.log.Warn("export job: report not written", "dir", dir, "err", err)
+	}
 }
 
 // readExportJobStatus derives job state from the files present in dir —
 // no separate metadata file to drift from what actually happened, same
 // "files are truth" reasoning as the rest of the notebook's derived state.
 func readExportJobStatus(dir string) exportJobState {
+	info := readExportJobPhase(dir)
+	if b, err := os.ReadFile(filepath.Join(dir, exportReportName)); err == nil && info.Status != "not_found" {
+		var rep exportJobState
+		if json.Unmarshal(b, &rep) == nil {
+			info.Skipped, info.HistoryOmitted = rep.Skipped, rep.HistoryOmitted
+		}
+	}
+	return info
+}
+
+func readExportJobPhase(dir string) exportJobState {
 	if fi, err := os.Stat(filepath.Join(dir, exportArchiveName)); err == nil {
 		return exportJobState{Status: "done", Size: fi.Size()}
 	}

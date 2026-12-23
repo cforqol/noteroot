@@ -147,11 +147,19 @@ func readSmall(ctx context.Context, st objstore.Store, key string) (string, erro
 }
 
 // localHasNotes reports whether the notebook's vault holds any file other
-// than hidden bookkeeping (the git directory, the opaque manifest).
+// than hidden bookkeeping (the git directory, the opaque manifest). A vault
+// that cannot be read counts as having notes: the callers (the fresh-install
+// rule, the attach check) must fail closed, never call unknown "empty".
 func localHasNotes(nb *notebooks.Notebook) bool {
 	found := false
 	_ = filepath.WalkDir(nb.Layout.Vault(), func(p string, d fs.DirEntry, err error) error {
-		if err != nil || found {
+		if found {
+			return nil
+		}
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				found = true
+			}
 			return nil
 		}
 		if strings.HasPrefix(d.Name(), ".") && p != nb.Layout.Vault() {

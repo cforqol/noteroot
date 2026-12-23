@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -77,7 +78,7 @@ func etagOf(src []byte) string {
 // nil when no link data is available; wikilinks then render as visible
 // dead spans, never as literal [[brackets]] and never silently dropped.
 var renderNote = func(src []byte, resolve func(string) (string, bool)) ([]byte, error) {
-	return markdown.New().RenderWithResolver(src, resolve)
+	return markdown.New().RenderWith(src, markdown.Options{Resolve: resolve, SourceLines: true})
 }
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +102,12 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "walk failed"})
 		return
 	}
-	if s.markLockedTree(r, slug, t) {
+	reveals, ok := s.markLockedTree(r, slug, t)
+	if !ok {
+		s.lockStateUnavailable(w, slug, "tree")
+		return
+	}
+	if reveals {
 		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
 	}
 	// Opening a notebook loads its tree first: start the index build now.
@@ -117,32 +123,40 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 // inside. Note existence (the node itself) stays visible.
 //
 // It reports whether the tree it leaves behind shows the inside of a
-// folder or notebook lock this request has opened.
-func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) (reveals bool) {
+// folder or notebook lock this request has opened, and ok=false when the lock
+// state could not be read: the tree is then not served (fail closed).
+func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) (reveals, ok bool) {
 	ls, ok := s.openLockState(r, slug)
 	if !ok {
-		return false
+		return false, false
 	}
 	defer ls.close()
 	// A notebook-wide lock hides the whole tree: keep the root so the
 	// client knows the notebook exists and is locked, but reveal nothing.
-	if blocked, err := lockBlocked(ls, r, ""); err == nil && blocked {
+	blocked, err := lockBlocked(ls, r, "")
+	if err != nil {
+		return false, false
+	}
+	if blocked {
 		root.Locked = true
 		root.Children = nil
-		return false
+		return false, true
 	}
 	reveals = ls.revealsLockedTree(r)
+	failed := false
 	var walk func(n *vault.Node)
 	walk = func(n *vault.Node) {
 		keep := n.Children[:0]
 		for _, c := range n.Children {
-			childPath := c.Path
+			// a folder is looked up in its folder form, so a lock on the
+			// folder itself covers it (SEC-13: canonPath never adds the slash)
+			blocked := lockBlocked
 			if c.IsDir {
-				childPath += "/"
+				blocked = lockBlockedDir
 			}
-			locked, err := lockBlocked(ls, r, childPath)
+			locked, err := blocked(ls, r, c.Path)
 			if err != nil {
-				keep = append(keep, c)
+				failed = true
 				continue
 			}
 			if locked {
@@ -159,12 +173,21 @@ func (s *Server) markLockedTree(r *http.Request, slug string, root *vault.Node) 
 		n.Children = keep
 	}
 	walk(root)
-	return reveals
+	return reveals, !failed
 }
 
 // lockBlocked reports whether target is behind an unopened lock.
 func lockBlocked(ls *lockState, r *http.Request, target string) (bool, error) {
 	allowed, err := ls.allows(r, target)
+	if err != nil {
+		return false, err
+	}
+	return !allowed, nil
+}
+
+// lockBlockedDir is lockBlocked for a folder this server lists itself.
+func lockBlockedDir(ls *lockState, r *http.Request, dir string) (bool, error) {
+	allowed, err := ls.allowsDir(r, dir)
 	if err != nil {
 		return false, err
 	}
@@ -179,7 +202,7 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := r.URL.Query().Get("path")
-	if !s.lockGuard(w, r, slug, rel) {
+	if !s.lockGuard(w, r, slug, rel) || !s.commentGuard(w, r, slug, v, rel) {
 		return
 	}
 
@@ -222,13 +245,22 @@ func (s *Server) note(w http.ResponseWriter, r *http.Request) {
 			if uerr := h.RefreshNote(r.Context(), v, rel); uerr != nil {
 				s.log.Error("index update failed", "notebook", slug, "err", uerr)
 			}
+			// the panels name notes by path and title: a comment hidden
+			// from this request must not show up in them (#363), nor a note
+			// behind a lock it has not opened (SEC-17). The links in the
+			// text still resolve to a locked note: the click meets its lock.
+			comments := s.lazyCommentHider(r, nb, v)
+			readable := s.lazyReadHider(r, nb, v)
 			if back, berr := idx.Backlinks(r.Context(), rel); berr == nil {
-				resp["backlinks"] = back
+				resp["backlinks"] = slices.DeleteFunc(back, func(l index.Link) bool { return readable.hide(l.Path) })
 			}
 			if out, oerr := idx.Outgoing(r.Context(), rel); oerr == nil {
-				resp["outgoing"] = out
+				out = slices.DeleteFunc(out, func(l index.Link) bool { return comments.hide(l.Path) })
 				resolve = outgoingResolver(slug, out)
+				resp["outgoing"] = slices.DeleteFunc(slices.Clone(out), func(l index.Link) bool { return readable.hide(l.Path) })
 			}
+			comments.close()
+			readable.close()
 			_ = h.Close()
 		}
 	}
@@ -276,7 +308,7 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 	}
 	slug := r.PathValue("slug")
 	rel := r.URL.Query().Get("path")
-	if !s.lockGuard(w, r, slug, rel) {
+	if !s.lockGuard(w, r, slug, rel) || !s.commentGuard(w, r, slug, v, rel) {
 		return
 	}
 	src, err := v.Read(rel)
@@ -440,7 +472,7 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) {
+	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 
@@ -516,7 +548,7 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "diff is not available for encrypted notebooks"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) {
+	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 

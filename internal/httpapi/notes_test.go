@@ -758,10 +758,9 @@ func TestNote_panelDataConsistency(t *testing.T) {
 func TestNote_indexUnavailableStillRenders(t *testing.T) {
 	reg := notesFixture(t, map[string]string{"n.md": "see [[x]] and more\n"})
 	nb, _ := reg.Get("work")
-	// Block the app dir so index.Open fails: opening the note must not.
-	if err := os.WriteFile(nb.Layout.App(), []byte("blocker"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// Block index.db so index.Open fails: opening the note must not. The lock
+	// state (state.db) stays readable: a failure of that one answers 503.
+	blockIndexDB(t, nb)
 	srv := newTestServer(t, config.AuthNone, reg)
 	rec := get(t, srv, notePath("n.md"), nil)
 	if rec.Code != http.StatusOK {

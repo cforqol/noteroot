@@ -142,8 +142,8 @@ describe('unsynced work', () => {
 
   test('counts per notebook, per folder and overall', async () => {
     await seed();
-    expect(await unsyncedIn(store, 'work')).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 0, total: 4 });
-    expect(await unsyncedIn(store, 'work', 'dir')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 0, total: 2 });
+    expect(await unsyncedIn(store, 'work')).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 0, blobs: 0, total: 4 });
+    expect(await unsyncedIn(store, 'work', 'dir')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 0, blobs: 0, total: 2 });
     expect(await unsyncedIn(store, 'work', 'dir/nope')).toMatchObject({ total: 0 });
     expect(await unsyncedAll(store)).toMatchObject({ dirtyNotes: 3, outbox: 3, total: 6 });
   });

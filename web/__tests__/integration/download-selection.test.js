@@ -24,10 +24,13 @@ function buildTree() {
   };
 }
 
+// response headers the next answers carry (the lock headers of an export)
+let extraHeaders = {};
 const respond = (status, body, isBlob = false) => ({
   ok: status >= 200 && status < 300,
   status,
   statusText: String(status),
+  headers: { get: (k) => extraHeaders[k] ?? null },
   json: async () => body,
   text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
   blob: async () => (isBlob ? body : new Blob([typeof body === 'string' ? body : JSON.stringify(body)])),
@@ -44,6 +47,9 @@ async function fakeFetch(url, init = {}) {
   if (u.pathname === '/n/nb/export/selection') {
     return respond(200, new Blob(['zip-bytes']), true);
   }
+  if (u.pathname === '/n/nb/folder' && method === 'DELETE') return respond(423, { error: 'locked', path: 'dir/c.md' });
+  if (u.pathname === '/n/nb/export/jobs' && method === 'POST') return respond(202, { id: 'j1' });
+  if (u.pathname === '/n/nb/export/jobs/j1') return respond(200, { status: 'done', size: 3, skipped: 2, historyOmitted: true });
   return respond(200, {});
 }
 
@@ -111,6 +117,43 @@ describe('sidebar download (#85)', () => {
     expect(items).toEqual(['Download', 'Download with attachments']);
     qa('.ctx-menu .ctx-item').find((b) => b.textContent === 'Download with attachments').click();
     await until(() => requests.some((r) => r.includes('attachments=1')), 'attachments export requested');
+  });
+
+  test('a download tells how many notes a closed lock left out, and the history', async () => {
+    expect($('multi-bar').hidden).toBe(false); // a.md and b.md are still selected
+    extraHeaders = { 'X-Noteroot-Export-Skipped': '3', 'X-Noteroot-Export-History': 'omitted' };
+    try {
+      createdURLs.length = 0;
+      $('multi-download').click();
+      await until(() => $('toast').textContent.includes('left out'), 'left-out notice');
+      expect($('toast').textContent).toBe(
+        'Downloaded 2 items. 3 notes behind a closed lock were left out; the git history was left out.');
+      expect($('toast').className).toBe('toast');
+    } finally { extraHeaders = {}; }
+    $('toast').textContent = '';
+    $('multi-download').click();
+    await until(() => $('toast').textContent === 'Downloaded 2 items.', 'plain toast');
+  });
+
+  test('the notebook export tells what a closed lock left out', async () => {
+    $('toast').textContent = '';
+    $('export-notebook').click();
+    await until(() => $('toast').textContent.startsWith('Export ready'), 'export toast');
+    expect($('toast').textContent).toBe(
+      'Export ready, download starting. 2 notes behind a closed lock were left out; the git history was left out.');
+  });
+
+  test('a folder delete refused for a content lock says to unlock it first', async () => {
+    node('dir').closest('.row').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    await until(() => q('.ctx-menu'), 'folder context menu');
+    const del = qa('.ctx-menu .ctx-item').find((b) => /^Delete/.test(b.textContent));
+    expect(del).toBeTruthy();
+    del.click();
+    await until(() => document.querySelector('dialog, .modal-content, [role=dialog]'), 'confirm dialog');
+    qa('button').find((b) => b.textContent === 'Delete' && b.closest('[role=dialog], .modal-content, dialog')).click();
+    await until(() => $('toast').textContent.includes('unlock it first'), 'locked message');
+    expect($('toast').textContent).toBe('This folder or a note in it is locked: unlock it first.');
+    expect($('toast').className).toBe('toast error');
   });
 
   test('clearing the selection hides the multi-bar again', () => {

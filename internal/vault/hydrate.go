@@ -2,6 +2,7 @@ package vault
 
 import (
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
@@ -30,6 +31,14 @@ type HydrateResult struct {
 }
 
 var opaqueObject = regexp.MustCompile(`^([0-9a-f]{2})/([0-9a-f]{32})$`)
+
+// IsOpaqueObject reports whether rel, a vault-relative path, is the file of a
+// note of the opaque layout: <ab>/<id> with id starting with ab. It is the
+// shape Hydrate restores; whoever copies a vault by file must use the same one.
+func IsOpaqueObject(rel string) bool {
+	m := opaqueObject.FindStringSubmatch(rel)
+	return m != nil && strings.HasPrefix(m[2], m[1])
+}
 
 // cacheWrite stores fetched bytes in the cache atomically: a temp file in
 // the target directory, then a rename. No failure leaves a partial file that
@@ -111,7 +120,7 @@ func (v *Vault) Hydrate() (HydrateResult, error) {
 			report(slog.LevelWarn, "vault: hydrate skipped an object with an unusable key")
 			return nil
 		}
-		if m := opaqueObject.FindStringSubmatch(rel); m != nil && strings.HasPrefix(m[2], m[1]) {
+		if IsOpaqueObject(rel) {
 			res.Opaque = true
 			// The layout is marked before the first object lands, so a run that
 			// stops halfway still leaves an opaque notebook, never a plain
@@ -173,15 +182,42 @@ func (v *Vault) Hydrate() (HydrateResult, error) {
 
 // markOpaque records the opaque layout with an empty manifest, which the next
 // unlock replaces by an index rebuilt from the sealed headers.
+//
+// It never follows a link: whatever already sits at the manifest's name (a
+// dangling or live symlink, a folder) is an error, and the empty file goes in
+// through a temp file and a rename, which replaces a name and never writes
+// through it.
 func markOpaque(root string) error {
-	if IsOpaque(root) {
+	manifest := filepath.Join(root, ManifestFile)
+	switch fi, err := os.Lstat(manifest); {
+	case err == nil && fi.Mode().IsRegular():
 		return nil
+	case err == nil:
+		return errManifestNotFile
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(root, ManifestFile), nil, 0o600)
+	tmp := manifest + ".tmp"
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, manifest); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
+
+var errManifestNotFile = errors.New("vault: the manifest is not a plain file")
 
 // Hydrate fills the trash directory from the store: every entry and its
 // record that the directory lacks.
@@ -332,3 +368,12 @@ func (t *Trash) WarmFromRemote() error {
 func unusable(err error) bool {
 	return err != nil && !errors.Is(err, crypt.ErrLocked) && !os.IsNotExist(err)
 }
+
+// LocalRel is localRel for a copy that is not a hydration (the move back to
+// disk, #359): the vault-relative path a note key stands for, or false when
+// the key could name anything but a clean path inside the vault.
+func LocalRel(keyRel string) (string, bool) { return localRel(keyRel) }
+
+// MarkOpaque records the opaque layout in a vault root that has none yet, as
+// Hydrate does before the first sealed object lands.
+func MarkOpaque(root string) error { return markOpaque(root) }

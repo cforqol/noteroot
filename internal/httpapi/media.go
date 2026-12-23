@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"noteroot/internal/resources"
 )
 
 // mediaEmbedSize is the fixed player size for embedded video
@@ -66,7 +68,7 @@ func embedMedia(html []byte, slug string, mimeBySHA map[string]string) []byte {
 			return []byte(fmt.Sprintf(
 				`<video controls preload="metadata" width="%d" height="%d" poster="%s/poster" src="%s"><a href="%s">%s</a></video>`,
 				mediaEmbedWidth, mediaEmbedHeight, url, url, url, label))
-		case strings.HasPrefix(mime, "audio/"):
+		case isEmbeddableAudio(mime):
 			return []byte(fmt.Sprintf(
 				`<audio controls preload="metadata" src="%s"><a href="%s">%s</a></audio>`,
 				url, url, label))
@@ -83,6 +85,17 @@ func embedMedia(html []byte, slug string, mimeBySHA map[string]string) []byte {
 			return m
 		}
 	})
+}
+
+// isEmbeddableAudio is true only for allowlisted audio types: any other
+// audio/* string stays a plain download link.
+func isEmbeddableAudio(mime string) bool {
+	base, ok := resources.BaseMIME(mime)
+	if !ok {
+		return false
+	}
+	_, ok = resources.AudioKind(base)
+	return ok
 }
 
 // mediaMimeMap reports which of the resource shas referenced in html

@@ -36,18 +36,18 @@ beforeEach(() => {
 describe('schema', () => {
   test('an empty database gets the current schema and readable stores', async () => {
     const s = await open();
-    expect(await s.schemaVersion()).toBe(2);
+    expect(await s.schemaVersion()).toBe(3);
     expect(await s.listOutbox()).toEqual([]);
     expect(await s.listNotes('work')).toEqual([]);
     s.close();
   });
 
   test('an older database upgrades in place and keeps its records', async () => {
-    const v3 = { ...MIGRATIONS, 3(db, tx) { tx.objectStore('notes').createIndex('extra', 'updatedAt'); } };
+    const v4 = { ...MIGRATIONS, 4(db, tx) { tx.objectStore('notes').createIndex('extra', 'updatedAt'); } };
     const a = await open();
     await a.putNote('work', 'a.md', { content: 'one', dirty: true });
     a.close();
-    const b = await open({ schema: { version: 3, migrations: v3 } });
+    const b = await open({ schema: { version: 4, migrations: v4 } });
     expect((await b.getNote('work', 'a.md')).content).toBe('one');
     b.close();
   });
@@ -58,8 +58,8 @@ describe('schema', () => {
   });
 
   test('an older code version against a newer schema is unavailable', async () => {
-    const v3 = { ...MIGRATIONS, 3() {} };
-    (await open({ schema: { version: 3, migrations: v3 } })).close();
+    const v4 = { ...MIGRATIONS, 4() {} };
+    (await open({ schema: { version: 4, migrations: v4 } })).close();
     await expect(open()).rejects.toMatchObject({ kind: 'newer_schema' });
   });
 
@@ -88,7 +88,7 @@ describe('schema', () => {
 
   test('tryOpenOfflineStore opens normally and degrades to null when the crash pad cannot be imported', async () => {
     const s = await tryOpenOfflineStore({ indexedDB: idb, storage: memStorage(), log: quiet });
-    expect(await s.schemaVersion()).toBe(2);
+    expect(await s.schemaVersion()).toBe(3);
     s.close();
     const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
     const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
@@ -450,8 +450,8 @@ describe('defaults', () => {
 
   test('the version change of another tab closes this connection', async () => {
     const s = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet });
-    const v3 = { ...MIGRATIONS, 3() {} };
-    const t = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 3, migrations: v3 } });
+    const v4 = { ...MIGRATIONS, 4() {} };
+    const t = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 4, migrations: v4 } });
     await expect(s.listOutbox()).rejects.toBeInstanceOf(OfflineStoreUnavailableError);
     t.close();
   });
@@ -555,9 +555,9 @@ describe('countUnsynced and clear (#158)', () => {
   test('counts dirty copies, queued operations and conflicts, per notebook or overall', async () => {
     const s = await open();
     await seed(s);
-    expect(await s.countUnsynced('work')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 1 });
-    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 2 });
-    expect(await s.countUnsynced('nope')).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0 });
+    expect(await s.countUnsynced('work')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 1, blobs: 0 });
+    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 2, blobs: 0 });
+    expect(await s.countUnsynced('nope')).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0, blobs: 0 });
   });
 
   test('clear(slug) removes one notebook everywhere and leaves the others', async () => {
@@ -565,19 +565,19 @@ describe('countUnsynced and clear (#158)', () => {
     await seed(s);
     await s.clear('work');
     expect(await s.listNotes('work')).toEqual([]);
-    expect(await s.countUnsynced('work')).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0 });
+    expect(await s.countUnsynced('work')).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0, blobs: 0 });
     expect(await s.listNotes('home')).toHaveLength(2);
     expect((await s.listOutbox()).map((o) => o.slug)).toEqual(['home']);
-    expect(await s.countUnsynced('home')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 1 });
+    expect(await s.countUnsynced('home')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 1, blobs: 0 });
   });
 
   test('clear() with no slug empties every store but keeps the schema version', async () => {
     const s = await open();
     await seed(s);
     await s.clear();
-    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0 });
+    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0, blobs: 0 });
     expect(await s.listNotes('home')).toEqual([]);
-    expect(await s.schemaVersion()).toBe(2);
+    expect(await s.schemaVersion()).toBe(3);
   });
 
   test('clearing an empty notebook is a no-op', async () => {
@@ -730,7 +730,7 @@ describe('owner of the local data (#153)', () => {
     expect(await s.getOwner()).toBe('alice');
     await s.clear();
     expect(await s.getOwner()).toBeNull();
-    expect(await s.schemaVersion()).toBe(2);
+    expect(await s.schemaVersion()).toBe(3);
   });
 
   test('a rotated operation id is stored (the unique index sees the new one only)', async () => {
@@ -763,7 +763,7 @@ describe('claimAccount (#153 QA-2.1)', () => {
     expect(await s.claimAccount('bob')).toBe('replaced');
     expect(await s.getOwner()).toBe('bob');
     expect(await s.listNotes('work')).toEqual([]);
-    expect(await s.schemaVersion()).toBe(2);
+    expect(await s.schemaVersion()).toBe(3);
   });
 
   test('a dirty copy or a conflict also counts as unsynced work', async () => {
@@ -785,7 +785,7 @@ describe('claimAccount is atomic (#153 QA-3.2)', () => {
     try {
       expect(await s.claimAccount('bob')).toBe('replaced');
       expect(spy).toHaveBeenCalledTimes(1);
-      expect(spy.mock.calls[0][0].slice().sort()).toEqual(['conflicts', 'meta', 'notes', 'outbox', 'tree']);
+      expect(spy.mock.calls[0][0].slice().sort()).toEqual(['blobs', 'conflicts', 'meta', 'notes', 'outbox', 'tree']);
       expect(spy.mock.calls[0][1]).toBe('readwrite');
     } finally {
       spy.mockRestore();
@@ -818,7 +818,7 @@ describe('claimAccount is atomic (#153 QA-3.2)', () => {
     await tab1.setOwner('alice');
     await tab2.enqueue({ type: 'update', slug: 'work', path: 'e.md' }, { note: { path: 'e.md', fields: { content: 'edit', dirty: true } } });
     expect(await tab1.claimAccount('bob')).toBe('foreign');
-    expect(await tab1.countUnsynced()).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 0 });
+    expect(await tab1.countUnsynced()).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 0, blobs: 0 });
     expect(await tab1.getOwner()).toBe('alice');
     tab1.close();
     tab2.close();
@@ -1359,7 +1359,7 @@ describe('tree data, usage and clearClean (#156)', () => {
     expect(await s.listNotes('work')).toHaveLength(1);
     expect((await s.listNotes('work'))[0].dirty).toBe(true);
     expect(await s.getTreeData('work')).toBeNull();
-    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 2 });
+    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 2, blobs: 0 });
     expect(await s.clearClean()).toBe(0);
     s.close();
   });
@@ -1374,7 +1374,7 @@ describe('schema 2 keeps the code from before encryption out (#158)', () => {
     expect(await old.schemaVersion()).toBe(1);
     old.close();
     const now = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet });
-    expect(await now.schemaVersion()).toBe(2);
+    expect(await now.schemaVersion()).toBe(3);
     expect((await now.getNote('work', 'a.md')).content).toBe('kept');
     now.close();
     await expect(openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 1, migrations: v1 } })).rejects.toMatchObject({ kind: 'newer_schema' });

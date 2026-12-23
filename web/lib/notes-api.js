@@ -11,8 +11,9 @@
 import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
 import { observeResponse } from './offline-policy.js';
 import {
-  queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft, getLocalCopy, rememberTree, readLocalTree,
+  queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft, getLocalCopy, rememberTree, readLocalTree, holdsDeviceImage, notifyImageHeld,
 } from './offline-writes.js';
+import { findTokens } from './offline-attach.js';
 import {
   queueCreateNote, queueCreateFolder, queueMoveNote, queueMoveFolder, queueDeleteNote, queueDeleteFolder, overlayTree, mayHaveQueuedChanges,
 } from './offline-structure.js';
@@ -228,6 +229,18 @@ export async function listTags(slug, f, { onProgress, cancelled, sleep = (ms) =>
 }
 
 /**
+ * The comment notes of a notebook (#363): [{path, id, title, linkedFrom, orphan}]. Polls the
+ * server's 202 build answer like listTags.
+ */
+export async function listComments(slug, f, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (;;) {
+    const data = await request('GET', `/n/${enc(slug)}/comments`, {}, f);
+    if (!data?.building) return data?.comments || [];
+    await sleep(TAGS_POLL_MS);
+  }
+}
+
+/**
  * Near-duplicate report: {distance, groups: [{size, notes: [{path, title,
  * distance}]}]} (#262). Like listTags it polls the server's 202 build
  * answer, handing each progress body to `onProgress`; when `cancelled()`
@@ -394,8 +407,32 @@ export function replayCreate(slug, path, content, { idempotencyKey }, f) {
  * never queued, and an excluded notebook is refused with an explanation.
  * `queueOffline: false` opts a background write out of queueing: it then
  * fails offline like any other mutation.
+ *
+ * A text that holds the `nr-upload:` placeholder of an image waiting on this
+ * device (#157) is never sent from here, online or not: it is queued like an
+ * offline edit and the sync engine sends it with the final link once the image
+ * is up. A write that cannot be queued is refused instead.
  */
-export function saveNote(slug, path, content, { baseSha = null, createOnly = false, force = false, queueOffline = true } = {}, f) {
+export function saveNote(slug, path, content, opts = {}, f) {
+  if (!findTokens(content).length) return sendNote(slug, path, content, opts, f);
+  return holdsDeviceImage(slug, content).then((held) => {
+    if (!held) return sendNote(slug, path, content, opts, f);
+    const { baseSha = null, createOnly = false, force = false, queueOffline = true } = opts;
+    if (createOnly || force || !queueOffline) throw new OfflineError(IMAGE_WAITING_MESSAGE);
+    return queueUpdate(slug, path, content, baseSha).then(announceHeld);
+  });
+}
+
+// The held text waits for the sync engine, which would otherwise only meet it at its next run.
+function announceHeld(queued) {
+  notifyImageHeld();
+  return queued;
+}
+
+/** Shown where a write that cannot be queued holds an image that is not uploaded yet. */
+export const IMAGE_WAITING_MESSAGE = 'This note holds an image that is still waiting to upload from this device. Try again once it has been sent.';
+
+function sendNote(slug, path, content, { baseSha = null, createOnly = false, force = false, queueOffline = true }, f) {
   const headers = saveHeaders({ baseSha, createOnly });
   const q = force ? '&force=1' : '';
   const queueable = !createOnly && !force && queueOffline;
@@ -441,8 +478,21 @@ function sendOrQueue(queueOffline, queue, send) {
  * Create a note; fails with 412 when the path already exists. Offline it is
  * queued as a create (`{queued: true, path, sha: null, tempId}`): the note
  * exists here, as an unsynced one, until the server has it.
+ *
+ * Like {@link saveNote}, a text that holds the `nr-upload:` placeholder of an
+ * image waiting on this device (#157) is never sent from here: it is queued as a
+ * create for the sync engine, or refused when it cannot be queued.
  */
-export function createNote(slug, path, content, f, { queueOffline = true } = {}) {
+export function createNote(slug, path, content, f, opts = {}) {
+  if (!findTokens(content).length) return sendCreate(slug, path, content, f, opts);
+  return holdsDeviceImage(slug, content).then((held) => {
+    if (!held) return sendCreate(slug, path, content, f, opts);
+    if (opts.queueOffline === false) throw new OfflineError(IMAGE_WAITING_MESSAGE);
+    return queueCreateNote(slug, path, content).then(announceHeld);
+  });
+}
+
+function sendCreate(slug, path, content, f, { queueOffline = true } = {}) {
   return sendOrQueue(queueOffline, () => queueCreateNote(slug, path, content), (onNetworkError) => request('PUT', notePutUrl(slug, path), {
     body: content, headers: saveHeaders({ createOnly: true }), onNetworkError,
   }, f));
@@ -652,10 +702,44 @@ export function purgeTrash(slug, { all = false } = {}, f) {
   return request('POST', `/n/${enc(slug)}/trash/purge${q}`, { headers: JSON_TYPE }, f);
 }
 
-/** The whole notebook (notes + notebook.toml) as a .tar.gz Blob. */
-export async function exportNotebook(slug, f = globalThis.fetch) {
+/**
+ * What a streamed export left out because of a content lock the request has not
+ * opened, from the response headers: {skipped, historyOmitted}. A count only; the
+ * server never names a skipped note.
+ */
+export function exportLeftOut(r) {
+  const h = r.headers;
+  const n = Number.parseInt(h?.get?.('X-Noteroot-Export-Skipped'), 10);
+  return {
+    skipped: Number.isFinite(n) && n > 0 ? n : 0,
+    historyOmitted: h?.get?.('X-Noteroot-Export-History') === 'omitted',
+  };
+}
+
+/**
+ * The sentence for what an export left out ("" when it left nothing out), shared
+ * by the streamed exports and the export job: "3 notes behind a closed lock were
+ * left out; the git history was left out".
+ */
+export function exportLeftOutMessage({ skipped = 0, historyOmitted = false } = {}) {
+  const parts = [];
+  if (skipped > 0) {
+    parts.push(skipped === 1
+      ? '1 note behind a closed lock was left out'
+      : `${skipped} notes behind a closed lock were left out`);
+  }
+  if (historyOmitted) parts.push('the git history was left out');
+  return parts.join('; ');
+}
+
+/**
+ * The whole notebook (notes + notebook.toml) as a .tar.gz Blob. `onLeftOut`, when
+ * given, is called with {skipped, historyOmitted} before the blob is returned.
+ */
+export async function exportNotebook(slug, f = globalThis.fetch, { onLeftOut } = {}) {
   const r = await f(`/n/${enc(slug)}/export`);
   if (!r.ok) throw await failure(r);
+  if (onLeftOut) onLeftOut(exportLeftOut(r));
   return r.blob();
 }
 
@@ -665,12 +749,13 @@ export async function exportNotebook(slug, f = globalThis.fetch) {
  * every note beneath them. `attachments` adds every referenced resource
  * blob, deduplicated across the selection.
  */
-export async function exportSelection(slug, paths, { attachments = false } = {}, f = globalThis.fetch) {
+export async function exportSelection(slug, paths, { attachments = false, onLeftOut } = {}, f = globalThis.fetch) {
   const q = new URLSearchParams();
   for (const p of paths) q.append('path', p);
   if (attachments) q.set('attachments', '1');
   const r = await f(`/n/${enc(slug)}/export/selection?${q.toString()}`);
   if (!r.ok) throw await failure(r);
+  if (onLeftOut) onLeftOut(exportLeftOut(r));
   return r.blob();
 }
 
@@ -701,7 +786,7 @@ export function createExportJob(slug, f) {
   return request('POST', `/n/${enc(slug)}/export/jobs`, { headers: JSON_TYPE }, f);
 }
 
-/** One export job's state: {status, size?, error?}. */
+/** One export job's state: {status, size?, error?, skipped?, historyOmitted?}. */
 export function exportJobStatus(slug, id, f) {
   return request('GET', `/n/${enc(slug)}/export/jobs/${enc(id)}`, {}, f);
 }
@@ -726,7 +811,9 @@ async function pollExportJob(slug, id, f, intervalMs) {
 }
 
 /**
- * Build a notebook export and resolve once it is ready: {id, url, size}.
+ * Build a notebook export and resolve once it is ready: {id, url, size,
+ * skipped, historyOmitted} (what a closed content lock kept out, see
+ * exportLeftOutMessage).
  * `url` is a direct link the caller can hand to the browser (anchor
  * click, `window.open`, drop into a download manager) to stream the
  * finished archive without ever holding it in page memory.
@@ -734,7 +821,13 @@ async function pollExportJob(slug, id, f, intervalMs) {
 export async function exportNotebookReady(slug, f = globalThis.fetch, { intervalMs = 300 } = {}) {
   const created = await createExportJob(slug, f);
   const info = await pollExportJob(slug, created.id, f, intervalMs);
-  return { id: created.id, url: exportJobDownloadUrl(slug, created.id), size: info.size };
+  return {
+    id: created.id,
+    url: exportJobDownloadUrl(slug, created.id),
+    size: info.size,
+    skipped: info.skipped || 0,
+    historyOmitted: info.historyOmitted === true,
+  };
 }
 
 /** Start a resumable import upload session: {id, offset: 0}. */

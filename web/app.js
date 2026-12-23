@@ -75,6 +75,7 @@ import {
   checkStorageChange, confirmStorageChange, readStorageChange, cancelStorageChange,
   renderChangeOptions,
 } from '/lib/storage-change.js';
+import { createStoragePanel, askToMove } from '/lib/storage-local.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -84,20 +85,22 @@ import {
 import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachments.js';
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
-import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, purgeOfflineNotebook, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
+import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, deleteOfflineCaches, purgeOfflineNotebook, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import {
   excludeScope, releaseScope, resetExclusions, onExclusionChange, listExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
   isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
 } from '/lib/offline-policy.js';
 import {
   configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError, STORE_RETRY_MS,
+  prepareQueue, discardHeldTokens,
 } from '/lib/offline-writes.js';
+import { queueImage, resolveTokens, followResolved } from '/lib/offline-attach.js';
 import { padPolicy, retryVerify } from '/lib/pad-policy.js';
 import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { startSessionSync } from '/lib/session-sync.js';
-import { createSyncEngine } from '/lib/sync-engine.js';
+import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT } from '/lib/sync-engine.js';
 import { createConflictApi } from '/lib/conflicts.js';
 import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
 import { createSyncPanel } from '/lib/sync-panel.js';
@@ -115,7 +118,17 @@ import { fetchSession, signIn, signOut, createAuthFetch, makeLoginGate } from '/
 import { createExpiryCleanup } from '/lib/expiry.js';
 import { createAutoscroll } from '/lib/autoscroll.js';
 import { createD2Renderer } from '/lib/d2-diagrams.js';
-import { createDeviceCodec } from '/lib/device-codec.js';
+import { createHighlighter } from '/lib/highlight-ui.js';
+import { createCommentUi, decorateComments, registerCommentActions } from '/lib/comment-ui.js';
+import { renderCommentsList, summarizeComments, splitCommentLinks } from '/lib/comments-view.js';
+import { isCommentPath, withoutCommentFolders } from '/lib/comment.js';
+import { createPdfPane } from '/lib/pdf-pane-ui.js';
+import { createPdfPrefs } from '/lib/pdf-pane.js';
+import { drawDialog } from '/lib/drawing-ui.js';
+import { openRecorder } from '/lib/recorder-ui.js';
+import { recordingSupported, voiceNoteName, voiceNoteBody, voiceLabel } from '/lib/recorder.js';
+import { createKeyManager, LockedError, MIN_LENGTH as PASSPHRASE_MIN } from '/lib/passphrase-lock.js';
+import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createInstaller } from '/lib/install.js';
 import {
@@ -263,20 +276,105 @@ let localStoreHandle = null; // the opened store, once there is one
 let offlineProtection = "";
 let exclusionsKnown = () => {};
 const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
+// The key everything kept on this device is sealed with, shared by the offline
+// store, the crash pads and (through the key database) the worker's read cache:
+// the device key, or the key of the passphrase lock once it is typed in this tab
+// (#356, #357). A locked tab throws LockedError unless it may ask.
+const keyManager = createKeyManager({
+  askPassphrase: ({ wrong }) => askPassphrase(wrong),
+  local: { rekey: rekeyLocal, wipe: wipeLocal },
+  onChanged: () => lockChannel?.postMessage("changed"), // after the key records are final
+});
+const deviceCodec = (opts) => keyManager.codec(opts);
+
+async function askPassphrase(wrong) {
+  const v = await formDialog({
+    title: "Unlock the notes kept on this device",
+    message: wrong
+      ? "That passphrase is not right. Try again."
+      : "A passphrase protects the notes this browser keeps for offline use. Cancel to go on without them.",
+    fields: [{ name: "passphrase", label: "Passphrase", type: "password" }],
+    okLabel: "Unlock",
+    cancelLabel: "Not now",
+  });
+  return v ? v.passphrase : null;
+}
+
+const LOCK_CHANNEL = "noteroot-offline-lock";
+let lockChannel = null;
+try { lockChannel = new BroadcastChannel(LOCK_CHANNEL); } catch { /* no BroadcastChannel */ }
+
+/** Re-seal the local store and the pads from one key to another, and drop the read cache (#356). */
+async function rekeyLocal(from, to) {
+  await closeLocalStore();
+  const m = await import('/lib/offline-store.js');
+  // `to` may be a key made just now: it must not be taken for a lost one (dropUnreadable).
+  const target = await m.openOfflineStore({ codec: { ...to, keyCreated: false }, storage: null, log: { debug() {}, warn: (...a) => console.info("[offline-store]", ...a) } });
+  try {
+    // Other tabs may still write while this runs: go on until nothing is left behind,
+    // and refuse to finish (the old key stays, the switch resumes) when something is.
+    for (let pass = 1; ; pass += 1) {
+      const r = await target.rekey(from);
+      if (!r.skipped) break;
+      if (pass >= 5) throw new Error("the local notes kept changing while they were re-sealed");
+    }
+  } finally {
+    target.close();
+  }
+  await rekeyPads(window.localStorage, from, to); // a failure stops the switch with the old key still there
+  await deleteOfflineCaches(); // sealed under the old key; read again online
+}
+
+/** Forgotten passphrase: the local store, the pads and the read cache go (#356). */
+async function wipeLocal() {
+  await closeLocalStore();
+  await new Promise((resolve) => {
+    // Another tab's open connection closes itself on the version change, so a blocked delete finishes shortly.
+    const r = indexedDB.deleteDatabase("noteroot-offline");
+    r.onsuccess = r.onerror = () => resolve();
+  });
+  clearDrafts();
+  await deleteOfflineCaches();
+}
+
+/** Stop the replay and let go of the open store, so the next use opens it under the current key. */
+async function closeLocalStore() {
+  await syncEngine.stop();
+  const store = localStoreHandle;
+  localStorePromise = null;
+  localStoreHandle = null;
+  offlineProtection = "";
+  store?.close();
+}
+
+lockChannel?.addEventListener("message", () => {
+  // Another tab changed the lock: what this tab holds is sealed under a key that is gone.
+  keyManager.reset();
+  syncEngine.stop();
+  localStoreHandle?.close();
+  localStoreHandle = null;
+  localStorePromise = Promise.resolve(null);
+  toast("The offline lock was changed in another tab. Reload this page to use the notes kept on this device.", true);
+});
 function localStore() {
   localStorePromise ??= exclusionsReady
     .then(() => import('/lib/offline-store.js'))
     .then(async (m) => {
       let codec = null;
       try {
-        codec = await createDeviceCodec();
+        codec = await deviceCodec({ interactive: true });
       } catch (e) {
+        if (e instanceof LockedError) {
+          // Locked and not unlocked: nothing is kept or read here until the passphrase is typed (Settings > Offline).
+          offlineProtection = "locked";
+          return null;
+        }
         // Not a reason to fall back to a plain store: it could overwrite sealed records.
         console.warn("[offline] the offline store key could not be set up; editing offline is off", e?.name);
         offlineProtection = "plain-error";
         return null;
       }
-      offlineProtection = codec ? "encrypted" : (window.isSecureContext ? "plain-error" : "plain-insecure");
+      offlineProtection = codec ? (codec.protection === "passphrase" ? "passphrase" : "encrypted") : (window.isSecureContext ? "plain-error" : "plain-insecure");
       return m.tryOpenOfflineStore({
         codec: codec ?? undefined,
         accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
@@ -291,7 +389,8 @@ function localStore() {
     .then((store) => {
       // A failed open is not kept for good: it is forgotten after
       // STORE_RETRY_MS and the next call opens the store again (#326).
-      if (!store) setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
+      // A locked store is not retried by itself: the Unlock button asks again.
+      if (!store && offlineProtection !== "locked") setTimeout(() => { localStorePromise = null; }, STORE_RETRY_MS);
       else {
         localStoreHandle = store;
         if (store.unreadableRemoved) {
@@ -404,7 +503,8 @@ const conflictApi = createConflictApi({ getStore: localStore });
 const syncPanel = createSyncPanel({
   engine: syncEngine,
   conflicts: conflictApi,
-  createNote: (s, p, text) => notesApi.createNote(s, p, text),
+  // A kept text never carries the placeholder of a device-held image (#157).
+  createNote: async (s, p, text) => notesApi.createNote(s, p, await discardHeldTokens(s, text)),
   signIn: () => loginGate(),
   toast: (msg, isError) => toast(msg, isError),
   onChanged: () => { refreshTree().catch((e) => console.warn("[sync] could not refresh the tree", e?.name)); },
@@ -483,7 +583,7 @@ async function confirmLocalDiscard(scopeSlug, path, action) {
 // static app cache stays.
 async function deleteOfflineCache() {
   try {
-    if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
+    await deleteOfflineCaches();
   } catch (e) {
     console.warn("[offline] could not clear the offline cache", e);
   }
@@ -538,6 +638,7 @@ $("signout")?.addEventListener("click", async () => {
   }
   await dropLocalCopies(null);
   clearDrafts(); // crash pads hold unsaved text in plaintext
+  pdfPrefs.clear();
   resetExclusions();
   await deleteOfflineCache();
   sessionSync.announceSignOut();
@@ -978,7 +1079,7 @@ function drawTagsCollapsed() {
 let tagsTimer = 0;
 function scheduleTags() {
   clearTimeout(tagsTimer);
-  tagsTimer = setTimeout(() => { refreshTags(); refreshCollectionView(); }, 800);
+  tagsTimer = setTimeout(() => { refreshTags(); refreshCollectionView(); refreshComments(); }, 800);
 }
 
 async function refreshTags() {
@@ -1626,6 +1727,54 @@ $("daily-notes-toggle")?.addEventListener("click", () => {
   drawDailyNotesCollapsed();
 });
 
+// --- sidebar: comments (#363) ---
+
+let commentsData = [];
+let commentsSeq = 0;
+let commentsFolded = false;
+
+function drawComments() {
+  const { total, orphans } = summarizeComments(commentsData);
+  $("comments-count").textContent = `(${total}${orphans ? `, ${orphans} not linked` : ""})`;
+  renderCommentsList($("comments-list"), commentsData, { current, onOpen: (path) => openNote(path, null) });
+}
+
+function drawCommentsFolded() {
+  const on = commentsFolded && !isPhone(); // the phone dock shows it whole (ADR 0011)
+  $("comments-list").hidden = on;
+  $("comments-caret").textContent = on ? "▸" : "▾";
+  $("comments-toggle").setAttribute("aria-expanded", String(!on));
+}
+
+$("comments-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return;
+  commentsFolded = !commentsFolded;
+  drawCommentsFolded();
+});
+document.addEventListener("noteread", () => { if (!$("comments-section")?.hidden) drawComments(); });
+
+/** The notebook's comments, for the sidebar section; it stays out of sight when there are none or the list cannot be had. */
+async function refreshComments() {
+  const section = $("comments-section");
+  if (!section) return;
+  // See refreshTags(): a locked notebook must never show this section.
+  if (!slug || (notebookLock.locked && !notebookLock.unlocked)) { section.hidden = true; return; }
+  const seq = ++commentsSeq;
+  const mine = slug;
+  let comments = [];
+  try {
+    comments = await notesApi.listComments(mine);
+  } catch (e) {
+    console.warn(`[comments] list failed for "${mine}"`, e?.status);
+  }
+  if (seq !== commentsSeq || mine !== slug) return;
+  if (notebookLock.locked && !notebookLock.unlocked) { section.hidden = true; return; }
+  commentsData = comments;
+  drawComments();
+  section.hidden = comments.length === 0;
+  drawCommentsFolded();
+}
+
 // --- sidebar section reordering (#115) ---
 //
 // Pins and the notebook tree are fixed; Daily Notes/Tags/Trash can be
@@ -1636,7 +1785,7 @@ $("daily-notes-toggle")?.addEventListener("click", () => {
 // section's fold as before, since dragstart only fires once the
 // pointer actually moves while held down.
 
-const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", collections: "collections-toggle", trash: "trash-toggle" };
+const SIDEBAR_DRAG_HANDLE = { "daily-notes": "daily-notes-toggle", tags: "tags-toggle", collections: "collections-toggle", comments: "comments-toggle", trash: "trash-toggle" };
 
 let sidebarDragKey = null;
 
@@ -1878,6 +2027,14 @@ async function deleteMultiNotes() {
   });
 }
 
+// What an export left out because of a content lock that is not open, as the
+// sentence that ends a download toast: " 3 notes behind a closed lock were left
+// out; the git history was left out." (nothing when nothing was left out).
+function leftOutNotice(info) {
+  const msg = notesApi.exportLeftOutMessage(info);
+  return msg ? ` ${msg[0].toUpperCase()}${msg.slice(1)}.` : "";
+}
+
 // Downloads a sidebar selection (notes and/or whole folders — the server
 // expands a folder path to every note beneath it) as a .zip. Shared by
 // the multi-bar's Download button, its attachments submenu, and the
@@ -1886,9 +2043,10 @@ async function deleteMultiNotes() {
 async function actionDownloadSelection(paths, attachments) {
   if (!slug || paths.length === 0) return;
   await guarded(async () => {
-    const blob = await notesApi.exportSelection(slug, paths, { attachments });
+    let leftOut = {};
+    const blob = await notesApi.exportSelection(slug, paths, { attachments, onLeftOut: (i) => { leftOut = i; } });
     downloadBlob(blob, selectionFileName(slug, paths));
-    toast(`Downloaded ${paths.length} item${paths.length === 1 ? "" : "s"}${attachments ? " with attachments" : ""}.`);
+    toast(`Downloaded ${paths.length} item${paths.length === 1 ? "" : "s"}${attachments ? " with attachments" : ""}.${leftOutNotice(leftOut)}`);
   });
 }
 
@@ -1932,6 +2090,7 @@ function drawTree() {
     $("daily-notes-section")?.setAttribute("hidden", "");
     $("tags-section")?.setAttribute("hidden", "");
     $("collections-section")?.setAttribute("hidden", "");
+    $("comments-section")?.setAttribute("hidden", "");
     $("trash-section")?.setAttribute("hidden", "");
     return;
   }
@@ -1949,7 +2108,7 @@ function drawTree() {
   }
   drawBookmarks();
   const displayData = withoutHiddenFolders(
-    treeWithoutDailyFolder(treeData), parseHiddenFolders(getSetting('hiddenFolders')),
+    withoutCommentFolders(treeWithoutDailyFolder(treeData)), parseHiddenFolders(getSetting('hiddenFolders')),
     [current, splitOpen ? splitPath : null]);
   const totals = renderTree($("tree"), displayData, {
     current,
@@ -2438,7 +2597,11 @@ function tagChips(tags) {
   return box;
 }
 
+// The note the reader was last drawn from (path and the version it showed), for the highlighter (#362).
+let renderedNote = null;
+
 function renderRead(n) {
+  renderedNote = n.offlineCopy || n.unsynced || !n.sha ? null : { path: n.path, sha: n.sha };
   const parts = [];
   if (n.unsynced) parts.push(`<div class="warn" id="unsynced-banner" role="status">Showing your unsynced edit. It is saved on this device and will sync when you are back online; the formatted view returns after that.</div>`);
   if (n.offlineCopy) parts.push(`<div class="warn" id="offline-copy-banner" role="status">Showing the copy of this note kept on this device, as source. The formatted view returns when you are back online.</div>`);
@@ -2447,6 +2610,7 @@ function renderRead(n) {
   parts.push(rewriteImageThumbs(n.html || "", slug, { maxWidth: 800, maxHeight: 600 }));
   $("note").innerHTML = parts.join("");
   applyExternalLinkTargets($("note"));
+  pdfPane.decorate($("note"));
   renderMermaid($("note"));
   renderD2($("note"));
   renderCodeHighlighting($("note"));
@@ -2454,6 +2618,7 @@ function renderRead(n) {
   attachImgLightbox($("note"));
   attachBrokenImageRecovery($("note"), n.path || current);
   setupHeadingFolds($("note"));
+  decorateComments($("note"));
   activateTaskCheckboxes($("note"), n);
   // The note body stays the note: contents, tags and links live in the
   // panel beside it.
@@ -2512,6 +2677,77 @@ function toggleNthCheckbox(src, idx, checked) {
     return match;
   });
 }
+
+// The open note when the reader can edit it, with the version the reader was drawn from; else null.
+const readerContext = () => (current && !editing && slug && renderedNote?.path === current ? { slug, path: current, sha: renderedNote.sha } : null);
+
+// Highlights (#362): select text in the reader and mark it as ==text== in the source.
+const highlighter = createHighlighter({
+  root: $("note"),
+  context: readerContext,
+  readSource: (s, p) => notesApi.getSource(s, p),
+  saveSource: (s, p, text, opts) => notesApi.saveNote(s, p, text, opts),
+  refresh: async () => {
+    const top = $("note").scrollTop;
+    await openNote(current, null);
+    $("note").scrollTop = top;
+  },
+  toast: (msg, isError) => toast(msg, isError),
+});
+
+// Comments (#363): the highlight popover gets Comment and Attach comment; a comment link opens its popup.
+registerCommentActions(highlighter, {
+  api: {
+    createNote: (s, p, text) => notesApi.createNote(s, p, text),
+    listComments: (s) => notesApi.listComments(s),
+    lockStatus: (s, p) => notesApi.lockStatus(s, p, "note"),
+  },
+  toast: (msg, isError) => toast(msg, isError),
+});
+createCommentUi({
+  roots: [$("note"), $("readpane"), $("split-note")].filter(Boolean),
+  reader: $("note"),
+  getSlug: () => slug,
+  context: readerContext,
+  api: {
+    getNote: (s, p) => notesApi.getNote(s, p),
+    getSource: (s, p) => notesApi.getSource(s, p),
+    saveNote: (s, p, text, opts) => notesApi.saveNote(s, p, text, opts),
+    deleteNote: (s, p) => notesApi.deleteNote(s, p),
+  },
+  refresh: async () => {
+    const top = $("note").scrollTop;
+    await openNote(current, null);
+    $("note").scrollTop = top;
+  },
+  onChange: () => { refreshComments(); refreshTrashSection(); },
+  openNote: (path) => openNote(path, null),
+  toast: (msg, isError) => toast(msg, isError),
+});
+
+/** Bring back the PDF open in a notebook, once the notebook itself is open: a locked or encrypted one waits for its unlock (#364). */
+async function restorePdfPane(forSlug) {
+  if (forSlug !== slug || pdfPane.isOpen()) return;
+  await refreshNotebookLock();
+  if (forSlug !== slug) return;
+  if (notebookLock.locked && !notebookLock.unlocked) return;
+  if (encryptionState && encryptionState.enabled && encryptionState.locked) return;
+  pdfPane.restore();
+}
+
+// The PDF reader pane (#364): a PDF beside the note, below it on a phone. It and the second pane share the room, so one closes the other.
+const pdfPrefs = createPdfPrefs();
+const pdfPane = createPdfPane({
+  prefs: pdfPrefs,
+  content: $("content"),
+  pane: $("pdf-pane"),
+  frame: $("pdf-frame"),
+  title: $("pdf-title"),
+  closeBtn: $("pdf-close"),
+  divider: $("pdf-divider"),
+  getSlug: () => slug,
+  onOpen: () => { if (splitOpen) setSplitOpen(false); },
+});
 
 // --- read-mode side panel: contents, tags, links -----------------------
 //
@@ -2594,16 +2830,23 @@ function renderReadPane(n) {
   if (chips) tagBox.append(chips);
   tagsSec.hidden = !chips;
 
-  // Outgoing links and backlinks.
+  // Comments (#363), outgoing links and backlinks. Comment notes are listed under Comments only.
+  const { comments, rest } = splitCommentLinks(n.outgoing);
+  const comSec = pane.querySelector("#rp-comments");
+  comSec.querySelector(".rp-list").replaceChildren(...comments.map(commentLinkItem));
+  decorateComments(comSec);
+  comSec.hidden = comments.length === 0;
+
   const outSec = pane.querySelector("#rp-out");
   const outUl = outSec.querySelector(".rp-list");
-  outUl.replaceChildren(...(n.outgoing || []).map(outgoingItem));
-  outSec.hidden = !(n.outgoing && n.outgoing.length);
+  outUl.replaceChildren(...rest.map(outgoingItem));
+  outSec.hidden = rest.length === 0;
 
+  const backs = (n.backlinks || []).filter((l) => !isCommentPath(l.path));
   const backSec = pane.querySelector("#rp-back");
   const backUl = backSec.querySelector(".rp-list");
-  backUl.replaceChildren(...(n.backlinks || []).map(backlinkItem));
-  backSec.hidden = !(n.backlinks && n.backlinks.length);
+  backUl.replaceChildren(...backs.map(backlinkItem));
+  backSec.hidden = backs.length === 0;
 
   // Frontmatter — every field besides id/title/tags, which have their
   // own panel sections already.
@@ -2621,7 +2864,7 @@ function renderReadPane(n) {
   fmSec.hidden = fmEntries.length === 0;
 
   const empty = pane.querySelector(".rp-empty");
-  if (empty) empty.hidden = ![sourceSec, tocSec, tagsSec, outSec, backSec, fmSec].every((s) => s.hidden);
+  if (empty) empty.hidden = ![sourceSec, tocSec, tagsSec, comSec, outSec, backSec, fmSec].every((s) => s.hidden);
 }
 
 /** Render an arbitrary YAML frontmatter value as a short display string. */
@@ -2640,7 +2883,7 @@ function formatFrontmatterValue(v) {
  * wins). Failures are quiet: the next open retries.
  */
 async function ensureFrontmatter(path, rendered, src, seq) {
-  if (readPad(path)) return;
+  if (await readPad(path)) return;
   if (!isOnline()) return; // a background header fix is never queued for later
   const fm = readFrontmatter(src.text);
   const sp = splitFrontmatter(src.text);
@@ -2715,6 +2958,7 @@ function setSplitSaveState(text, state) {
 /** Show or hide the second pane. Hiding it saves what it holds. */
 async function setSplitOpen(on) {
   if (on === splitOpen) return;
+  if (on) pdfPane.close({ forget: false });
   splitOpen = on;
   $("content").classList.toggle("split", on);
   $("split-pane").hidden = !on;
@@ -2803,6 +3047,7 @@ function renderSplitRead(n) {
   attachBrokenImageRecovery($("split-note"), n.path || splitPath);
   setupHeadingFolds($("split-note"));
   $("split-note").append(linksPanels(n));
+  decorateComments($("split-note"));
   $("split-note").scrollTop = 0;
 }
 
@@ -3055,11 +3300,21 @@ function noteLink(path, text) {
 
 function linksPanels(n) {
   const frag = document.createDocumentFragment();
-  const out = panel("Outgoing links", n.outgoing, outgoingItem);
-  const back = panel("Backlinks", n.backlinks, backlinkItem);
+  const { comments, rest } = splitCommentLinks(n.outgoing);
+  const com = panel("Comments", comments, commentLinkItem);
+  const out = panel("Outgoing links", rest, outgoingItem);
+  const back = panel("Backlinks", (n.backlinks || []).filter((l) => !isCommentPath(l.path)), backlinkItem);
+  if (com) frag.append(com);
   if (out) frag.append(out);
   if (back) frag.append(back);
   return frag;
+}
+
+/** One comment of the open note: a link showing the commented text, which opens the comment popup. */
+function commentLinkItem(l) {
+  const li = document.createElement("li");
+  li.append(noteLink(l.path, l.label || l.title || l.target));
+  return li;
 }
 
 /** One outgoing link: a note link with its path, or dead-link text. */
@@ -3397,6 +3652,7 @@ async function boot() {
   applySidebarHidden();
   loadSidebarHidden(); // not awaited: never delay the first notebook load
   storageStatus.refresh(); // not awaited either
+  deviceCodec().catch(() => {}); // the device key exists before the worker keeps its first response (#357); a locked tab has none
   fetchVersion(); // not awaited: never delay the first notebook load
   let notebooks;
   try {
@@ -3502,6 +3758,7 @@ async function loadTree(s) {
     return;
   }
   destroyAllUiPlugins();
+  pdfPane.close({ forget: false }); // the document belongs to the notebook being left
   closeSplitEditor();
   closeSplitPane();
   splitOpen = false;
@@ -3553,14 +3810,15 @@ async function loadTree(s) {
   // Full sidebar refresh: tree already fetched above; these update
   // everything else (lock, trash, plugins, tags, daily notes).
   const lockKnown = refreshNotebookLock();
-  refreshEncryption({ promptIfLocked: true });
+  const encKnown = refreshEncryption({ promptIfLocked: true });
+  Promise.all([lockKnown, encKnown]).then(() => restorePdfPane(s));
   refreshPluginPanels(s);
   syncPlugins(s);
   refreshTrashSection();
   refreshTags();
   // Collections wait for the lock state: a locked notebook must not even
   // be asked for its names.
-  lockKnown.then(() => refreshCollections());
+  lockKnown.then(() => { refreshCollections(); refreshComments(); });
   refreshDailyNotes();
 }
 
@@ -3823,59 +4081,54 @@ function padKey(path) {
   return `nr.pad.${slug}.${path}`;
 }
 
+const padStore = createPadStore({
+  storage: (() => { try { return window.localStorage; } catch { return null; } })() ?? { getItem: () => null, setItem() { throw new Error("no localStorage"); }, removeItem() {} },
+  getCodec: deviceCodec,
+  tab: () => myTab(),
+  log: { warn: (...a) => console.warn(...a) },
+});
+
 function readPad(path) {
-  try {
-    const raw = localStorage.getItem(padKey(path));
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    // A corrupted draft is effectively lost — worth knowing why,
-    // since the symptom (no recovery prompt where one was expected)
-    // otherwise looks the same as never having had a draft at all.
-    console.warn(`[draft] could not read the saved draft for "${path}"`, e);
-    return null;
-  }
+  return padStore.read(padKey(path));
 }
 
 async function writePad() {
   if (!editing) return;
   try {
-    const content = editing.mode === "vim" && editing.editor
-      ? editing.editor.content
-      : $("editbody").value;
-    // Nothing unsaved (a page hide after a save): a pad would come back as an
-    // unsynced local copy on the next start (#342).
-    if (content === editing.lastSaved) {
-      clearPad(editing.path);
-      return;
-    }
-    // An encrypted, locked or excluded note never leaves its text in
-    // localStorage, where it would outlive a sign-out. A notebook not yet
-    // verified still gets a pad (unsaved work wins); the check is retried and
-    // the pad is cleared once a protection is learned.
-    if (padPolicy(slug, editing.path) === "skip") {
-      clearPad(editing.path);
-      return;
-    }
-    retryVerify(slug, editing.path, verifyNotebook);
-    localStorage.setItem(padKey(editing.path), JSON.stringify({
-      tab: myTab(),
-      baseSha: editing.baseSha,
-      content,
-      savedAt: Date.now(),
-    }));
+    await writePadNow();
   } catch (e) {
-    // Quota or privacy mode: editing continues without a pad, so a
-    // crash/close here loses unsaved work with no other trace of why.
-    console.warn(`[draft] could not save a draft for "${editing.path}"`, e);
+    // Editing continues without a pad; the cause is worth a trace.
+    console.warn("[draft] could not save a draft", e?.name);
   }
 }
 
-function clearPad(path) {
-  try {
-    localStorage.removeItem(padKey(path || (editing && editing.path)));
-  } catch {
-    /* ignore */
+async function writePadNow() {
+  const { path, baseSha, lastSaved } = editing;
+  const content = editing.mode === "vim" && editing.editor
+    ? editing.editor.content
+    : $("editbody").value;
+  // Nothing unsaved (a page hide after a save): a pad would come back as an
+  // unsynced local copy on the next start (#342).
+  if (content === lastSaved) {
+    clearPad(path);
+    return;
   }
+  // An encrypted, locked or excluded note never leaves its text in
+  // localStorage, where it would outlive a sign-out. A notebook not yet
+  // verified still gets a pad (unsaved work wins); the check is retried and
+  // the pad is cleared once a protection is learned.
+  if (padPolicy(slug, path) === "skip") {
+    clearPad(path);
+    return;
+  }
+  retryVerify(slug, path, verifyNotebook);
+  // Sealed with the device key since #357, which takes a moment: a clear in
+  // between wins (the store drops the write).
+  await padStore.write(padKey(path), { baseSha, content });
+}
+
+function clearPad(path) {
+  padStore.clear(padKey(path || (editing && editing.path)));
 }
 
 function setBanner(html) {
@@ -4172,15 +4425,17 @@ $("modeswitch")?.addEventListener("click", switchEditorMode);
 
 // Offer a locally-kept draft (a failed or in-flight save from this or an
 // earlier session) when it differs from what the server has.
-function offerDraft(base, apply) {
-  const pad = readPad(editing.path);
+async function offerDraft(base, apply) {
+  const path = editing.path;
+  const pad = await readPad(path);
+  if (editing?.path !== path) return; // another note was opened while the draft was read
   if (!pad || typeof pad.content !== "string" || pad.content === base) return;
   const when = pad.savedAt ? formatDateTime(new Date(pad.savedAt), effectiveTimezone()) : "unknown time";
   setBanner(`<div class="warn">Unsaved changes from ${esc(when)}.` +
     ` <button class="btn" id="padrestore">Restore</button>` +
     ` <button class="btn" id="paddiscard">Discard</button></div>`);
   $("padrestore").onclick = () => { apply(pad.content); setBanner(""); markDirty(); };
-  $("paddiscard").onclick = () => { clearPad(editing.path); setBanner(""); };
+  $("paddiscard").onclick = () => { clearPad(path); setBanner(""); };
 }
 
 function markDirty() {
@@ -4949,8 +5204,58 @@ function useIntegration(integ, name, wanted, feature) {
   return false;
 }
 
+// An image dropped or pasted while offline (#157, ADR 0013): its bytes are kept on this
+// device and uploaded when the connection is back. The placeholder goes into the note only
+// after they are stored, so a refusal (too large, not an image, no room) leaves the note alone.
+async function queueOfflineImage(file) {
+  if (!editing) return;
+  if (editing.scratch || !slug) {
+    setSaveState("Images can only be added to a saved note while offline", "error");
+    return;
+  }
+  setSaveState(`Saving ${file.name} on this device…`, "dirty");
+  try {
+    const queued = await queueImage({
+      file,
+      slug,
+      path: editing.path,
+      prepareQueue,
+      estimate: () => (navigator.storage?.estimate ? navigator.storage.estimate() : Promise.resolve({})),
+    });
+    await insertIntoEditor(queued.placeholder);
+    markDirty();
+    setSaveState(queued.state === "done"
+      ? `${file.name} is already uploaded`
+      : "Image saved on this device, will upload when online", "dirty");
+  } catch (e) {
+    setSaveState(`Image not added: ${e.message}`, "error");
+    toast(e.message, true);
+  }
+}
+
+// The upload of a queued image finished: its placeholders became real links in the stored
+// copies; the open editor follows so the next autosave cannot bring the placeholder back.
+window.addEventListener(ATTACHMENT_RESOLVED_EVENT, async (e) => {
+  const { slug: where, sha } = e.detail || {};
+  const ed = editing;
+  if (!ed || where !== slug) return;
+  if (typeof ed.lastSaved === "string") ed.lastSaved = resolveTokens(ed.lastSaved, slug, [sha]);
+  try {
+    await followResolved({ mode: ed.mode, textarea: $("editbody"), editor: ed.editor, slug, sha });
+  } catch (err) {
+    // The live Vim buffer could not be read or restarted: it still holds the placeholder, which
+    // the save path queues instead of sending (the note is safe), until the note is reopened.
+    console.warn("[attach] the open editor could not follow an uploaded image", err?.name);
+  }
+  toast("An image added offline was uploaded.");
+});
+
 async function handleFileUpload(file) {
   if (!editing) return;
+  if (!isOnline()) {
+    await queueOfflineImage(file);
+    return;
+  }
   setSaveState(`Uploading ${file.name}…`, "dirty");
   try {
     const integ = await fetchIntegrationStatus();
@@ -4981,6 +5286,11 @@ async function handleFileUpload(file) {
       ? `Uploaded ${file.name} (${res.sha.slice(0, 8)}…)`
       : `${file.name} already uploaded (dedup)`, "dirty");
   } catch (e) {
+    // The connection dropped under an upload that started online: keep the image for later (#157).
+    if (isNetworkError(e)) {
+      await queueOfflineImage(file);
+      return;
+    }
     setSaveState(`Upload failed: ${e.message}`, "error");
   }
 }
@@ -5225,11 +5535,44 @@ async function attachNoteDialog() {
   refocusVim();
 }
 
+// Voice recording (#94, ADR 0014): upload the take, then link it at the caret. The file goes
+// straight to the notebook's resources: never through Slink, never queued offline.
+async function uploadVoice(file) {
+  const res = await uploadResource(file, (sent, total) => {
+    setSaveState(uploadProgressText(file.name, sent, total), "dirty");
+  });
+  if (!res || !/^[a-f0-9]{64}$/.test(res.sha || "")) throw new Error("upload returned no content hash");
+  return res;
+}
+
+async function actionRecordVoice() {
+  if (!editing) return;
+  await openRecorder({
+    title: "Record voice",
+    okLabel: "Insert",
+    commit: async ({ file, startedAt }) => {
+      if (!editing) throw new Error("The editor was closed. Download the recording or start again.");
+      const res = await uploadVoice(file);
+      await insertIntoEditor(markdownFor(slug, { sha: res.sha, filename: voiceLabel(startedAt), mime: file.type }));
+      markDirty();
+      setSaveState(`Voice recording added (${res.sha.slice(0, 8)}…)`, "dirty");
+    },
+  });
+  refocusVim();
+}
+
 $("attachbtn")?.addEventListener("click", (e) => {
   if (!editing) return;
   const r = e.currentTarget.getBoundingClientRect();
   showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 160), [
     { label: "Upload file…", onSelect: () => $("attach-file")?.click() },
+    { label: "Draw…", onSelect: async () => {
+      const f = await drawDialog();
+      if (!f) { refocusVim(); return; }
+      if (!editing) { toast("The editor was closed, so the drawing was not inserted.", true); return; }
+      handleFileUpload(f);
+    } },
+    ...(recordingSupported(window) ? [{ label: "Record voice…", onSelect: () => actionRecordVoice() }] : []),
     { label: "Attach existing resource…", onSelect: () => openAttachmentsModal() },
     { label: "Insert link (URL)…", onSelect: () => attachUrlDialog() },
     { label: "Link to note…", onSelect: () => attachNoteDialog() },
@@ -5394,6 +5737,10 @@ async function saveAndCloseEditor() {
 }
 
 $("closebtn")?.addEventListener("click", () => saveAndCloseEditor());
+
+// A hidden tab may be frozen or closed at once, and sealing the pad takes a moment:
+// the earlier event starts it while the page is still running (#357).
+document.addEventListener("visibilitychange", () => { if (document.hidden && editing) writePad(); });
 
 window.addEventListener("pagehide", () => {
   if (editing) {
@@ -5610,7 +5957,8 @@ async function guarded(fn) {
     await fn();
   } catch (e) {
     console.error("[ui] action failed", { status: e.status, message: e.message });
-    toast(e.status === 412 ? "That name already exists." : e.message, true);
+    if (e.status === 423) toast("This folder or a note in it is locked: unlock it first.", true);
+    else toast(e.status === 412 ? "That name already exists." : e.message, true);
   }
 }
 
@@ -5743,6 +6091,37 @@ async function actionNewNote(dir = contextDir()) {
     await refreshTree();
     await openNote(path, null);
     if (lastNote && lastNote.path === path) await openEditor();
+  });
+}
+
+// A new note that holds one voice recording (#94): record, upload, then create the note
+// with a heading and the link. A failed upload or create keeps the dialog and the take.
+async function actionNewVoiceNote(dir = contextDir()) {
+  if (!slug) { toast("Create or import a notebook first.", true); return; }
+  let created = null;
+  await openRecorder({
+    title: "New voice note",
+    okLabel: "Save",
+    nameField: { label: "Note name", value: voiceNoteName(new Date()) },
+    commit: async ({ file, name, startedAt }) => {
+      const c = resolveChild(dir, name, { asNote: true });
+      if (!c.ok) throw new Error(c.error);
+      const res = await uploadVoice(file);
+      const link = markdownFor(slug, { sha: res.sha, filename: voiceLabel(startedAt), mime: file.type });
+      const title = baseName(c.path).replace(/\.md$/i, "");
+      try {
+        await notesApi.createNote(slug, c.path, voiceNoteBody(title, link));
+      } catch (e) {
+        throw new Error(e.status === 412 ? "That name already exists." : e.status === 423 ? "That folder is locked: unlock it first." : e.message);
+      }
+      created = c.path;
+    },
+  });
+  if (!created) return;
+  await guarded(async () => {
+    ensureExpanded(parentDir(created));
+    await refreshTree();
+    await openNote(created, null);
   });
 }
 
@@ -6464,6 +6843,7 @@ async function actionRelock(path, kind) {
   if (!(await confirmLocalDiscard(slug, path, "Locking keeps this out of the browser's offline storage."))) return;
   try {
     await notesApi.relock(slug, path, kind);
+    pdfPane.close({ forget: false }); // a locked scope must not stay on screen
     excludeScope(slug, path, "lock");
     await dropLocalCopies(slug, path);
     // Any session-unlocked paths inside the relocked scope are locked again.
@@ -6550,6 +6930,7 @@ $("new-more")?.addEventListener("click", (e) => {
     { label: "New note with name…", onSelect: run(() => actionNewNote()) },
     { label: "New note from template…", onSelect: run(() => actionNewNoteFromTemplate()) },
     { label: "New note from URL…", onSelect: run(() => actionNewNoteFromUrl()) },
+    ...(recordingSupported(window) ? [{ label: "Voice note", onSelect: run(() => actionNewVoiceNote()) }] : []),
     { label: "New folder", onSelect: run(() => actionNewFolder()) },
     { label: "Import file…", onSelect: run(() => importNoteFromFile()) },
   ]);
@@ -6981,6 +7362,7 @@ async function promptEncryptionUnlockOnce() {
       // The folder decorations were sealed while the notebook was locked.
       try { decorations = await notesApi.getFolderPrefs(slug); } catch (_) { /* keep what is shown */ }
       await globalRefresh();
+      restorePdfPane(slug);
       return true;
     } catch (e) {
       if (e.status === 429) { toast("Too many wrong attempts; wait a minute.", true); return false; }
@@ -7129,6 +7511,7 @@ async function actionLockEncryption() {
   if (!(await confirmLocalDiscard(slug, "", "Locking keeps this out of the browser's offline storage."))) return;
   await guarded(async () => {
     encryptionState = await notesApi.lockEncryption(slug);
+    pdfPane.close({ forget: false });
     excludeScope(slug, "", "encryption");
     await dropLocalCopies(slug);
     syncEncryptionSettings();
@@ -7255,6 +7638,7 @@ async function lockNotebook() {
   if (!slug) return;
   await actionLock({ path: "", isDir: true }, "notebook");
   await refreshNotebookLock();
+  if (notebookLock.locked && !notebookLock.unlocked) pdfPane.close({ forget: false });
 }
 
 async function relockNotebook() {
@@ -7272,6 +7656,7 @@ async function unlockNotebook() {
   // only a full refreshTree() (inside globalRefresh) does.
   await globalRefresh();
   await openHomepage();
+  restorePdfPane(slug);
   return true;
 }
 
@@ -7382,9 +7767,9 @@ $("trash-empty")?.addEventListener("click", cleanUpTrash);
 async function actionExportNotebook() {
   if (!slug) return;
   await guarded(async () => {
-    const { url } = await notesApi.exportNotebookReady(slug);
+    const { url, skipped, historyOmitted } = await notesApi.exportNotebookReady(slug);
     downloadUrl(url, exportFileName(slug));
-    toast("Export ready, download starting");
+    toast(`Export ready, download starting.${leftOutNotice({ skipped, historyOmitted })}`);
   });
 }
 
@@ -7819,6 +8204,7 @@ const dockBySheet = {
       { id: "daily-notes", label: "Daily", icon: "📅", els: [$("daily-notes-section")] },
       { id: "tags", label: "Tags", icon: "🏷", els: [$("tags-section")] },
       { id: "collections", label: "Collections", icon: "🗂", els: [$("collections-section")] },
+      { id: "comments", label: "Comments", icon: "💬", els: [$("comments-section")] },
       { id: "trash", label: "Trash", icon: "🗑", els: [$("trash-section")] },
     ],
   }),
@@ -7827,7 +8213,7 @@ const dockBySheet = {
     label: "Note panel views",
     views: [
       { id: "contents", label: "Contents", icon: "☰", els: [$("rp-toc")] },
-      { id: "links", label: "Links", icon: "🔗", els: [$("rp-out"), $("rp-back")] },
+      { id: "links", label: "Links", icon: "🔗", els: [$("rp-comments"), $("rp-out"), $("rp-back")] },
       { id: "tags", label: "Tags", icon: "🏷", els: [$("rp-tags")] },
       { id: "info", label: "Info", icon: "ⓘ", els: [$("rp-source"), $("rp-frontmatter")] },
     ],
@@ -7985,6 +8371,8 @@ function syncSettingsForm() {
 
 const PROTECTION_TEXT = {
   encrypted: "Encrypted with a key kept by this browser",
+  passphrase: "Encrypted with your passphrase",
+  locked: "Locked: type the passphrase to use the notes kept on this device",
   "plain-insecure": "Not encrypted: this page is not served over https (or localhost), so the browser offers no encryption",
   "plain-error": "Offline editing is off: the browser could not set up the encryption key (or holds data sealed under a key this page cannot use)",
 };
@@ -7993,9 +8381,105 @@ const PROTECTION_TEXT = {
 async function updateOfflineProtection() {
   const el = $("offline-protection");
   if (!el) return;
-  await localStore().catch(() => null);
+  // A locked tab shows it as it is: asking for the passphrase is the Unlock button's job.
+  if (await keyManager.isLocked().catch(() => false)) offlineProtection = "locked";
+  else await localStore().catch(() => null);
   el.textContent = PROTECTION_TEXT[offlineProtection] ?? "Not kept on this device";
+  await updateOfflineLockButtons();
 }
+
+/** Settings > Offline > passphrase lock buttons (#356): what is offered depends on the lock state of this tab. */
+async function updateOfflineLockButtons() {
+  const mode = await keyManager.mode().catch(() => null);
+  const pending = await keyManager.isPending().catch(() => false);
+  const locked = (mode === "passphrase" && await keyManager.isLocked().catch(() => false)) || pending;
+  const show = (id, on) => { const b = $(id); if (b) b.hidden = !on; };
+  show("offline-lock-enable", mode === "device" && !pending);
+  show("offline-lock-unlock", locked);
+  show("offline-lock-disable", mode === "passphrase" && !locked);
+  show("offline-lock-forget", mode === "passphrase" || pending);
+  const row = $("offline-lock-row");
+  if (row) row.hidden = mode === null; // no WebCrypto on this page: nothing to lock with
+}
+
+/** After a lock change: open the store again under the current key and refresh the page parts that show it. */
+async function afterLockChange() {
+  syncEngine.restart();
+  await updateOfflineProtection();
+  updateOfflineCacheSize();
+}
+
+async function chooseNewPassphrase(title, message) {
+  return formDialog({
+    title,
+    message,
+    fields: [
+      { name: "pass", label: "Passphrase", type: "password", hint: `At least ${PASSPHRASE_MIN} characters. Nobody can recover it: if it is forgotten, the notes kept on this device are removed.` },
+      { name: "again", label: "Again", type: "password" },
+    ],
+    okLabel: "Set passphrase",
+    validate: (v) => (v.pass.length < PASSPHRASE_MIN ? `Use at least ${PASSPHRASE_MIN} characters.` : v.pass !== v.again ? "The two do not match." : null),
+  });
+}
+
+$("offline-lock-enable")?.addEventListener("click", async () => {
+  const v = await chooseNewPassphrase("Lock with a passphrase", "The notes kept on this device, their drafts and the offline copies are sealed with a key made from the passphrase, asked once for each tab. Offline copies of pages are not kept while it is on.");
+  if (!v) return;
+  try {
+    await keyManager.enable(v.pass);
+    toast("Locked with your passphrase.");
+  } catch (e) {
+    console.warn("[lock] could not set the passphrase", e?.name);
+    toast("Could not finish setting the passphrase. Your notes are still safe; try again, or it finishes the next time the app opens.", true);
+  }
+  await afterLockChange();
+});
+
+$("offline-lock-unlock")?.addEventListener("click", async () => {
+  try {
+    await keyManager.codec({ interactive: true });
+    localStorePromise = null; // opens under the key just unlocked
+    offlineProtection = "";
+  } catch (e) {
+    if (!(e instanceof LockedError)) console.warn("[lock] unlock failed", e?.name);
+  }
+  await afterLockChange();
+});
+
+$("offline-lock-disable")?.addEventListener("click", async () => {
+  const v = await formDialog({
+    title: "Remove the passphrase",
+    message: "The notes kept on this device go back to a key this browser keeps itself, without a passphrase.",
+    fields: [{ name: "pass", label: "Passphrase", type: "password" }],
+    okLabel: "Remove passphrase",
+  });
+  if (!v) return;
+  try {
+    await keyManager.disable(v.pass);
+    toast("The passphrase is removed.");
+  } catch (e) {
+    toast(e?.name === "WrongPassphraseError" ? "That passphrase is not right." : "Could not remove the passphrase. Try again.", true);
+  }
+  await afterLockChange();
+});
+
+$("offline-lock-forget")?.addEventListener("click", async () => {
+  const ok = await confirmDialog({
+    title: "Forgot the passphrase",
+    message: "Nobody can recover it. The notes kept on this device, including edits that were not synced yet, and their drafts are removed, and the lock is taken off. Notes on the server are not touched.",
+    okLabel: "Remove local data",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await keyManager.forget();
+    toast("The local data and the passphrase are removed.");
+  } catch (e) {
+    console.warn("[lock] forget failed", e?.name);
+    toast("Could not remove the local data. Try again.", true);
+  }
+  await afterLockChange();
+});
 
 /** Settings > Offline > the total size of the offline cache (#126). */
 async function updateOfflineCacheSize() {
@@ -8004,7 +8488,9 @@ async function updateOfflineCacheSize() {
   el.textContent = "Calculating…";
   const size = await offlineCacheSize() + await localCacheSize(await localStore().catch(() => null));
   if ($("offline-cache-size") !== el) return; // settings DOM was replaced meanwhile
-  el.textContent = humanBytes(size);
+  const queued = await (await localStore().catch(() => null))?.blobStats().catch(() => null);
+  if ($("offline-cache-size") !== el) return;
+  el.textContent = humanBytes(size) + (queued?.count ? ` (${queued.count} queued ${queued.count === 1 ? "image" : "images"})` : "");
 }
 
 function updateVimStatus() {
@@ -8219,6 +8705,19 @@ $("sc-cancel")?.addEventListener("click", async () => {
 
 refreshStorageChangePending();
 
+// Notes on the disk or in object storage (#358): status, plan, progress, cleanup.
+const storagePanel = createStoragePanel({
+  status: $("sl-status"), books: $("sl-books"), planBtn: $("sl-plan"), planText: $("sl-plan-text"), start: $("sl-start"),
+  progress: $("sl-progress"), bar: $("sl-bar"), progressText: $("sl-progress-text"), resume: $("sl-resume"),
+  backBtn: $("sl-back"), backText: $("sl-back-text"), backStart: $("sl-back-start"),
+  cleanup: $("sl-cleanup"), cleanupText: $("sl-cleanup-text"), cleanupRun: $("sl-cleanup-run"), cleanupKeep: $("sl-cleanup-keep"),
+}, { toast: (m, e) => toast(m, e) });
+storagePanel.refresh().then((m) => askToMove(m, formDialog)).then((review) => {
+  if (!review) return;
+  openSettingsModal("set-server");
+  storagePanel.plan();
+}).catch(() => {});
+
 function humanBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "—";
   if (n < 1024) return `${n} B`;
@@ -8271,6 +8770,7 @@ function meterFor(used, quota) {
 
 function openSettingsModal(section) {
   $("settings-modal").hidden = false;
+  storagePanel.refresh();
   syncSettingsForm();
   if (section) focusSettingsSection(section);
 }
@@ -9556,7 +10056,7 @@ $("clear-offline-cache")?.addEventListener("click", async () => {
     toast("This browser has no offline cache to clear.", true);
     return;
   }
-  const had = "caches" in window ? await caches.delete(OFFLINE_CACHE_NAME) : false;
+  const had = await deleteOfflineCaches();
   // The local note store (#156): clean copies go; unsynced changes only after a
   // confirmation, and they stay when it is declined.
   let outcome = { removed: 0, kept: 0, discarded: false };

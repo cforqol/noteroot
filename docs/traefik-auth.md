@@ -38,18 +38,30 @@ The two are unrelated failure paths and should never be reasoned about together.
 `AUTH_MODE` answers *who is this*. `PUBLIC_ORIGIN` answers *where did this come
 from*.
 
-`PUBLIC_ORIGIN` is either/or, not additive:
+`PUBLIC_ORIGIN` is either/or, not additive. The browser's `Origin` header (or,
+when it is absent, the origin part of `Referer`) is reduced to scheme, host and
+port (letter case, a trailing slash, a path and a default port `:80`/`:443` do
+not matter) and then:
 
 ```go
 if publicOrigin != "" {
-    return value == publicOrigin   // literal comparison, Host ignored
+    return got == normalised(publicOrigin)   // Host ignored
 }
-return u.Host == host              // derived from the request
+return got.Host == r.Host                    // or the first X-Forwarded-Host
+                                             // from a trusted proxy
 ```
 
 Setting it therefore **replaces** the Host check rather than hardening it. Set it
-only when the proxy rewrites `Host`. Set it wrong and every mutation becomes
-`403 {"error":"cross-origin forbidden"}`.
+when the proxy rewrites `Host` (or terminates TLS in a way that changes what the
+app sees), and set it to exactly what the browser's address bar shows, scheme
+included (`https://notes.example.com`, not `http://`). Set it wrong, or leave it
+empty while the proxy rewrites `Host`, and every mutation becomes
+`403 {"error":"cross-origin forbidden"}`. The server logs a warning with the
+origin it received, the configured public origin, the `Host` and the
+`X-Forwarded-Host` of each refusal, so the mismatch is visible with
+`docker logs` (the origin only, never a Referer path). Without `PUBLIC_ORIGIN` the scheme is not
+compared and `X-Forwarded-Host` is honoured from any peer when no trusted proxies are configured
+(a cross-site browser request cannot set it); setting `PUBLIC_ORIGIN` is the stricter option.
 
 ## Setups
 

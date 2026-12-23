@@ -139,3 +139,41 @@ func TestSessionPathsEmpty(t *testing.T) {
 		t.Errorf("SessionPaths(nil) = %v, %v", paths, err)
 	}
 }
+
+func TestLocksUnder(t *testing.T) {
+	db := openTestLocksDB(t)
+	ctx := context.Background()
+	_ = db.SetLockConfig(ctx, "", KindNotebook, "h", "s")
+	_ = db.SetLockConfig(ctx, "a/", KindFolder, "h", "s")
+	_ = db.SetLockConfig(ctx, "a/b/", KindFolder, "h", "s")
+	_ = db.SetLockConfig(ctx, "a/b/c.md", KindNote, "h", "s")
+	_ = db.SetLockConfig(ctx, "a/x.md", KindNote, "h", "s")
+	_ = db.SetLockConfig(ctx, "ab/", KindFolder, "h", "s") // not under "a/"
+	_ = db.SetLockConfig(ctx, "a.md", KindNote, "h", "s")  // not under "a/"
+
+	cases := []struct {
+		prefix string
+		want   []string
+	}{
+		{"a/", []string{"a/", "a/b/", "a/b/c.md", "a/x.md"}},
+		{"a/b/", []string{"a/b/", "a/b/c.md"}},
+		{"a/b/c.md/", nil},
+		{"z/", nil},
+		{"", []string{"", "a.md", "a/", "a/b/", "a/b/c.md", "a/x.md", "ab/"}},
+	}
+	for _, c := range cases {
+		got, err := db.LocksUnder(ctx, c.prefix)
+		if err != nil {
+			t.Fatalf("LocksUnder(%q): %v", c.prefix, err)
+		}
+		if g := pathsOf(got); len(g) != len(c.want) {
+			t.Errorf("LocksUnder(%q) = %v, want %v", c.prefix, g, c.want)
+			continue
+		}
+		for i, p := range c.want {
+			if got[i].Path != p {
+				t.Errorf("LocksUnder(%q)[%d] = %q, want %q", c.prefix, i, got[i].Path, p)
+			}
+		}
+	}
+}

@@ -358,7 +358,8 @@ describe('another account (#153)', () => {
     await pressButton('Discard');
     await until(async () => (await withStore((s) => s.listOutbox())).length === 0, 'store cleared');
     expect(puts).toEqual([]); // never sent
-    expect(window.caches.delete).toHaveBeenCalledWith('noteroot-offline-v1');
+    expect(window.caches.delete).toHaveBeenCalledWith('noteroot-offline-v2');
+    expect(window.caches.delete).toHaveBeenCalledWith('noteroot-offline-v1'); // the plain cache of an older release too (#357)
     expect(window.caches.delete).not.toHaveBeenCalledWith(expect.stringContaining('static'));
     await until(async () => (await withStore((s) => s.getOwner())) === 'bob', 'new owner recorded');
   });
@@ -366,8 +367,8 @@ describe('another account (#153)', () => {
   test('the same account replays normally', async () => {
     window.caches.delete.mockClear();
     await signInAs('alice'); // bob left nothing unsynced: the data follows the user
-    expect(window.caches.delete).toHaveBeenCalledWith('noteroot-offline-v1'); // the previous account's read cache goes too
-    expect(window.caches.delete).toHaveBeenCalledTimes(1);
+    expect(window.caches.delete).toHaveBeenCalledWith('noteroot-offline-v2'); // the previous account's read cache goes too
+    expect(window.caches.delete).toHaveBeenCalledTimes(2); // the current cache and the plain one of an older release (#357)
     expect(await withStore((s) => s.getOwner())).toBe('alice');
     await editOffline();
     goOnline();

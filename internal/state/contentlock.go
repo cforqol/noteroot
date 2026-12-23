@@ -156,6 +156,26 @@ func (db *DB) LockConfigs(ctx context.Context) ([]LockConfig, error) {
 	return out, rows.Err()
 }
 
+// LocksUnder returns the locks stored at or below prefix, shortest path
+// first: "a/" yields the lock on the folder a/ itself, every lock inside it
+// and nothing else ("a.md" and "ab/" are not under "a/"); "" yields every
+// lock. It is the lookup a folder move or delete needs, which LocksFor (the
+// locks above a target) cannot answer. Paths may be sealed, which SQL cannot
+// compare by prefix, so the filter runs here on the readable paths.
+func (db *DB) LocksUnder(ctx context.Context, prefix string) ([]LockConfig, error) {
+	all, err := db.LockConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []LockConfig
+	for _, c := range all {
+		if strings.HasPrefix(c.Path, prefix) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 // ancestors returns the paths that can lock target: the notebook root
 // ("") always, every folder prefix, and the exact path itself when it is
 // a note. For example target "a/b/c.md" yields "", "a/", "a/b/", and

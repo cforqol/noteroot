@@ -10,6 +10,8 @@ import (
 
 	"noteroot/internal/frontmatter"
 	"noteroot/internal/git"
+	"noteroot/internal/index"
+	"noteroot/internal/lock"
 	"noteroot/internal/notebooks"
 	"noteroot/internal/vault"
 )
@@ -26,7 +28,7 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, rel) {
+	if !s.lockGuard(w, r, slug, rel) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), rel) {
 		return
 	}
 	if r.Header.Get("If-Match") == "" {
@@ -165,6 +167,10 @@ func (s *Server) purgeTrashNow(w http.ResponseWriter, r *http.Request) {
 		err error
 	)
 	if all {
+		// emptying the trash destroys notes of every place: no lock may be shut
+		if !s.lockGuardTree(w, r, r.PathValue("slug"), "") {
+			return
+		}
 		v, verr := s.vaultForWrite(r.Context(), nb)
 		if verr != nil {
 			s.vaultError(w, r, verr)
@@ -199,7 +205,8 @@ func (s *Server) deleteTrashEntry(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing name"})
 		return
 	}
-	if !s.lockGuard(w, r, r.PathValue("slug"), "") {
+	slug := r.PathValue("slug")
+	if !s.lockGuard(w, r, slug, "") {
 		return
 	}
 	dv, err := s.vaultForWrite(r.Context(), nb)
@@ -208,6 +215,11 @@ func (s *Server) deleteTrashEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tr := vault.OpenTrash(dv, nb.Layout.Trash())
+	// the entry is destroyed from the place it came from: the locks of that
+	// place stay in force, as for a restore
+	if e, _, rerr := tr.Read(name); rerr == nil && !s.lockGuard(w, r, slug, e.OrigPath) {
+		return
+	}
 	if err := tr.Delete(name); err != nil {
 		if errors.Is(err, vault.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such trash entry"})
@@ -238,6 +250,12 @@ func (s *Server) restoreTrash(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.lockGuard(w, r, slug, "") {
 		return
+	}
+	// the note goes back to where it came from: a write into that place
+	if tr, terr := s.trashForRead(r.Context(), nb); terr == nil {
+		if e, _, rerr := tr.Read(name); rerr == nil && !s.lockGuard(w, r, slug, e.OrigPath) {
+			return
+		}
 	}
 	v, err := s.vaultForWrite(r.Context(), nb)
 	if err != nil {
@@ -296,6 +314,17 @@ func (s *Server) trashedNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid trash name"})
 		return
 	}
+	// The entry is read to learn where the note came from; its content stays
+	// behind the lock of that place, and a trashed comment (#363) behind any
+	// lock this request has not opened, as no link into the trash is left to
+	// tell which note it belonged to.
+	if !s.lockGuard(w, r, r.PathValue("slug"), e.OrigPath) {
+		return
+	}
+	if s.trashedCommentHidden(r, nb, e.OrigPath) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such trash entry"})
+		return
+	}
 	doc := frontmatter.Parse(src)
 	resp := map[string]any{
 		"name": e.Name, "origPath": e.OrigPath, "actor": e.Actor, "title": doc.Title,
@@ -313,6 +342,32 @@ func (s *Server) trashedNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// trashedCommentHidden reports whether the trashed note that came from
+// origPath is a comment note and the request has not opened every content lock
+// of the notebook. The index drops a trashed note's links, so the notes that
+// linked to it cannot be asked; any unopened lock hides it. An unreadable lock
+// state hides it too.
+func (s *Server) trashedCommentHidden(r *http.Request, nb *notebooks.Notebook, origPath string) bool {
+	if !index.IsCommentPath(origPath) {
+		return false
+	}
+	ls, ok := s.openLockState(r, nb.Manifest.Slug)
+	if !ok {
+		return true
+	}
+	defer ls.close()
+	configs, err := ls.db.LockConfigs(ls.ctx)
+	if err != nil {
+		return true
+	}
+	for _, c := range configs {
+		if !lock.Covers(ls.sessions, c.Path) {
+			return true
+		}
+	}
+	return false
+}
+
 // restoreTrashFolder restores every trashed note that came from one
 // folder (?path=), or the whole trash (?all=1), recreating folders as
 // needed. Notes whose place is taken stay in the trash and come back in
@@ -328,7 +383,9 @@ func (s *Server) restoreTrashFolder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.lockGuard(w, r, r.PathValue("slug"), "") {
+	// notes come back to their old places, inside any lock below the folder
+	// (the whole notebook for all=1)
+	if !s.lockGuardTree(w, r, r.PathValue("slug"), folder) {
 		return
 	}
 	v, err := s.vaultForWrite(r.Context(), nb)
@@ -378,7 +435,7 @@ func (s *Server) deleteTrashFolder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, r.PathValue("slug"), "") {
+	if !s.lockGuardTree(w, r, r.PathValue("slug"), folder) {
 		return
 	}
 	dv, err := s.vaultForWrite(r.Context(), nb)

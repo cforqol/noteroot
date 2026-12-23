@@ -3,16 +3,32 @@ package state
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
-const dsnSuffix = "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+const dsnPrefix = "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout("
+
+// busyTimeoutMS is how long SQLite waits for a lock another connection holds.
+var busyTimeoutMS atomic.Int64
+
+func init() { busyTimeoutMS.Store(5000) }
+
+// SetBusyTimeout changes the busy timeout of databases opened from now on
+// (tests shorten it; the default is 5 s).
+func SetBusyTimeout(d time.Duration) { busyTimeoutMS.Store(d.Milliseconds()) }
+
+func dsn(path string) string {
+	return "file:" + path + dsnPrefix + strconv.FormatInt(busyTimeoutMS.Load(), 10) + ")"
+}
 
 var pkgLog atomic.Pointer[slog.Logger]
 
@@ -27,22 +43,56 @@ func SetLogger(l *slog.Logger) { pkgLog.Store(l) }
 // transaction cannot upgrade to a write in WAL mode, and the loser
 // gets SQLITE_BUSY regardless of busy_timeout (the corrupt-quarantine
 // path would then rename the other's live file out from under it).
-// Openers of *different* paths never wait on each other.
+// Openers of *different* paths never wait on each other. The wait honours
+// the caller's context (SEC-19.1): a queue of opens must not outlive its
+// requests.
 var (
 	openLocksMu sync.Mutex
-	openLocks   = map[string]*sync.Mutex{}
+	openLocks   = map[string]chan struct{}{}
+
+	// verified holds the paths whose integrity check passed in this process.
+	// The check reads the whole file, so it runs once per path (SEC-19.2), not
+	// per request; a failed open forgets the path so the next open checks again.
+	verifiedMu sync.Mutex
+	verified   = map[string]bool{}
 )
 
-func lockOpen(path string) (unlock func()) {
+// integrityRuns counts the integrity checks that actually ran; tests read it.
+var integrityRuns atomic.Int64
+
+func lockOpen(ctx context.Context, path string) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	openLocksMu.Lock()
-	mu, ok := openLocks[path]
+	ch, ok := openLocks[path]
 	if !ok {
-		mu = &sync.Mutex{}
-		openLocks[path] = mu
+		ch = make(chan struct{}, 1)
+		openLocks[path] = ch
 	}
 	openLocksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func isVerified(path string) bool {
+	verifiedMu.Lock()
+	defer verifiedMu.Unlock()
+	return verified[path]
+}
+
+func setVerified(path string, ok bool) {
+	verifiedMu.Lock()
+	defer verifiedMu.Unlock()
+	if ok {
+		verified[path] = true
+	} else {
+		delete(verified, path)
+	}
 }
 
 // Open creates or opens the durable database. A corrupt file is
@@ -59,8 +109,26 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 			return nil, false, err
 		}
 	}
-	defer lockOpen(path)()
-	db, err := sql.Open("sqlite", "file:"+path+dsnSuffix)
+	unlock, err := lockOpen(ctx, path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	wasVerified := isVerified(path)
+	db, rebuilt, err := openLocked(ctx, path, migrate)
+	if err != nil {
+		setVerified(path, false)
+		if wasVerified && isCorruption(err) {
+			// the file went bad after it was verified (an overwrite behind our
+			// back): check it now rather than on the next request
+			db, rebuilt, err = openLocked(ctx, path, migrate)
+		}
+	}
+	return db, rebuilt, err
+}
+
+func openLocked(ctx context.Context, path string, migrate func(context.Context, *sql.DB) error) (*DB, bool, error) {
+	db, err := sql.Open("sqlite", dsn(path))
 	if err != nil {
 		return nil, false, err
 	}
@@ -68,12 +136,24 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 	out.SetMaxOpenConns(1)
 
 	rebuilt := false
-	if !integrityOK(ctx, out) {
+	ok := true
+	if !isVerified(path) {
+		var ierr error
+		ok, ierr = integrityOK(ctx, out)
+		if ierr != nil {
+			// A transient failure (cancelled context, busy, IO) says nothing
+			// about the file: never quarantine on it, or one aborted request
+			// would wipe every lock and session (SEC-18.1).
+			_ = out.Close()
+			return nil, false, ierr
+		}
+	}
+	if !ok {
 		_ = out.Close()
 		if err := os.Rename(path, path+".corrupt"); err != nil && !os.IsNotExist(err) {
 			return nil, false, err
 		}
-		raw, err := sql.Open("sqlite", "file:"+path+dsnSuffix)
+		raw, err := sql.Open("sqlite", dsn(path))
 		if err != nil {
 			return nil, false, err
 		}
@@ -88,15 +168,41 @@ func OpenDB(ctx context.Context, path string, migrate func(context.Context, *sql
 		_ = out.Close()
 		return nil, rebuilt, err
 	}
+	setVerified(path, true)
 	return out, rebuilt, nil
 }
 
-func integrityOK(ctx context.Context, db *DB) bool {
+// integrityOK reports whether the file passes its integrity check. A non-nil
+// error means the check could not run (context, busy, IO): the caller must not
+// treat that as corruption. Only a failing result or a CORRUPT/NOTADB error
+// from SQLite counts as a damaged file.
+func integrityOK(ctx context.Context, db *DB) (bool, error) {
+	integrityRuns.Add(1)
 	var res string
 	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&res); err != nil {
+		if isCorruption(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return res == "ok", nil
+}
+
+const (
+	sqliteCorrupt = 11
+	sqliteNotADB  = 26
+)
+
+func isCorruption(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
 		return false
 	}
-	return res == "ok"
+	switch se.Code() & 0xff {
+	case sqliteCorrupt, sqliteNotADB:
+		return true
+	}
+	return false
 }
 
 // NeedsRebuild is the rebuildability guard: a database that opens fine

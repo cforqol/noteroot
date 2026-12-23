@@ -9,7 +9,7 @@ import {
   createNotebook, renameNotebook, deleteNotebook,
   listResources, deleteResource, verifyResource, listResourceRefs, fetchResourceFromUrl, listTags, listKarakeepBookmarks,
   lockStatus, setLock, removeLock, unlock, relock,
-  createExportJob, exportJobStatus, exportJobDownloadUrl, cancelExportJob, exportNotebookReady,
+  createExportJob, exportJobStatus, exportJobDownloadUrl, cancelExportJob, exportNotebookReady, exportLeftOutMessage,
   createImportJob, importJobStatus, cancelImportJob, importNotebookResumable,
   uploadImportArchive, completeImportJob,
   getSidebarHidden, putSidebarHidden,
@@ -450,6 +450,34 @@ describe('notebook transfer', () => {
     await expect(exportSelection('nb', ['a.md'], {}, g)).rejects.toMatchObject({ message: 'nothing to export', status: 404 });
   });
 
+  test('streamed exports report what a closed lock left out through onLeftOut', async () => {
+    const blob = new Blob(['x']);
+    const hdrs = { 'X-Noteroot-Export-Skipped': '4', 'X-Noteroot-Export-History': 'omitted' };
+    const f = jest.fn(async () => ({ ok: true, status: 200, blob: async () => blob, headers: { get: (k) => hdrs[k] ?? null } }));
+    const seen = [];
+    await exportNotebook('nb', f, { onLeftOut: (i) => seen.push(i) });
+    await exportSelection('nb', ['a.md'], { onLeftOut: (i) => seen.push(i) }, f);
+    expect(seen).toEqual([
+      { skipped: 4, historyOmitted: true },
+      { skipped: 4, historyOmitted: true },
+    ]);
+    // no header, a junk header, or a response without headers: nothing left out
+    const none = { ok: true, status: 200, blob: async () => blob };
+    await exportNotebook('nb', async () => none, { onLeftOut: (i) => seen.push(i) });
+    const junk = { ...none, headers: { get: (k) => (k === 'X-Noteroot-Export-Skipped' ? 'many' : null) } };
+    await exportSelection('nb', ['a.md'], { onLeftOut: (i) => seen.push(i) }, async () => junk);
+    expect(seen.slice(2)).toEqual([{ skipped: 0, historyOmitted: false }, { skipped: 0, historyOmitted: false }]);
+  });
+
+  test('exportLeftOutMessage says what was left out, and nothing when nothing was', () => {
+    expect(exportLeftOutMessage({})).toBe('');
+    expect(exportLeftOutMessage()).toBe('');
+    expect(exportLeftOutMessage({ skipped: 1 })).toBe('1 note behind a closed lock was left out');
+    expect(exportLeftOutMessage({ skipped: 3, historyOmitted: true }))
+      .toBe('3 notes behind a closed lock were left out; the git history was left out');
+    expect(exportLeftOutMessage({ historyOmitted: true })).toBe('the git history was left out');
+  });
+
   test('importNotebook posts the file multipart, with an optional dry run', async () => {
     const f = mockFetch([{ status: 200, body: { entries: [] } }, { status: 200, body: { dryRun: true } }]);
     const file = new File(['x'], 'notes.tar.gz', { type: 'application/gzip' });
@@ -823,8 +851,16 @@ describe('resumable export/import jobs', () => {
       { status: 200, body: { status: 'done', size: 42 } },
     ]);
     const result = await exportNotebookReady('nb', f, { intervalMs: 1 });
-    expect(result).toEqual({ id: 'abc', url: '/n/nb/export/jobs/abc/download', size: 42 });
+    expect(result).toEqual({ id: 'abc', url: '/n/nb/export/jobs/abc/download', size: 42, skipped: 0, historyOmitted: false });
     expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  test('exportNotebookReady reports what a closed lock left out', async () => {
+    const f = mockFetch([
+      { status: 202, body: { id: 'abc', status: 'building' } },
+      { status: 200, body: { status: 'done', size: 5, skipped: 3, historyOmitted: true } },
+    ]);
+    expect(await exportNotebookReady('nb', f, { intervalMs: 1 })).toMatchObject({ skipped: 3, historyOmitted: true });
   });
 
   test('exportNotebookReady rejects when the build fails', async () => {
@@ -1017,6 +1053,14 @@ describe('offline', () => {
 });
 
 describe('offline-cache mirroring on a first, uncontrolled load (#125)', () => {
+  // The bodies are sealed before they are kept (#357); here a seal that passes them through.
+  let realSeal;
+  beforeEach(() => {
+    realSeal = globalThis.NoterootCacheSeal;
+    globalThis.NoterootCacheSeal = { sealResponse: async (r) => r };
+  });
+  afterEach(() => { globalThis.NoterootCacheSeal = realSeal; });
+
   function fakeCacheStorage() {
     const cache = { put: jest.fn(async () => {}) };
     return { open: jest.fn(async () => cache), cache };

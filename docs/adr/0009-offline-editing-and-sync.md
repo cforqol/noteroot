@@ -21,7 +21,7 @@ Offline today is read-only (#118):
 
 - `web/sw.js` keeps opened notes, the tree, tags, folder prefs, resized
   thumbnails and the notebook list in the Cache Storage bucket
-  `noteroot-offline-v1` (network first, cached copy only when the network
+  `noteroot-offline-v2` (network first, cached copy only when the network
   fails, served with `X-Noteroot-Served-From: offline-cache`). Static assets
   are precached in `noteroot-static-v7-<hash>`.
 - `web/lib/notes-api.js` `request()` is the mutation chokepoint: every
@@ -344,10 +344,16 @@ the key database is evicted while another tab is still running, that tab's later
 records stay unreadable and hidden: accepted, the cause is the browser clearing
 only part of the site's data.
 
-Not covered, filed for 0.7.0: an optional passphrase lock (option B: the key
-derived from a passphrase typed once per session, for shared computers) and the
-service worker's read cache (Cache Storage) and the crash pads in
-localStorage, which still hold plain text. The original proposal follows; its
+Filed for 0.7.0 and built there: the service worker's read cache and the crash
+pads are sealed with the same key (#357), and an optional passphrase lock (option
+B, #356): the key derived from a passphrase typed once per tab, for shared
+computers. The lock uses PBKDF2-SHA-256 (600 000 rounds, random salt) into a
+non-extractable AES-GCM key; the key database keeps only the salt, the rounds
+and a sealed check value. While it is on there is no device key, so the worker
+keeps no read cache. Switching it on or off re-seals the store and the pads
+(`store.rekey`, `rekeyPads`) with a `target` marker that makes a switch cut
+short resumable. A forgotten passphrase removes the local data (no recovery).
+The original proposal follows; its
 "key at sign-in" and "wiped on sign-out" parts were not adopted: the device key
 stays (a codec in another tab keeps working) and the records are what is
 cleared.
@@ -414,7 +420,7 @@ cleared.
   responses as served and is not sealed by this scheme; note that offline
   editing reads the sealed local store, not Cache Storage. Notes opened online
   sit unsealed in the read cache, but explicit sign-out already deletes that
-  cache (`caches.delete` of `noteroot-offline-v1`, `web/app.js`; the Settings
+  cache (`caches.delete` of `noteroot-offline-v2`, `web/app.js`; the Settings
   text says so). A plain-notebook delete purges that notebook's entries (#324), and the
   server sends the deny header for every read from an encrypted notebook.
   **Changed in 0.6.0 (#346, owner decision):** a session that the server reports as
@@ -460,6 +466,9 @@ cleared.
   decision, labelled `deferred`). A note that references an attachment can
   still be edited; uploading while offline stays unavailable and keeps
   failing as today (a chunked upload waits on `whenOnline`, #117).
+  *Amended by [ADR 0013](0013-offline-image-uploads.md) (0.7.0): pasting or
+  dropping an image offline is built (images only, size capped); every other
+  attachment still waits for a connection.*
 - **Settings, tokens, plugins, trash empty, notebook-level operations,
   imports and exports**: not offline; they keep throwing `OfflineError`.
 - **Search.** Server FTS5 is unavailable offline. A **local title and content
@@ -671,7 +680,7 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   transaction, so an edit queued meanwhile is either counted (`foreign`, nothing
   cleared) or written after the clear; it is never wiped.
   **A replace also clears what the previous account left elsewhere** (QA-3.1): the
-  service worker's read cache `noteroot-offline-v1` (plaintext notes, tree,
+  service worker's read cache `noteroot-offline-v2` (plaintext notes, tree,
   pictures, not partitioned by account) is deleted through the same
   `deleteOfflineCache()` helper as sign-out and Discard, injected into the lib
   modules as `onAccountReplaced` (engine: per-run claim and store-open claim;
@@ -700,7 +709,7 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   device. Keep them (they stay unsent) or discard them." The question names the owner (the user name only, never content) and says that
   Discard also removes this device's offline copies. **Discard** clears the
   local store through `dropLocalCopies(null)` **and** the service worker's read
-  cache `noteroot-offline-v1` (one helper shared with sign-out; the static cache
+  cache `noteroot-offline-v2` (one helper shared with sign-out; the static cache
   stays), records the new owner and resumes; **Keep** changes nothing; the question is not asked again in the same page
   lifetime (a later refused edit only shows its message) until the halted engine
   has left `account-mismatch`, and it is asked again after a reload. After Keep, the owner signing in
@@ -914,7 +923,7 @@ What #151/#152 already kept (a clean copy of every opened note through
   #153 returns early for an unknown user and still decides when the store
   changes hands). On a shared browser, signing out is the control: it clears
   the local data (#158). Without it, the browser storage (IndexedDB and the
-  `noteroot-offline-v1` service worker cache) is readable by any local user
+  `noteroot-offline-v2` service worker cache) is readable by any local user
   anyway, so this rule adds no exposure beyond that model.
 - **Exclusion filtering.** Tree and tag snapshots are filtered by folder and
   note level exclusions both when stored and when read, and trimmed when an
@@ -981,8 +990,8 @@ What #151/#152 already kept (a clean copy of every opened note through
 | #154 | Conflict handling (conflict copy, `conflicts` store, resolution API; provisional per #175). **Implemented** for edit-edit, edit-delete, create-create and delete-edit in the engine (the last two with #152); the resolution dialog is #155 |
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
-| #157 | Exclusions: deferred, out of v1 |
-| #158 | Exclusions (encrypted and locked notebooks): implemented, exclusion list memory-only; Local data at rest: device key built for the IndexedDB store (0.6.0); passphrase lock, read cache and crash pads follow in 0.7.0 |
+| #157 | Exclusions: deferred, out of v1; built for images in 0.7.0 (outbox type `upload`, store `blobs`, schema 3): [ADR 0013](0013-offline-image-uploads.md) |
+| #158 | Exclusions (encrypted and locked notebooks): implemented, exclusion list memory-only; Local data at rest: device key built for the IndexedDB store (0.6.0); read cache and crash pads sealed with the same key in 0.7.0 (#357); passphrase lock built in 0.7.0 (#356) |
 | #159 | Decision 3 and 4 (`Idempotency-Key`, retention, no change cursor) |
 | #160 | Service worker upgrade safety |
 | #161 | Tested end to end across all sections (Playwright); depends on #160 |

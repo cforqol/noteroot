@@ -25,15 +25,18 @@
  */
 
 import { listDrafts } from './prefs.js';
+import { hasToken, resolveTokens, discardTokens, DONE_KEEP_MS } from './offline-attach.js';
 
 export const DB_NAME = 'noteroot-offline';
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 /** A crash pad of another tab written this recently belongs to a live tab and is not imported (#326). */
 export const LIVE_PAD_MS = 30000;
 
-export const OP_TYPES = ['create', 'update', 'rename', 'move', 'delete'];
+export const OP_TYPES = ['create', 'update', 'rename', 'move', 'delete', 'upload'];
 export const OP_STATES = ['pending', 'inflight', 'paused', 'conflict', 'failed'];
+/** The stores whose records carry a sealed payload. */
+const RECORD_STORES = ['notes', 'outbox', 'conflicts', 'tree', 'blobs'];
 
 /** Base class: callers can `instanceof` it to tell store problems apart. */
 export class OfflineStoreError extends Error {
@@ -81,6 +84,12 @@ export const identityCodec = {
     if (value?.nrEnc === 1) throw new UndecryptableError();
     return value;
   },
+  // Queued images (#157) stay raw bytes; a sealed buffer is refused like a sealed payload.
+  sealBytes: async (bytes) => bytes,
+  openBytes: async (value) => {
+    if (value?.nrEnc === 1) throw new UndecryptableError();
+    return value;
+  },
 };
 
 /**
@@ -88,6 +97,14 @@ export const identityCodec = {
  * (records of earlier versions are never touched unless a step does it).
  */
 export const MIGRATIONS = {
+  // Version 3 adds the queued image bytes (#157, ADR 0013). A tab on code from before it
+  // fails to open the database (newer schema: online only), like for version 2.
+  3(db, tx) {
+    const blobs = db.createObjectStore('blobs', { keyPath: 'id' });
+    blobs.createIndex('slug', 'slug');
+    blobs.createIndex('state', 'state');
+    tx.objectStore('meta').put({ name: 'schemaVersion', value: 3 });
+  },
   // Version 2 has the same stores. It exists so that a tab still running code from before
   // the store could be encrypted (#158) fails to open it (a newer schema: online only)
   // instead of overwriting sealed records with plain ones.
@@ -310,6 +327,9 @@ function makeStore({ db, codec, now, newId, log }) {
     return out.filter(Boolean);
   }
 
+  // A database still on schema 1 or 2 (a test of old code) has no blobs store.
+  const recordStores = () => RECORD_STORES.filter((n) => db.objectStoreNames.contains(n));
+
   async function decodeNote(rec) {
     const p = await codec.open(rec.sealed);
     return { id: rec.id, slug: rec.slug, dirty: !!rec.dirty, updatedAt: rec.updatedAt, ...p };
@@ -331,6 +351,9 @@ function makeStore({ db, codec, now, newId, log }) {
   // `baseContent`: the text of an update's `baseSha`, for the three-way merge (#316).
   // `folder`: the operation is on a folder; `serverId`: the ULID that replaced `tempId` (#152).
   const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'serverId', 'folder', 'baseSha', 'createOnly', 'lastError', 'currentSha', 'baseContent'];
+  // An `upload` (#157): the blob it sends, the image's sha, name and size, and the id of the
+  // chunked upload on the server, kept so a cut transfer resumes at the server's offset.
+  const UPLOAD_PAYLOAD = ['blobId', 'sha', 'name', 'size', 'uploadId'];
 
   function pick(obj, keys) {
     const out = {};
@@ -358,7 +381,7 @@ function makeStore({ db, codec, now, newId, log }) {
     const rec = {
       opId: o.opId, type: o.type, slug: o.slug, state: o.state,
       attempts: o.attempts, nextAttemptAt: o.nextAttemptAt, createdAt: o.createdAt,
-      sealed: await codec.seal(pick(o, OP_PAYLOAD)),
+      sealed: await codec.seal(pick(o, [...OP_PAYLOAD, ...UPLOAD_PAYLOAD])),
     };
     // A discard that holds the operation while its text is kept (#336, #337).
     if (o.held) Object.assign(rec, { held: o.held, heldAt: o.heldAt });
@@ -438,6 +461,146 @@ function makeStore({ db, codec, now, newId, log }) {
     }
     log.debug('operation queued', { opId: rec.opId, type: rec.type, seq });
     return { seq, opId: rec.opId };
+  }
+
+  // --- queued images (#157, ADR 0013) ---
+
+  async function decodeBlob(rec) {
+    const p = await codec.open(rec.sealed);
+    return {
+      id: rec.id, slug: rec.slug, state: rec.state, size: rec.size, createdAt: rec.createdAt,
+      ...(rec.doneAt ? { doneAt: rec.doneAt } : {}), ...p,
+    };
+  }
+
+  /** The images of a notebook, queued and recently uploaded ones, without their bytes. */
+  async function listBlobs(slug) {
+    const raw = await run(['blobs'], 'readonly', ({ blobs }) => req(blobs.index('slug').getAll(slug)));
+    return decodeAll(raw, decodeBlob);
+  }
+
+  /** One image record, or null; `bytes: true` also opens its bytes (an ArrayBuffer, absent once uploaded). Throws UndecryptableError when unreadable. */
+  async function getBlob(id, { bytes = false } = {}) {
+    const rec = await run(['blobs'], 'readonly', ({ blobs }) => req(blobs.get(id)));
+    if (!rec) return null;
+    const meta = await decodeBlob(rec);
+    return bytes && rec.data !== undefined ? { ...meta, bytes: await codec.openBytes(rec.data) } : meta;
+  }
+
+  /** How many images wait to upload and how many bytes they take (read from the clear fields, nothing decoded). */
+  function blobStats() {
+    return run(['blobs'], 'readonly', async ({ blobs }) => {
+      const queued = await req(blobs.index('state').getAll('queued'));
+      return { count: queued.length, bytes: queued.reduce((sum, r) => sum + r.size, 0) };
+    });
+  }
+
+  /**
+   * Keep an image and queue its upload, in one transaction: the sealed bytes
+   * and the `upload` operation are both stored or neither (a refused write is a
+   * quota error and leaves nothing). The note text that holds the placeholder
+   * is the caller's ordinary edit. Resolves to `{seq, opId, blobId}`, or to
+   * `{deduped: true}` when this image (by sha) is kept for the notebook already.
+   */
+  function enqueueUpload(upload) {
+    return serial(() => enqueueUploadLocked(upload));
+  }
+
+  async function enqueueUploadLocked({ slug, path, sha, name, mime, bytes }) {
+    if (!slug) throw new TypeError('an image upload needs a notebook slug');
+    if (!path) throw new TypeError('an image upload needs the path of its note');
+    if ((await listBlobs(slug)).some((b) => b.sha === sha)) return { deduped: true };
+    const size = bytes.byteLength;
+    const blobRec = {
+      id: newId(), slug, state: 'queued', size, createdAt: now(),
+      sealed: await codec.seal({ sha, name, mime }), data: await codec.sealBytes(bytes),
+    };
+    const opRec = await sealOp({
+      type: 'upload', slug, path, blobId: blobRec.id, sha, name, size,
+      opId: newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
+    });
+    const seq = await run(['blobs', 'outbox'], 'readwrite', async ({ blobs, outbox }) => {
+      await req(blobs.put(blobRec));
+      return req(outbox.add(opRec));
+    });
+    log.debug('image queued', { opId: opRec.opId, blobId: blobRec.id, size });
+    return { seq, opId: opRec.opId, blobId: blobRec.id };
+  }
+
+  /** Copies of a notebook whose text holds the token of `sha`, rewritten by `change(text)`, ready to be written back. */
+  async function rewrittenCopies(slug, sha, change) {
+    const copies = (await listNotes(slug)).filter((n) => hasToken(n.content, sha));
+    return Promise.all(copies.map(async (n) => ({
+      id: n.id, was: n.updatedAt, rec: await sealNote({ ...n, content: change(n.content), updatedAt: now() }),
+    })));
+  }
+
+  /** Write rewritten copies that nobody changed since they were read; resolves to how many were written. */
+  async function writeRewritten(notes, rewritten) {
+    let written = 0;
+    for (const r of rewritten) {
+      const cur = await req(notes.get(r.id));
+      if (cur && cur.updatedAt === r.was) {
+        await req(notes.put(r.rec));
+        written += 1;
+      }
+    }
+    return written;
+  }
+
+  /**
+   * An `upload` was stored on the server (#157), in one transaction: the
+   * operation goes, the image becomes `done` (metadata kept for DONE_KEEP_MS so a
+   * late autosave that still holds the token can be rewritten; the bytes are
+   * freed) and every local copy of the notebook with the token gets the final
+   * link, staying dirty and keeping its `baseSha`. A copy another tab saved since
+   * it was read is left (the send-time substitution covers it). Done images past
+   * their time are swept. Resolves to `{rewritten}`, or null when the operation
+   * is gone.
+   */
+  function completeUpload(seq, { sha }) {
+    return serial(() => completeUploadLocked(seq, { sha }));
+  }
+
+  async function completeUploadLocked(seq, { sha }) {
+    const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
+    if (!raw) return null;
+    const op = await decodeOp(raw);
+    const rewritten = await rewrittenCopies(op.slug, sha, (text) => resolveTokens(text, op.slug, [sha]));
+    const blob = op.blobId ? await run(['blobs'], 'readonly', ({ blobs }) => req(blobs.get(op.blobId))) : null;
+    const doneRec = blob && (({ data, ...rest }) => ({ ...rest, state: 'done', doneAt: now() }))(blob);
+    const cutoff = now() - DONE_KEEP_MS;
+    const count = await run(['outbox', 'notes', 'blobs'], 'readwrite', async ({ outbox, notes, blobs }) => {
+      if (!(await req(outbox.get(seq)))) return null;
+      const written = await writeRewritten(notes, rewritten);
+      await req(outbox.delete(seq));
+      if (doneRec) await req(blobs.put(doneRec));
+      for (const b of await req(blobs.index('state').getAll('done'))) if (b.doneAt < cutoff) await req(blobs.delete(b.id));
+      return written;
+    });
+    if (count === null) return null;
+    log.debug('upload completed', { seq, rewritten: count });
+    return { rewritten: count };
+  }
+
+  /**
+   * Give up an upload (#157): the operation and the image go and every local
+   * copy of the notebook gets plain text where the placeholder was, so nothing
+   * dangles. Not one in flight (`'busy'`); null when it is gone.
+   */
+  async function discardUploadLocked(op) {
+    const rewritten = await rewrittenCopies(op.slug, op.sha, (text) => discardTokens(text, op.sha, op.name));
+    const done = await run(['outbox', 'notes', 'blobs'], 'readwrite', async ({ outbox, notes, blobs }) => {
+      const cur = await req(outbox.get(op.seq));
+      if (!cur || cur.state === 'inflight') return false;
+      await writeRewritten(notes, rewritten);
+      await req(outbox.delete(op.seq));
+      if (op.blobId) await req(blobs.delete(op.blobId));
+      return true;
+    });
+    if (!done) return 'busy';
+    log.debug('upload discarded', { seq: op.seq });
+    return { removed: 1 };
   }
 
   /** Every dirty note copy of every notebook, decoded (unsynced work, #151). */
@@ -709,6 +872,7 @@ function makeStore({ db, codec, now, newId, log }) {
     if (!raw) return null;
     if (raw.state === 'inflight') return 'busy';
     const op = await decodeOp(raw);
+    if (op.type === 'upload') return discardUploadLocked(op);
     const text = !op.folder && (op.type === 'update' || op.type === 'create');
     const related = text
       ? (await listOutbox()).filter((o) => o.seq !== seq && o.slug === op.slug && o.path === op.path
@@ -844,7 +1008,9 @@ function makeStore({ db, codec, now, newId, log }) {
     for (const d of listDrafts(pads)) {
       let pad;
       try {
-        pad = JSON.parse(pads.getItem(d.key));
+        const raw = pads.getItem(d.key);
+        // A pad sealed by the device codec (#357) opens here; a plain one parses.
+        pad = typeof codec.openText === 'function' ? await codec.openText(raw) : JSON.parse(raw);
       } catch {
         pad = null;
       }
@@ -876,22 +1042,26 @@ function makeStore({ db, codec, now, newId, log }) {
 
   /**
    * Unsynced work held locally, counted without decoding anything: dirty
-   * note copies, queued operations and unresolved conflicts. `slug`
+   * note copies, queued operations, unresolved conflicts and queued images
+   * (the images are also operations; they are named for the warning text). `slug`
    * limits the count to one notebook; omit it for the whole store.
    */
   function countUnsynced(slug) {
     const mine = (r) => slug === undefined || r.slug === slug;
-    return run(['notes', 'outbox', 'conflicts'], 'readonly', async ({ notes, outbox, conflicts }) => {
-      const [dirty, ops, conf] = await Promise.all([
-        req(notes.index('dirty').getAll(1)), req(outbox.getAll()), req(conflicts.getAll()),
+    return run(['notes', 'outbox', 'conflicts', 'blobs'], 'readonly', async ({ notes, outbox, conflicts, blobs }) => {
+      const [dirty, ops, conf, imgs] = await Promise.all([
+        req(notes.index('dirty').getAll(1)), req(outbox.getAll()), req(conflicts.getAll()), req(blobs.index('state').getAll('queued')),
       ]);
-      return { dirtyNotes: dirty.filter(mine).length, outbox: ops.filter(mine).length, conflicts: conf.filter(mine).length };
+      return {
+        dirtyNotes: dirty.filter(mine).length, outbox: ops.filter(mine).length, conflicts: conf.filter(mine).length,
+        blobs: imgs.filter(mine).length,
+      };
     });
   }
 
   /**
    * Remove every local record of one notebook (notes, tree snapshot,
-   * outbox operations, conflicts), or of all notebooks when `slug` is
+   * outbox operations, conflicts, queued images), or of all notebooks when `slug` is
    * omitted (sign-out, #158). One transaction: either all of it goes or
    * none. It asks nothing; callers warn about unsynced work first
    * (offline-policy.js).
@@ -901,18 +1071,20 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   async function clearLocked(slug) {
-    await run(['notes', 'tree', 'outbox', 'conflicts', 'meta'], 'readwrite', async (st) => {
+    await run(['notes', 'tree', 'outbox', 'conflicts', 'blobs', 'meta'], 'readwrite', async (st) => {
       if (slug === undefined) {
         // The schema version in `meta` stays; the account the data belongs to goes with it.
-        await Promise.all([st.notes, st.tree, st.outbox, st.conflicts].map((s) => req(s.clear())));
+        await Promise.all([st.notes, st.tree, st.outbox, st.conflicts, st.blobs].map((s) => req(s.clear())));
         await req(st.meta.delete('owner'));
         return;
       }
-      const [noteIds, ops, conf] = await Promise.all([
+      const [noteIds, ops, conf, blobIds] = await Promise.all([
         req(st.notes.index('slug').getAllKeys(slug)), req(st.outbox.getAll()), req(st.conflicts.getAll()),
+        req(st.blobs.index('slug').getAllKeys(slug)),
       ]);
       await Promise.all([
         ...noteIds.map((id) => req(st.notes.delete(id))),
+        ...blobIds.map((id) => req(st.blobs.delete(id))),
         req(st.tree.delete(slug)),
         ...ops.filter((o) => o.slug === slug).map((o) => req(st.outbox.delete(o.seq))),
         ...conf.filter((c) => c.slug === slug).map((c) => req(st.conflicts.delete(c.id))),
@@ -946,7 +1118,7 @@ function makeStore({ db, codec, now, newId, log }) {
     // One readwrite transaction over every store involved, in the serialized
     // writer: the count of unsynced work and the clear cannot be separated by
     // an edit another tab queues (IndexedDB orders the two transactions).
-    return serial(() => run(['notes', 'tree', 'outbox', 'conflicts', 'meta'], 'readwrite', async (st) => {
+    return serial(() => run(['notes', 'tree', 'outbox', 'conflicts', 'blobs', 'meta'], 'readwrite', async (st) => {
       const rec = await req(st.meta.get('owner'));
       const owner = rec?.value ?? null;
       if (owner === user) return 'same';
@@ -958,7 +1130,7 @@ function makeStore({ db, codec, now, newId, log }) {
         req(st.notes.index('dirty').count(1)), req(st.outbox.count()), req(st.conflicts.count()),
       ]);
       if (dirtyNotes || outbox || conflicts) return 'foreign';
-      await Promise.all([st.notes, st.tree, st.outbox, st.conflicts].map((s) => req(s.clear())));
+      await Promise.all([st.notes, st.tree, st.outbox, st.conflicts, st.blobs].map((s) => req(s.clear())));
       await req(st.meta.put({ name: 'owner', value: user }));
       return 'replaced';
     }));
@@ -1008,7 +1180,7 @@ function makeStore({ db, codec, now, newId, log }) {
 
   /** True when any record holds a sealed payload (the marker of device-codec.js). */
   async function hasSealedRecords() {
-    for (const name of ['notes', 'outbox', 'conflicts', 'tree']) {
+    for (const name of recordStores()) {
       const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
       if (recs.some((r) => r.sealed?.nrEnc === 1)) return true;
     }
@@ -1025,7 +1197,7 @@ function makeStore({ db, codec, now, newId, log }) {
     if (typeof codec.isSealed !== 'function') return Promise.resolve(0);
     return serial(async () => {
       let removed = 0;
-      for (const name of ['notes', 'outbox', 'conflicts', 'tree']) {
+      for (const name of recordStores()) {
         const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
         for (const rec of recs) {
           if (!rec.sealed || !codec.isSealed(rec.sealed)) continue;
@@ -1054,7 +1226,7 @@ function makeStore({ db, codec, now, newId, log }) {
     if (typeof codec.isSealed !== 'function') return Promise.resolve(0);
     return serial(async () => {
       let sealedCount = 0;
-      for (const name of ['notes', 'outbox', 'conflicts', 'tree']) {
+      for (const name of recordStores()) {
         const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
         for (const rec of recs) {
           if (!rec.sealed || codec.isSealed(rec.sealed)) continue;
@@ -1082,12 +1254,60 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   /**
-   * How much the local note and tree records take, in bytes (an estimate:
-   * the size of what is stored, #156). Nothing is decoded.
+   * Re-seal under this store's codec what `from` (another codec) sealed (#356,
+   * switching the passphrase lock on or off). A record this codec already opens is
+   * left; one neither can open is skipped and counted. A record that changed while
+   * it was being re-sealed is counted as `skipped` and needs another run.
+   * Resolves to `{resealed, unreadable, skipped}`.
+   */
+  function rekey(from) {
+    return serial(async () => {
+      const out = { resealed: 0, unreadable: 0, skipped: 0 };
+      for (const name of recordStores()) {
+        const recs = await run([name], 'readonly', (st) => req(st[name].getAll()));
+        for (const rec of recs) {
+          if (!rec.sealed || !codec.isSealed(rec.sealed)) continue;
+          let sealed;
+          let data;
+          try {
+            await codec.open(rec.sealed);
+            continue; // already under this codec's key
+          } catch (e) {
+            if (!(e instanceof UndecryptableError)) throw e;
+          }
+          try {
+            sealed = await codec.seal(await from.open(rec.sealed));
+            // A queued image's bytes (#157) are sealed apart from its metadata, in the same write.
+            if (rec.data) data = await codec.sealBytes(await from.openBytes(rec.data));
+          } catch (e) {
+            if (!(e instanceof UndecryptableError)) throw e;
+            out.unreadable += 1;
+            continue;
+          }
+          const was = JSON.stringify(rec.sealed);
+          const done = await run([name], 'readwrite', async (st) => {
+            const cur = await req(st[name].get(rec[st[name].keyPath]));
+            if (!cur) return 'gone';
+            if (JSON.stringify(cur.sealed) !== was) return 'changed';
+            await req(st[name].put({ ...cur, sealed, ...(data ? { data } : {}) }));
+            return 'done';
+          });
+          if (done === 'done') out.resealed += 1;
+          else if (done === 'changed') out.skipped += 1;
+        }
+      }
+      log.debug('local records re-sealed', out);
+      return out;
+    });
+  }
+
+  /**
+   * How much the local note, tree and queued image records take, in bytes (an
+   * estimate: the size of what is stored, #156, #157). Nothing is decoded.
    */
   async function usage() {
-    const [notes, trees] = await run(['notes', 'tree'], 'readonly', (st) => Promise.all([req(st.notes.getAll()), req(st.tree.getAll())]));
-    return [...notes, ...trees].reduce((sum, r) => sum + sizeOf(r.sealed), 0);
+    const [notes, trees, blobs] = await run(['notes', 'tree', 'blobs'], 'readonly', (st) => Promise.all([req(st.notes.getAll()), req(st.tree.getAll()), req(st.blobs.getAll())]));
+    return [...notes, ...trees, ...blobs].reduce((sum, r) => sum + sizeOf(r.sealed) + sizeOf(r.data), 0);
   }
 
   /**
@@ -1115,7 +1335,8 @@ function makeStore({ db, codec, now, newId, log }) {
     enqueue, listOutbox, updateOp, holdOp, releaseHold, releaseStaleHolds, discardOp, completeOp, completeUpdate, commit,
     listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     getTreeData, putTreeData, updateTreeData, usage, clearClean,
-    importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount, protect, dropUnreadable,
+    listBlobs, getBlob, blobStats, enqueueUpload, completeUpload,
+    importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount, protect, dropUnreadable, rekey,
     protection: codec.protection ?? 'none',
     hasSealedRecords,
     unreadableRemoved: 0,

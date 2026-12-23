@@ -108,6 +108,12 @@
       </div>
       <div id="collections-list" class="collections-list" role="list" aria-label="Collections"></div>
     </div>
+    <div id="comments-section" class="comments-section sidebar-section" data-sidebar-section="comments" hidden>
+      <button id="comments-toggle" type="button" class="comments-header" aria-expanded="true" aria-controls="comments-list">
+        <span id="comments-caret" class="caret">▾</span><span>Comments</span><span id="comments-count" class="count"></span>
+      </button>
+      <div id="comments-list" class="comments-list" role="list" aria-label="Comments"></div>
+    </div>
     <div id="trash-section" class="trash-section sidebar-section" data-sidebar-section="trash" hidden>
       <div class="trash-header">
         <button id="trash-toggle" type="button" class="trash-toggle" aria-expanded="true" aria-controls="trash-sidebar-list">
@@ -194,6 +200,15 @@
         <button id="split-done" class="btn small primary" hidden>Done</button>
       </div>
     </section>
+    <section id="pdf-pane" hidden aria-label="PDF reader">
+      <div id="pdf-divider" class="pdf-divider" role="separator" tabindex="0" aria-label="Resize the PDF reader" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50"></div>
+      <div class="split-head">
+        <span id="pdf-title" class="split-path">PDF</span>
+        <span class="spacer"></span>
+        <button id="pdf-close" class="btn small icon-btn ghost" aria-label="Close the PDF reader" title="Close the PDF reader">✕</button>
+      </div>
+      <iframe id="pdf-frame" title="PDF"></iframe>
+    </section>
     <aside id="readpane" hidden aria-label="Note panel">
       <div class="rp-head">
         <span class="rp-title">Note panel</span>
@@ -210,6 +225,10 @@
       <section class="rp-sec" id="rp-tags" hidden>
         <h2>Tags</h2>
         <div class="rp-tags" aria-label="Tags"></div>
+      </section>
+      <section class="rp-sec" id="rp-comments" hidden>
+        <h2>Comments</h2>
+        <ul class="rp-list"></ul>
       </section>
       <section class="rp-sec" id="rp-out" hidden>
         <h2>Outgoing links</h2>
@@ -719,6 +738,15 @@
             <button id="clear-offline-cache" class="btn">Clear cache</button>
           </div>
           </div>
+          <div class="setting" id="offline-lock-row" hidden>
+            <div class="setting-label">Passphrase lock<small>For a shared computer: seal the notes kept on this device with a passphrase you type once for each tab, instead of a key this browser keeps.</small></div>
+            <div class="lock-actions">
+              <button id="offline-lock-enable" class="btn" hidden>Set passphrase…</button>
+              <button id="offline-lock-unlock" class="btn" hidden>Unlock…</button>
+              <button id="offline-lock-disable" class="btn" hidden>Remove passphrase…</button>
+              <button id="offline-lock-forget" class="btn danger" hidden>Forgot it…</button>
+            </div>
+          </div>
           <div class="status-row"><span class="status-label">Cached size:</span><span id="offline-cache-size" class="status-value">—</span></div>
           <div class="status-row"><span class="status-label">Notes kept for editing offline:</span><span id="offline-protection" class="status-value">—</span></div>
         </section>
@@ -820,6 +848,25 @@
           <p class="help-text"><strong>Upload limit:</strong> a server-wide cap, applied to each notebook separately. It is not set here: put
             <code>NOTEROOT_QUOTA_BYTES=1073741824</code> (1 GiB; <code>0</code> or unset means no limit) in the server's environment — for Docker,
             the <code>environment:</code> list in <code>deploy/compose.yaml</code> — and restart noteroot. Once a notebook is full, uploads are refused.</p>
+          <h4 class="settings-subheading settings-subheading--spaced">Notes in object storage</h4>
+          <p id="sl-status" class="help-text" role="status"></p>
+          <fieldset id="sl-books" class="sl-books" aria-label="Notebooks to move" hidden></fieldset>
+          <div class="setting"><button id="sl-plan" class="btn" type="button" hidden>Review the move</button></div>
+          <p id="sl-plan-text" class="help-text" role="status"></p>
+          <div class="setting"><button id="sl-start" class="btn primary" type="button" hidden>Copy the notes now</button></div>
+          <div class="setting"><button id="sl-back" class="btn" type="button" hidden>Move notes back to this server&rsquo;s disk</button></div>
+          <p id="sl-back-text" class="help-text" role="status"></p>
+          <div class="setting"><button id="sl-back-start" class="btn primary" type="button" hidden>Copy the notes back now</button></div>
+          <div id="sl-progress" hidden>
+            <progress id="sl-bar" max="100" value="0" aria-label="Copy progress"></progress>
+            <p id="sl-progress-text" class="help-text" role="status"></p>
+            <button id="sl-resume" class="btn" type="button" hidden>Resume the copy</button>
+          </div>
+          <div id="sl-cleanup" hidden>
+            <p id="sl-cleanup-text" class="help-text"></p>
+            <button id="sl-cleanup-run" class="btn" type="button" hidden>Remove the local attachment copies</button>
+            <button id="sl-cleanup-keep" class="btn ghost" type="button">Keep them</button>
+          </div>
           <h4 class="settings-subheading settings-subheading--spaced">Object storage location</h4>
           <p class="help-text">Point NoteRoot at another S3 location. Checking only reads it. Nothing changes until you pick start fresh or attach, and then only after a restart; the previous location is never touched or deleted. Credentials stay in the server's environment.</p>
           <div id="storage-change-pending" class="help-text" hidden></div>

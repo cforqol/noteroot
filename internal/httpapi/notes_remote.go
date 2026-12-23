@@ -9,6 +9,7 @@ import (
 
 	"noteroot/internal/notebooks"
 	"noteroot/internal/objstore"
+	"noteroot/internal/storecfg"
 	"noteroot/internal/vault"
 )
 
@@ -22,11 +23,116 @@ type notesRemote struct {
 	id    string
 }
 
-// noteRemoteEnabled reports whether notes are written to the object store:
-// S3 is configured and the opt-in is set. Otherwise no note ever causes an
-// object-store call.
+// globalExternal is the server-wide default where notes live: the opt-in of
+// the environment, the mode file or a fresh install's choice.
+func (s *Server) globalExternal() bool {
+	return s.cfg.S3Notes || s.notesFresh.Load()
+}
+
+// noteRemoteEnabled reports whether any notebook's notes are written to the
+// object store: S3 is configured and the default or some notebook is set to
+// it (#360). It guards what is global (the probe loop, the start fill, the
+// health route); what concerns one notebook asks noteRemoteFor. Otherwise no
+// note ever causes an object-store call.
 func (s *Server) noteRemoteEnabled() bool {
-	return s.cfg.S3Notes && s.cfg.S3Enabled()
+	if !s.cfg.S3Enabled() {
+		return false
+	}
+	if s.globalExternal() {
+		return true
+	}
+	for _, nb := range s.reg.List() {
+		if s.bookMode(nb) == storecfg.ModeExternal {
+			return true
+		}
+	}
+	return false
+}
+
+// anyOwnMode reports whether some registered notebook has a mode of its own.
+// An entry of the mode file that no notebook has (a deleted one) counts for
+// nothing.
+func (s *Server) anyOwnMode() bool {
+	for _, nb := range s.reg.List() {
+		if s.bookMode(nb) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// bookMode is the notebook's own mode from the mode file (empty when it
+// follows the default); the key is its id, so a rename keeps it.
+func (s *Server) bookMode(nb *notebooks.Notebook) string {
+	return s.cfg.Books[nb.Manifest.ID]
+}
+
+// noteRemoteFor reports whether this notebook's notes live in the object
+// store: its own mode, else the default (#360).
+func (s *Server) noteRemoteFor(nb *notebooks.Notebook) bool {
+	if !s.cfg.S3Enabled() {
+		return false
+	}
+	switch s.bookMode(nb) {
+	case storecfg.ModeExternal:
+		return true
+	case storecfg.ModeLocal:
+		return false
+	}
+	return s.globalExternal()
+}
+
+// storePrefixFree refuses (ErrTargetNotEmpty) a new notebook that would live
+// in the object store under a slug whose prefix already holds objects: an
+// earlier notebook of that name, moved back to disk or deleted while on disk,
+// left them (noteroot never deletes from the store), and the new notebook must
+// not silently adopt them. A notebook that follows the disk default never
+// reads the store, so nothing is asked.
+func (s *Server) storePrefixFree(ctx context.Context, slug string) error {
+	if _, exists := s.reg.Get(slug); exists || !notebooks.ValidSlug(slug) || !s.cfg.S3Enabled() || !s.globalExternal() {
+		return nil
+	}
+	if err := s.storageGate(); err != nil {
+		return err
+	}
+	st, id, err := s.remoteStore(ctx)
+	if err != nil {
+		return err
+	}
+	ks, err := objstore.NewKeyspace(id, slug)
+	if err != nil {
+		return err
+	}
+	cctx, cancel := context.WithTimeout(ctx, objstore.DefaultWriteTimeout)
+	defer cancel()
+	page, err := st.List(cctx, ks.Prefix(), "", 1)
+	if err != nil {
+		return storeClass(err)
+	}
+	if len(page.Items) > 0 {
+		return objstore.ErrTargetNotEmpty
+	}
+	return nil
+}
+
+// noteRemoteSlug is noteRemoteFor by slug; an unknown notebook has none.
+func (s *Server) noteRemoteSlug(slug string) bool {
+	nb, ok := s.reg.Get(slug)
+	return ok && s.noteRemoteFor(nb)
+}
+
+// attachmentsLocal reports whether the notebook's attachments are on this
+// server's disk by the owner's choice: its own mode is local, or it has none
+// and the default is local. Without a choice they stay where they always were
+// (the object store when it is configured).
+func (s *Server) attachmentsLocal(nb *notebooks.Notebook) bool {
+	switch s.bookMode(nb) {
+	case storecfg.ModeExternal:
+		return false
+	case storecfg.ModeLocal:
+		return true
+	}
+	return s.cfg.DataLocal
 }
 
 // remoteStore returns the store and its id after the start check. The
@@ -95,7 +201,7 @@ func isStorageError(err error) bool {
 // start check included) and ask it. Without the opt-in it is the plain vault.
 func (s *Server) vaultForRead(ctx context.Context, nb *notebooks.Notebook) *vault.Vault {
 	v := vault.Open(nb.Layout.Vault())
-	if !s.noteRemoteEnabled() {
+	if !s.noteRemoteFor(nb) {
 		return v
 	}
 	slug := nb.Manifest.Slug
@@ -132,7 +238,7 @@ func (s *Server) warnVisibleKeys() {
 		return
 	}
 	for _, nb := range s.reg.List() {
-		if !vault.IsOpaque(nb.Layout.Vault()) {
+		if s.noteRemoteFor(nb) && !vault.IsOpaque(nb.Layout.Vault()) {
 			s.log.Warn("note storage: note paths are object keys visible to the bucket operator; hide file names to avoid it",
 				"notebook", nb.Manifest.Slug)
 		}
@@ -154,6 +260,9 @@ func (s *Server) hydrateCold(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !s.noteRemoteFor(nb) {
+			continue
+		}
 		v := s.vaultForRead(ctx, nb)
 		if err := v.WarmFromRemote(); err != nil {
 			s.log.Warn("note storage: the cache could not be filled", "notebook", nb.Manifest.Slug, "reason", offsiteReason(err))
@@ -172,7 +281,7 @@ func (s *Server) hydrateCold(ctx context.Context) {
 // goes to vaultError.
 func (s *Server) vaultForWrite(ctx context.Context, nb *notebooks.Notebook) (*vault.Vault, error) {
 	v := vault.Open(nb.Layout.Vault())
-	if !s.noteRemoteEnabled() {
+	if !s.noteRemoteFor(nb) {
 		return v, nil
 	}
 	if err := s.storageGate(); err != nil {
@@ -193,7 +302,7 @@ func (s *Server) vaultForWrite(ctx context.Context, nb *notebooks.Notebook) (*va
 // opt-in, the notebook's keyspace in the object store, resolved lazily; nil
 // otherwise.
 func (s *Server) conversionRemote(nb *notebooks.Notebook) *vault.Remote {
-	if !s.noteRemoteEnabled() {
+	if !s.noteRemoteFor(nb) {
 		return nil
 	}
 	slug := nb.Manifest.Slug
@@ -217,7 +326,7 @@ func (s *Server) conversionRemote(nb *notebooks.Notebook) *vault.Remote {
 // step, so a failure here changes nothing; the old objects are removed by
 // finishNotebookMove afterwards.
 func (s *Server) startNotebookMove(ctx context.Context, from string, dst func(id string) (string, error), requireEmpty bool) (*objstore.Move, error) {
-	if !s.noteRemoteEnabled() {
+	if !s.noteRemoteSlug(from) {
 		return nil, nil
 	}
 	if err := s.storageGate(); err != nil {

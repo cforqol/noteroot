@@ -329,6 +329,10 @@ func trashName(name string) bool {
 	return strings.HasSuffix(name, ".md") || legacyCollision.MatchString(name) || validID(name)
 }
 
+// IsTrashName is trashName for callers outside the package that list a trash
+// directory by file.
+func IsTrashName(name string) bool { return trashName(name) }
+
 // Read returns a trashed note's record and contents, for previewing it
 // without restoring it.
 func (t *Trash) Read(name string) (TrashEntry, []byte, error) {
@@ -470,6 +474,11 @@ func (t *Trash) Restore(name string) (string, error) {
 // and returned joined; a purge failure must never abort the sweep.
 func (t *Trash) Purge(olderThan time.Time) (int, error) {
 	return t.removeWhere(func(e TrashEntry) bool { return e.DeletedAt.Before(olderThan) })
+}
+
+// PurgeUnless is Purge that leaves alone the entries keep selects.
+func (t *Trash) PurgeUnless(olderThan time.Time, keep func(TrashEntry) bool) (int, error) {
+	return t.removeWhere(func(e TrashEntry) bool { return e.DeletedAt.Before(olderThan) && !keep(e) })
 }
 
 // Empty deletes every trashed note for good.

@@ -165,7 +165,7 @@ test.describe('drag-and-drop upload (local mode)', () => {
 
     await page.fill('#editbody', `${await page.inputValue('#editbody')}\nunsaved tail`);
     await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-    expect(await pads()).toHaveLength(1);
+    await expect.poll(async () => (await pads()).length).toBe(1); // sealed first (#357)
   });
 
   test('duplicate upload reports dedup, store unchanged', async ({ page }) => {

@@ -91,7 +91,21 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 	}, nil
 }
 
-// objectURL returns the full URL for an object key.
+// escapeKey percent-encodes an object key for use as a URL path: every
+// byte outside the RFC 3986 unreserved set is escaped ("%" becomes "%25",
+// " " "%20", "+" "%2B", "#" "%23", "?" "%3F", non-ASCII its UTF-8 bytes)
+// and "/" is kept as the segment separator. This is the SigV4 canonical URI
+// of an S3 object; the server decodes it exactly once, so the stored object
+// name equals key byte for byte (#370).
+func escapeKey(key string) string {
+	segs := strings.Split(key, "/")
+	for i, seg := range segs {
+		segs[i] = awsURIEncode(seg)
+	}
+	return strings.Join(segs, "/")
+}
+
+// objectURL returns the full URL for an object key, escaped by escapeKey.
 // Path-style:    {endpoint}/{bucket}/{key}
 // Virtual-host:  {scheme}://{bucket}.{host}/{key}
 func (s *S3Store) objectURL(key string) (string, error) {
@@ -100,10 +114,10 @@ func (s *S3Store) objectURL(key string) (string, error) {
 		return "", err
 	}
 	if s.cfg.PathStyle {
-		return fmt.Sprintf("%s://%s/%s/%s", u.Scheme, u.Host, s.cfg.Bucket, key), nil
+		return fmt.Sprintf("%s://%s/%s/%s", u.Scheme, u.Host, s.cfg.Bucket, escapeKey(key)), nil
 	}
 	// Virtual-hosted style.
-	return fmt.Sprintf("%s://%s.%s/%s", u.Scheme, s.cfg.Bucket, u.Host, key), nil
+	return fmt.Sprintf("%s://%s.%s/%s", u.Scheme, s.cfg.Bucket, u.Host, escapeKey(key)), nil
 }
 
 // Put stores the content. It computes sha256 while streaming, then does

@@ -76,6 +76,11 @@ func TestMinIOContract(t *testing.T) { contractOn(t, realS3(t)) }
 
 func TestMinIOProbe(t *testing.T) { probeOn(t, realS3(t)) }
 
+// TestMinIONames: a real server decodes the URL path once, so keys with
+// spaces, unicode, "%", "+", "#" and "?" must come back under their exact
+// names (#370).
+func TestMinIONames(t *testing.T) { namesOn(t, realS3(t)) }
+
 // The same bodies against the in-process fake keep the harness itself
 // (prefix wrapper, sweep, leftovers check) tested without docker.
 func TestIntegrationHarnessAgainstFakeS3(t *testing.T) {
@@ -85,6 +90,7 @@ func TestIntegrationHarnessAgainstFakeS3(t *testing.T) {
 	base := newS3(t, f)
 	contractOn(t, base)
 	probeOn(t, base)
+	namesOn(t, base)
 	if k := f.Keys(); len(k) != 0 {
 		t.Fatalf("harness left objects behind: %v", k)
 	}
@@ -132,5 +138,38 @@ func sweep(t *testing.T, s objstore.Store, prefix string) {
 			return
 		}
 		tok = pg.Next
+	}
+}
+
+func namesOn(t *testing.T, base objstore.Store) {
+	t.Helper()
+	ctx := context.Background()
+	p := "itest-names/"
+	t.Cleanup(func() { sweep(t, base, p) })
+	keys := []string{p + "sub%20dir/my%20note.md", p + "ünï/é 100%.md", p + "a+b#c?d.md", p + "a b.md"}
+	for _, k := range keys {
+		putS(t, base, k, "body "+k)
+	}
+	pg, err := base.List(ctx, p, "", 0)
+	if err != nil || len(pg.Items) != len(keys) {
+		t.Fatalf("list %+v %v", pg.Items, err)
+	}
+	listed := map[string]bool{}
+	for _, it := range pg.Items {
+		listed[it.Key] = true
+	}
+	for _, k := range keys {
+		if !listed[k] {
+			t.Errorf("%q not listed under its exact name: %v", k, listed)
+		}
+		if b, err := getS(t, base, k); err != nil || b != "body "+k {
+			t.Errorf("get %q: %q %v", k, b, err)
+		}
+		if info, err := base.Head(ctx, k); err != nil || info.Key != k {
+			t.Errorf("head %q: %+v %v", k, info, err)
+		}
+		if err := base.Delete(ctx, k); err != nil {
+			t.Errorf("delete %q: %v", k, err)
+		}
 	}
 }

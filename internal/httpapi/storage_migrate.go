@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"noteroot/internal/objstore"
 	"noteroot/internal/storecfg"
@@ -29,6 +31,10 @@ const (
 type migrationRun struct {
 	mu     sync.Mutex
 	active atomic.Bool
+	// sleep and hook are for tests: the retry wait of the copy and a "kill"
+	// after each verified object.
+	sleep  func(context.Context, time.Duration) error
+	hook   func(verified int64) error
 	cancel context.CancelFunc
 	done   chan struct{}
 	m      storecfg.Migration
@@ -44,7 +50,38 @@ func migrationProgress(m storecfg.Migration) map[string]any {
 	if m.Reason != "" {
 		out["reason"] = m.Reason
 	}
+	if m.Kind != "" {
+		out["kind"] = m.Kind
+	}
+	if len(m.Books) > 0 {
+		out["notebooks"] = m.Books
+	}
 	return out
+}
+
+// notebookOfWrite names the notebook a write request is about: the slug of a
+// notebook route (note, attachment and hook paths) or of the notebook's own
+// rename and delete routes. A request about no notebook has none.
+func notebookOfWrite(path string) (string, bool) {
+	if slug, _, ok := notebookRoute(path); ok {
+		return slug, true
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/notebooks/"); ok {
+		slug, _, _ := strings.Cut(rest, "/")
+		return slug, slug != ""
+	}
+	return "", false
+}
+
+// scopedOut reports whether a write is outside a migration limited to some
+// notebooks (#360): only the writes about those notebooks are paused. A
+// migration of every notebook (no books) pauses all writes.
+func scopedOut(m storecfg.Migration, path string) bool {
+	if len(m.Books) == 0 {
+		return false
+	}
+	slug, ok := notebookOfWrite(path)
+	return !ok || !slices.Contains(m.Books, slug)
 }
 
 func (s *Server) migrationSnapshot() (storecfg.Migration, bool) {
@@ -82,6 +119,10 @@ func (s *Server) migrationGuard(next http.Handler) http.Handler {
 			return
 		}
 		m, _ := s.migrationSnapshot()
+		if scopedOut(m, r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		code, msg := codeMigrating, "the storage is being migrated to a new location; writes are paused until it is done"
 		switch m.State {
 		case storecfg.MigrationFailed:
@@ -107,19 +148,36 @@ func (s *Server) migrationDeps(src, dst objstore.Store) storemigrate.Deps {
 			}
 			return out
 		},
-		LiveBlobs: func(ctx context.Context, slug string) (map[string]bool, error) {
-			nb, ok := s.reg.Get(slug)
-			if !ok {
-				return nil, errors.New("no such notebook")
-			}
-			_, journal, cleanup, err := s.openResources(ctx, nb)
-			if err != nil {
-				return nil, err
-			}
-			defer cleanup()
-			return journal.LiveSHAs()
-		},
+		LiveBlobs: s.liveBlobs,
+		BookIDs:   s.bookIDs,
 	}
+}
+
+// bookIDs maps notebook slugs to their ids, for the per-notebook switch.
+func (s *Server) bookIDs(slugs []string) (map[string]string, error) {
+	out := make(map[string]string, len(slugs))
+	for _, slug := range slugs {
+		nb, ok := s.reg.Get(slug)
+		if !ok {
+			return nil, errors.New("no such notebook")
+		}
+		out[slug] = nb.Manifest.ID
+	}
+	return out, nil
+}
+
+// liveBlobs is the attachment shas a notebook references.
+func (s *Server) liveBlobs(ctx context.Context, slug string) (map[string]bool, error) {
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		return nil, errors.New("no such notebook")
+	}
+	_, journal, cleanup, err := s.openResources(ctx, nb)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	return journal.LiveSHAs()
 }
 
 // initMigration picks up a recorded migration at start: it blocks writes and
@@ -139,29 +197,63 @@ func (s *Server) initMigration() {
 	s.migr.active.Store(true)
 	if m.State == storecfg.MigrationRunning {
 		s.log.Info("storage migration resumes", "verified", m.Verified, "total", m.TotalObjects)
-		if err := s.launchMigration(m); err != nil {
+		if err := s.launchChecked(m, true); err != nil {
 			s.log.Error("storage migration could not resume", "reason", offsiteReason(err))
 		}
 	}
 }
 
+// migrationEnds opens the two stores of a recorded migration by its kind.
+func (s *Server) migrationEnds(m storecfg.Migration) (src, dst objstore.Store, reason string, err error) {
+	switch m.Kind {
+	case "":
+		if src, err = s.openOffsiteStore(); err != nil {
+			return nil, nil, "unavailable", err
+		}
+	case storecfg.KindToExternal:
+		// the notebooks on disk, under the id recorded with the run
+		src = s.localSource(m.SrcID, m.Books)
+	case storecfg.KindToLocal:
+		// the store this server's notes live in, read only, into the
+		// notebooks' own directories (#359)
+		raw, oerr := s.openOffsiteStore()
+		if oerr != nil {
+			return nil, nil, "unavailable", oerr
+		}
+		sink := s.localSink(m.DstID, m.Books)
+		return s.toLocalView(raw, m.SrcID, m.Books, sink), sink, "", nil
+	default:
+		return nil, nil, "unsupported", errors.New("unsupported migration kind")
+	}
+	if dst, err = s.openStoreAt(m.Dest); err != nil {
+		return nil, nil, "unavailable", err
+	}
+	return src, dst, "", nil
+}
+
 // launchMigration runs (or resumes) the migration in the background.
-func (s *Server) launchMigration(m storecfg.Migration) error {
+func (s *Server) launchMigration(m storecfg.Migration) error { return s.launchChecked(m, false) }
+
+// launchChecked is launchMigration; with checkSpace a move back to disk
+// first measures the room it still needs, in the background run (a resume at
+// start must not hold the start), and stops with the reason insufficient_space
+// when there is none.
+func (s *Server) launchChecked(m storecfg.Migration, checkSpace bool) error {
 	if !s.cfg.S3Enabled() {
 		s.failMigration(m, "not_configured")
 		return errors.New("object storage is not configured")
 	}
-	src, err := s.openOffsiteStore()
+	src, dst, reason, err := s.migrationEnds(m)
 	if err != nil {
-		s.failMigration(m, "unavailable")
-		return err
-	}
-	dst, err := s.openStoreAt(m.Dest)
-	if err != nil {
-		s.failMigration(m, "unavailable")
+		s.failMigration(m, reason)
 		return err
 	}
 	deps := s.migrationDeps(src, dst)
+	if len(m.Books) > 0 {
+		books := m.Books
+		deps.Notebooks = func() []string { return books }
+	}
+	deps.Sleep = s.migr.sleep
 	ctx, cancel := context.WithCancel(s.encCtx)
 	done := make(chan struct{})
 	s.migr.mu.Lock()
@@ -173,11 +265,21 @@ func (s *Server) launchMigration(m storecfg.Migration) error {
 		defer s.encWG.Done()
 		defer close(done)
 		defer cancel()
-		deps.Hook = func(int64) error {
+		deps.Hook = func(n int64) error {
 			s.migr.mu.Lock()
 			s.migr.m = m
 			s.migr.mu.Unlock()
+			if s.migr.hook != nil {
+				return s.migr.hook(n)
+			}
 			return nil
+		}
+		if checkSpace && m.Kind == storecfg.KindToLocal {
+			if f := s.spaceRefusal(ctx, src, m.SrcID, dst.(*storemigrate.LocalStore)); f != nil {
+				s.log.Warn("storage move back to disk stopped: not enough free space")
+				s.failMigration(m, codeInsufficientSpace)
+				return
+			}
 		}
 		err := storemigrate.Run(ctx, deps, &m)
 		s.migr.mu.Lock()
