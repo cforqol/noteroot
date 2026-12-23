@@ -122,7 +122,11 @@ func (s *Server) kickGitShip(slug string) {
 	if !s.gitShipWanted(slug) {
 		return
 	}
-	s.armGitShip(slug, s.gitShip.debounce())
+	g := &s.gitShip
+	g.mu.Lock()
+	d := g.debounce()
+	g.mu.Unlock()
+	s.armGitShip(slug, d)
 }
 
 func (s *Server) armGitShip(slug string, d time.Duration) {

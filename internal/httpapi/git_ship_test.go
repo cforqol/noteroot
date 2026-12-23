@@ -586,7 +586,9 @@ func TestGitShipRewriteMarkSurvivesARestart(t *testing.T) {
 	srv2 := New(srv.cfg, slog.New(slog.NewTextHandler(&logs, nil)), srv.reg) // the "restart": no memory of the mark
 	stopBackgroundOnCleanup(t, srv2)
 	t.Cleanup(func() { _ = srv2.Shutdown(context.Background()) })
+	srv2.gitShip.mu.Lock() // New's restore goroutine may already be reading it
 	srv2.gitShip.delay = time.Hour
+	srv2.gitShip.mu.Unlock()
 	if err := srv2.shipGit(context.Background(), "work"); err != nil {
 		t.Fatalf("%v\n%s", err, logs.String())
 	}

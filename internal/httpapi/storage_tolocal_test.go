@@ -563,8 +563,10 @@ func TestToLocal_aKilledRunResumesAtStartFromItsCursor(t *testing.T) {
 
 func TestToLocal_theRoomIsMeasuredAgainOnResumeAtBootAndAtStart(t *testing.T) {
 	e := newBackEnv(t)
+	killed := make(chan struct{})
 	e.srv.migr.hook = func(n int64) error {
 		if n == 3 {
+			close(killed)
 			return context.Canceled
 		}
 		return nil
@@ -572,9 +574,12 @@ func TestToLocal_theRoomIsMeasuredAgainOnResumeAtBootAndAtStart(t *testing.T) {
 	if code, _ := e.startBack(t); code != http.StatusAccepted {
 		t.Fatal(code)
 	}
-	e.wait(t, storecfg.MigrationRunning)
-	time.Sleep(50 * time.Millisecond)
-	e.srv.stopMigration()
+	select {
+	case <-killed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run never reached the third object")
+	}
+	e.srv.stopMigration() // waits for the run to end
 	e.srv.migr.hook = nil
 
 	// the disk filled up meanwhile: the boot-time resume stops with a reason
