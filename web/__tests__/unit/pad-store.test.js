@@ -24,12 +24,12 @@ const setup = async ({ codec, ...rest } = {}) => {
 
 test('a pad is stored sealed: no text in localStorage, tab and time in the clear, and it reads back', async () => {
   const { storage, store } = await setup();
-  expect(await store.write(KEY, { baseSha: 's1', content: 'TOP SECRET MERGER NOTES' })).toBe(true);
+  expect(await store.write(KEY, { baseSha: 'base-sha-0123456789', content: 'TOP SECRET MERGER NOTES' })).toBe(true);
   const raw = storage.m.get(KEY);
   expect(raw).not.toContain('SECRET');
-  expect(raw).not.toContain('s1');
+  expect(raw).not.toContain('base-sha-0123456789');
   expect(JSON.parse(raw)).toMatchObject({ tab: 'tab-1', savedAt: 42, nrEnc: 1 });
-  expect(await store.read(KEY)).toEqual({ tab: 'tab-1', savedAt: 42, baseSha: 's1', content: 'TOP SECRET MERGER NOTES' });
+  expect(await store.read(KEY)).toEqual({ tab: 'tab-1', savedAt: 42, baseSha: 'base-sha-0123456789', content: 'TOP SECRET MERGER NOTES' });
 });
 
 test('where there is no WebCrypto the pad stays plain, as the offline store does', async () => {
