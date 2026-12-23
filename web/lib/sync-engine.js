@@ -42,6 +42,16 @@
  *   had landed); a second 422 is `failed`.
  * - other 4xx: state `failed`, the note's queue stops.
  *
+ * Queued images (#157, ADR 0013): an `upload` operation sends the bytes the
+ * store keeps, and is offered before the other operations of a run whatever
+ * its `seq` (the note edit that holds its placeholder may be older). A text
+ * holding an `nr-upload:<sha>` placeholder is never sent: the edit waits until
+ * that image is stored (a failed upload holds it, the text stays safe on this
+ * device); a token with no image record behind it is ordinary text and goes
+ * as it is (SEC-1.4). Refusals of an upload fail it with a reason code
+ * (never the server's text); a cut transfer keeps its upload id in the sealed
+ * operation and resumes at the server's offset.
+ *
  * Accounts: the store records the account (session user) its data belongs
  * to. Before a run with queued ops `getIdentity()` is asked; when it names
  * another account than the recorded one nothing is sent, the engine stops
@@ -77,10 +87,12 @@ import { isOnline as defaultIsOnline, whenOnline as defaultWhenOnline, onOffline
 import { replayUpdate, replayCreate, replayStructure, getSource } from './notes-api.js';
 import { saveConflictCopy, conflictDate, CONFLICTS_CHANGED_EVENT } from './conflicts.js';
 import { merge3 } from './merge3.js';
-import { OUTBOX_CHANGED_EVENT } from './offline-writes.js';
+import { OUTBOX_CHANGED_EVENT, IMAGE_HELD_EVENT } from './offline-writes.js';
 import { createRunLock } from './sync-lock.js';
 import { isValidId, readFrontmatter, normalizeNote } from './frontmatter.js';
 import { isWithin } from './tree.js';
+import { uploadBlob, sha256Hex } from './upload.js';
+import { findTokens, hasToken, resolveTokens } from './offline-attach.js';
 
 export const BACKOFF_BASE_MS = 2000;
 export const BACKOFF_CAP_MS = 5 * 60 * 1000;
@@ -90,7 +102,13 @@ export const REPLAY_FINISHED_EVENT = 'nr:replay-finished';
 export const STATES = ['idle', 'running', 'paused', 'needs-sign-in', 'account-mismatch', 'offline'];
 const IDENTITY_CHECKS = 3; // claims of the account while the session user keeps changing
 const HOLD_MAX_AGE_MS = 600_000; // a discard that keeps text takes seconds; a hold this old is a crashed one (#336)
-const SUPPORTED_TYPES = new Set(['create', 'update', 'rename', 'move', 'delete']);
+const SUPPORTED_TYPES = new Set(['create', 'update', 'rename', 'move', 'delete', 'upload']);
+/** An image whose placeholder no note holds is only dropped once it is this old: the autosave of the text may be on its way. */
+const UNREFERENCED_GRACE_MS = 5 * 60 * 1000;
+/** What an upload's refusal means, as a code the list can explain (never the server's own text). */
+const UPLOAD_REASONS = { 413: 'too-large', 415: 'type', 507: 'quota', 422: 'checksum', 423: 'locked', 400: 'rejected' };
+/** Fired on the engine's target when an image was stored and its placeholders became real links: `{slug, sha}`. */
+export const ATTACHMENT_RESOLVED_EVENT = 'nr:attachment-resolved';
 /** Fired on the engine's target when an edit was merged into a newer remote text (#316). */
 export const NOTE_MERGED_EVENT = 'nr:note-merged';
 
@@ -121,6 +139,8 @@ export function classifyFailure(e) {
   if (e?.status === 404) return e.nonApi ? 'failed' : 'missing';
   // The server saw this Idempotency-Key with a different request (idempotency.go).
   if (e?.status === 422 && /Idempotency-Key/i.test(e.message)) return 'key-reused';
+  // "Insufficient storage": the server will not take it until space is freed, so no automatic retry (#157).
+  if (e.status === 507) return 'failed';
   if (e.status === 429 || e.status >= 500) return 'transient';
   return 'failed';
 }
@@ -204,6 +224,8 @@ const defaultLog = {
  * @param {(op:object, content:string) => Promise<{sha?:string, id?:string}>} [o.create]  create-only PUT of a queued new note (412: the path is taken)
  * @param {(op:object) => Promise<object>} [o.sendStructure]  the rename, move, delete and folder operations
  * @param {(slug:string, path:string) => Promise<{text:string, sha:string|null}>} [o.fetchRemote]  the remote text for the conflict entry
+ * @param {(slug:string, file:File, opts:object, deps:object) => Promise<{sha:string}>} [o.uploadFile]  sends a queued image (uploadBlob)
+ * @param {(bytes:ArrayBuffer, name:string, type:string) => File} [o.makeFile]
  * @param {() => boolean} [o.isOnline]
  * @param {() => Promise<void>} [o.whenOnline]
  * @param {(cb:(online:boolean)=>void) => (()=>void)} [o.onOfflineChange]
@@ -225,6 +247,8 @@ export function createSyncEngine({
   create = (op, content) => replayCreate(op.slug, op.path, content, { idempotencyKey: op.opId }),
   sendStructure = (op) => replayStructure(op),
   fetchRemote = (slug, path) => getSource(slug, path, undefined, { preferLocal: false }),
+  uploadFile = (slug, file, opts, deps) => uploadBlob(slug, file, opts, deps),
+  makeFile = (bytes, name, type) => new File([bytes], name, { type }),
   isOnline = defaultIsOnline,
   whenOnline = defaultWhenOnline,
   onOfflineChange = defaultOnOfflineChange,
@@ -264,6 +288,8 @@ export function createSyncEngine({
   let identityPending = false; // a run waits for the session: the next online event retries it
   let cancelIdentityRetry = null;
   let drainPromise = null; // this tab's run in progress, for stop() to wait on
+  let uploadCtl = null; // aborts the image upload in flight (stop())
+  let progress = null; // {seq, pct} of the image being sent
   let destroyed = false;
   let last = '';
   let snapshot = null;
@@ -280,7 +306,7 @@ export function createSyncEngine({
   function read() {
     return Object.freeze({
       state: derive(), leader: localRunning, runId, counts: Object.freeze({ ...counts }), nextAttemptAt,
-      coordination: lock.mode,
+      coordination: lock.mode, progress,
     });
   }
 
@@ -515,7 +541,8 @@ export function createSyncEngine({
     }
     if (kind === 'failed' || kind === 'key-reused') {
       log.error('operation was refused by the server and stays queued', { run, opId: op.opId, type: op.type, status });
-      return patch(store, op, { state: 'failed', lastError: { kind: 'http', status } }, 'failed');
+      const reason = op.type === 'upload' ? UPLOAD_REASONS[status] : undefined;
+      return patch(store, op, { state: 'failed', lastError: { kind: 'http', status, ...(reason ? { reason } : {}) } }, 'failed');
     }
     const attempts = op.attempts + 1;
     const retryAfter = parseRetryAfter(e?.retryAfter, now());
@@ -545,7 +572,7 @@ export function createSyncEngine({
   }
 
   /** Settle an operation the server applied; null when it is gone (the store was cleared meanwhile). */
-  async function complete(store, op, res, content, run) {
+  async function complete(store, op, res, content, run, replaces) {
     if (op.folder || !(op.type === 'update' || op.type === 'create')) {
       await store.completeOp(op.seq);
       return true;
@@ -553,11 +580,108 @@ export function createSyncEngine({
     const created = op.type === 'create';
     const sha = res?.sha || await shaOfSent(op, content, run);
     return !!(await store.completeUpdate(op.seq, {
-      sha, sentContent: content, ...(created ? { id: res?.id, withId: withServerId(op.path, res?.id) } : {}),
+      sha, sentContent: content, ...(replaces === undefined ? {} : { replaces }),
+      ...(created ? { id: res?.id, withId: withServerId(op.path, res?.id) } : {}),
     }));
   }
 
+  /**
+   * The placeholders of a text about to be sent (#157). Resolves to `{text, replaces}` when it
+   * may go (resolved links substituted, `replaces` the text as stored), or `{result}`: the
+   * operation waits for an image still queued, or fails for one that does not exist.
+   */
+  async function gateAttachments(store, op, content, run) {
+    if (!findTokens(content).length) return { text: content };
+    const states = new Map((await store.listBlobs(op.slug)).map((b) => [b.sha, b.state]));
+    // A token with no image record is ordinary text (a note may quote the syntax): it goes as it is.
+    const shas = findTokens(content).filter((sha) => states.has(sha));
+    if (!shas.length) return { text: content };
+    if (shas.some((sha) => states.get(sha) !== 'done')) {
+      log.debug('an edit waits for its images to upload', { run, opId: op.opId });
+      return { result: await patch(store, op, { state: 'pending', lastError: { kind: 'waiting-upload' } }, 'waiting') };
+    }
+    return { text: resolveTokens(content, op.slug, shas), replaces: content };
+  }
+
+  /** Mirror an upload id the transfer learns into the sealed operation, so a cut transfer resumes (#157). */
+  function uploadIdMemory(store, op, run) {
+    let id = op.uploadId || '';
+    const writes = [];
+    const persist = (uploadId) => writes.push(store.updateOp(op.seq, { uploadId }).catch((e) => {
+      log.warn('the upload id could not be kept', { run, opId: op.opId, error: e?.name });
+    }));
+    return {
+      storage: {
+        getItem: () => id || null,
+        setItem: (_key, value) => { id = value; persist(value); },
+        removeItem: () => { id = ''; persist(undefined); },
+      },
+      settled: () => Promise.all(writes),
+    };
+  }
+
+  /** Send one queued image (#157); resolves like `replayOne`, or 'dropped' for an image nothing refers to. */
+  async function replayUpload(store, op, run, gen) {
+    const broken = (kind) => {
+      log.error('the local image of an upload is unusable, it stays queued', { run, opId: op.opId, kind });
+      return patch(store, op, { state: 'failed', lastError: { kind } }, 'failed');
+    };
+    let blob;
+    try {
+      blob = await store.getBlob(op.blobId, { bytes: true });
+    } catch (e) {
+      if (e?.name !== 'UndecryptableError') throw e;
+      return broken('local-corrupt');
+    }
+    if (!blob || blob.bytes === undefined) return broken('local-missing');
+    // The placeholder was deleted or undone: there is nothing to upload for. A brand new
+    // image is kept, though: the autosave of the text that holds it may not have run yet.
+    if (now() - blob.createdAt > UNREFERENCED_GRACE_MS) {
+      const copies = await store.listNotes(op.slug);
+      if (!copies.some((n) => hasToken(n.content, op.sha))) {
+        if ((await store.discardOp(op.seq)) === null) return 'cleared';
+        log.info('an image no note refers to was dropped without sending it', { run, opId: op.opId });
+        return 'dropped';
+      }
+    }
+    if ((await sha256Hex(blob.bytes)) !== op.sha) return broken('local-corrupt');
+    if (!(await store.updateOp(op.seq, { state: 'inflight' }))) return 'cleared';
+    // stop() arrived while this operation was being prepared: nothing leaves now.
+    if (gen !== abortGen) return patch(store, op, { state: 'pending' }, 'stopped');
+    const memory = uploadIdMemory(store, op, run);
+    const ctl = new AbortController();
+    uploadCtl = ctl;
+    progress = { seq: op.seq, pct: 0 };
+    let res;
+    try {
+      res = await uploadFile(op.slug, makeFile(blob.bytes, blob.name, blob.mime), {
+        sha: op.sha,
+        signal: ctl.signal,
+        onProgress: (sent, total) => {
+          const pct = total > 0 ? Math.min(100, Math.floor((sent / total) * 100)) : 0;
+          if (pct !== progress?.pct) {
+            progress = { seq: op.seq, pct };
+            refresh();
+          }
+        },
+      }, { storage: memory.storage });
+    } catch (e) {
+      await memory.settled();
+      if (gen !== abortGen) return patch(store, op, { state: 'pending' }, 'stopped');
+      return handleFailure(store, op, e, run);
+    } finally {
+      uploadCtl = null;
+      progress = null;
+    }
+    await memory.settled();
+    if (!(await store.completeUpload(op.seq, { sha: op.sha }))) return 'cleared';
+    log.info('image uploaded', { run, opId: op.opId, created: res?.created });
+    target.dispatchEvent(new CustomEvent(ATTACHMENT_RESOLVED_EVENT, { detail: { slug: op.slug, sha: op.sha } }));
+    return 'sent';
+  }
+
   async function replayOne(store, op, run, gen) {
+    if (op.type === 'upload') return replayUpload(store, op, run, gen);
     if (!(await store.updateOp(op.seq, { state: 'inflight' }))) return 'cleared';
     // An edit and a new note send the local text of their note copy.
     const hasText = !op.folder && (op.type === 'update' || op.type === 'create');
@@ -570,6 +694,12 @@ export function createSyncEngine({
       }
       content = note.content;
     }
+    let replaces;
+    if (hasText) {
+      const gate = await gateAttachments(store, op, content, run);
+      if (gate.result) return gate.result;
+      ({ text: content, replaces } = gate);
+    }
     // stop() arrived while this operation was being prepared: nothing leaves now.
     if (gen !== abortGen) return patch(store, op, { state: 'pending' }, 'stopped');
     let res;
@@ -579,7 +709,7 @@ export function createSyncEngine({
     } catch (e) {
       return handleFailure(store, op, e, run, content);
     }
-    if (!(await complete(store, op, res, content, run))) return 'cleared';
+    if (!(await complete(store, op, res, content, run, replaces))) return 'cleared';
     log.info('operation replayed', { run, opId: op.opId, type: op.type, attempts: op.attempts });
     return 'sent';
   }
@@ -587,7 +717,9 @@ export function createSyncEngine({
   /** The first operation that may go now, holding back notes that need attention. */
   function pick(ops, blocked, force, unsupported) {
     const t = now();
-    for (const op of ops) {
+    // Images go first whatever their place in the queue: the edit holding a placeholder may be older (#157).
+    const ordered = [...ops.filter((o) => o.type === 'upload'), ...ops.filter((o) => o.type !== 'upload')];
+    for (const op of ordered) {
       if (blocked.has(op)) continue;
       if (!SUPPORTED_TYPES.has(op.type)) {
         unsupported.add(op.opId);
@@ -743,9 +875,11 @@ export function createSyncEngine({
         else if (result === 'auth') { halt = 'needs-sign-in'; sum.outcome = halt; break; }
         else if (result === 'offline') { sum.outcome = 'offline'; break; }
         else if (result === 'network') { sum.retried += 1; sum.outcome = 'network'; break; }
+        else if (result === 'dropped') { /* an image nothing refers to went: nothing to count */ }
         else {
           blocked.block(op);
-          if (result === 'transient') sum.retried += 1;
+          if (result === 'waiting') { /* held until its images are stored: not a failure */ }
+          else if (result === 'transient') sum.retried += 1;
           else if (result === 'conflict') sum.conflicts += 1;
           else sum.failed += 1;
         }
@@ -990,6 +1124,7 @@ export function createSyncEngine({
     cancelIdentityRetry?.();
     cancelIdentityRetry = null;
     nextAttemptAt = null;
+    uploadCtl?.abort();
     log.debug('replay stop requested');
     return (drainPromise ?? Promise.resolve()).then(() => {}, () => {});
   }
@@ -1025,6 +1160,9 @@ export function createSyncEngine({
   // Operations queued while no run is going (offline edits) change the counts the status shows (#155).
   const onOutboxChanged = () => countNow().catch((e) => log.warn('could not count operations', { error: e?.name }));
   target.addEventListener(OUTBOX_CHANGED_EVENT, onOutboxChanged);
+  // An edit held back for an image (#157) is sent now, not at the next run.
+  const onImageHeld = () => { requestRun('image-held'); };
+  target.addEventListener(IMAGE_HELD_EVENT, onImageHeld);
   const offConnectivity = onOfflineChange((online) => {
     if (!online) parkUntilOnline();
     else if (identityPending) {
@@ -1068,6 +1206,7 @@ export function createSyncEngine({
       offConnectivity();
       target.removeEventListener(CONFLICTS_CHANGED_EVENT, onConflictsChanged);
       target.removeEventListener(OUTBOX_CHANGED_EVENT, onOutboxChanged);
+      target.removeEventListener(IMAGE_HELD_EVENT, onImageHeld);
       lock.destroy();
       if (channel) {
         channel.onmessage = null;

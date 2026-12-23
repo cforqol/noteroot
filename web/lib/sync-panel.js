@@ -122,8 +122,8 @@ export function createSyncPanel({
 
   // --- the list ---
 
-  function opRow(op) {
-    const row = describeOp(op, now());
+  function opRow(op, progress) {
+    const row = describeOp(op, now(), progress);
     const li = el(doc, 'li', `sync-item${row.needsAttention ? ' needs-attention' : ''}`);
     li.dataset.seq = String(row.seq);
     const head = el(doc, 'div', 'sync-item-head');
@@ -189,7 +189,7 @@ export function createSyncPanel({
       banner.append(el(doc, 'span', '', 'Syncing is waiting for you to sign in.'), b);
     }
     banner.hidden = !banner.childElementCount;
-    const items = [...ops.map(opRow), ...shown.map(conflictRow)];
+    const items = [...ops.map((o) => opRow(o, state.progress)), ...shown.map(conflictRow)];
     if (!items.length) {
       list.replaceChildren(el(doc, 'li', 'sync-empty help-text', 'Nothing is waiting to sync.'));
     } else {
@@ -217,8 +217,10 @@ export function createSyncPanel({
       ? [{ name: 'keep', type: 'checkbox', label: 'Keep my text as a new note', value: true }]
       : [];
     const answer = await ask({
-      title: 'Discard this change?',
-      message: `${row.type}: ${row.target}\nThe change is removed from this device and will never be sent.${row.hasText && !mayKeep ? '\nYour text cannot be kept as a new note right now.' : ''}`,
+      title: row.image ? 'Discard this image?' : 'Discard this change?',
+      message: row.image
+        ? `${row.target}\nThe image is removed from this device and will never be uploaded. Where the note shows it, the note gets plain text saying the image was not uploaded.`
+        : `${row.type}: ${row.target}\nThe change is removed from this device and will never be sent.${row.hasText && !mayKeep ? '\nYour text cannot be kept as a new note right now.' : ''}`,
       fields: keepField,
       okLabel: 'Discard',
       danger: true,

@@ -92,13 +92,15 @@ import {
 } from '/lib/offline-policy.js';
 import {
   configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain, getLocalCopy, isNetworkError, STORE_RETRY_MS,
+  prepareQueue, discardHeldTokens,
 } from '/lib/offline-writes.js';
+import { queueImage, resolveTokens, followResolved } from '/lib/offline-attach.js';
 import { padPolicy, retryVerify } from '/lib/pad-policy.js';
 import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { startSessionSync } from '/lib/session-sync.js';
-import { createSyncEngine } from '/lib/sync-engine.js';
+import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT } from '/lib/sync-engine.js';
 import { createConflictApi } from '/lib/conflicts.js';
 import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
 import { createSyncPanel } from '/lib/sync-panel.js';
@@ -499,7 +501,8 @@ const conflictApi = createConflictApi({ getStore: localStore });
 const syncPanel = createSyncPanel({
   engine: syncEngine,
   conflicts: conflictApi,
-  createNote: (s, p, text) => notesApi.createNote(s, p, text),
+  // A kept text never carries the placeholder of a device-held image (#157).
+  createNote: async (s, p, text) => notesApi.createNote(s, p, await discardHeldTokens(s, text)),
   signIn: () => loginGate(),
   toast: (msg, isError) => toast(msg, isError),
   onChanged: () => { refreshTree().catch((e) => console.warn("[sync] could not refresh the tree", e?.name)); },
@@ -5199,8 +5202,58 @@ function useIntegration(integ, name, wanted, feature) {
   return false;
 }
 
+// An image dropped or pasted while offline (#157, ADR 0013): its bytes are kept on this
+// device and uploaded when the connection is back. The placeholder goes into the note only
+// after they are stored, so a refusal (too large, not an image, no room) leaves the note alone.
+async function queueOfflineImage(file) {
+  if (!editing) return;
+  if (editing.scratch || !slug) {
+    setSaveState("Images can only be added to a saved note while offline", "error");
+    return;
+  }
+  setSaveState(`Saving ${file.name} on this device…`, "dirty");
+  try {
+    const queued = await queueImage({
+      file,
+      slug,
+      path: editing.path,
+      prepareQueue,
+      estimate: () => (navigator.storage?.estimate ? navigator.storage.estimate() : Promise.resolve({})),
+    });
+    await insertIntoEditor(queued.placeholder);
+    markDirty();
+    setSaveState(queued.state === "done"
+      ? `${file.name} is already uploaded`
+      : "Image saved on this device, will upload when online", "dirty");
+  } catch (e) {
+    setSaveState(`Image not added: ${e.message}`, "error");
+    toast(e.message, true);
+  }
+}
+
+// The upload of a queued image finished: its placeholders became real links in the stored
+// copies; the open editor follows so the next autosave cannot bring the placeholder back.
+window.addEventListener(ATTACHMENT_RESOLVED_EVENT, async (e) => {
+  const { slug: where, sha } = e.detail || {};
+  const ed = editing;
+  if (!ed || where !== slug) return;
+  if (typeof ed.lastSaved === "string") ed.lastSaved = resolveTokens(ed.lastSaved, slug, [sha]);
+  try {
+    await followResolved({ mode: ed.mode, textarea: $("editbody"), editor: ed.editor, slug, sha });
+  } catch (err) {
+    // The live Vim buffer could not be read or restarted: it still holds the placeholder, which
+    // the save path queues instead of sending (the note is safe), until the note is reopened.
+    console.warn("[attach] the open editor could not follow an uploaded image", err?.name);
+  }
+  toast("An image added offline was uploaded.");
+});
+
 async function handleFileUpload(file) {
   if (!editing) return;
+  if (!isOnline()) {
+    await queueOfflineImage(file);
+    return;
+  }
   setSaveState(`Uploading ${file.name}…`, "dirty");
   try {
     const integ = await fetchIntegrationStatus();
@@ -5231,6 +5284,11 @@ async function handleFileUpload(file) {
       ? `Uploaded ${file.name} (${res.sha.slice(0, 8)}…)`
       : `${file.name} already uploaded (dedup)`, "dirty");
   } catch (e) {
+    // The connection dropped under an upload that started online: keep the image for later (#157).
+    if (isNetworkError(e)) {
+      await queueOfflineImage(file);
+      return;
+    }
     setSaveState(`Upload failed: ${e.message}`, "error");
   }
 }
@@ -8369,7 +8427,9 @@ async function updateOfflineCacheSize() {
   el.textContent = "Calculating…";
   const size = await offlineCacheSize() + await localCacheSize(await localStore().catch(() => null));
   if ($("offline-cache-size") !== el) return; // settings DOM was replaced meanwhile
-  el.textContent = humanBytes(size);
+  const queued = await (await localStore().catch(() => null))?.blobStats().catch(() => null);
+  if ($("offline-cache-size") !== el) return;
+  el.textContent = humanBytes(size) + (queued?.count ? ` (${queued.count} queued ${queued.count === 1 ? "image" : "images"})` : "");
 }
 
 function updateVimStatus() {

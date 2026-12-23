@@ -3,7 +3,7 @@
  */
 import { webcrypto } from 'node:crypto';
 import { IDBFactory } from 'fake-indexeddb';
-import { createDeviceCodec, isSealed, UndecryptableError } from '../../lib/device-codec.js';
+import { createDeviceCodec, codecFromKey, isSealed, UndecryptableError } from '../../lib/device-codec.js';
 import { openOfflineStore, identityCodec, OfflineStoreUnavailableError } from '../../lib/offline-store.js';
 
 const quiet = { debug() {}, warn() {} };
@@ -360,3 +360,62 @@ describe('sealText and openText (crash pads, #357)', () => {
   });
 });
 
+
+describe('sealBytes and openBytes (queued images, #157)', () => {
+  const pixels = () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6]);
+
+  test('bytes round trip, show no plaintext, and every seal differs', async () => {
+    const codec = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const sealed = await codec.sealBytes(pixels());
+    expect(isSealed(sealed)).toBe(true);
+    expect(sealed.iv.byteLength).toBe(12);
+    expect(Buffer.from(sealed.ct).includes(Buffer.from(pixels()))).toBe(false);
+    expect(Array.from(new Uint8Array(await codec.openBytes(sealed)))).toEqual(Array.from(pixels()));
+    const again = await codec.sealBytes(pixels());
+    expect(Buffer.from(again.ct).equals(Buffer.from(sealed.ct))).toBe(false);
+  });
+
+  test('another key, damaged bytes and an unsealed value are undecryptable', async () => {
+    const mine = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const theirs = await createDeviceCodec({ indexedDB: new IDBFactory(), crypto: webcrypto });
+    const sealed = await mine.sealBytes(pixels());
+    await expect(theirs.openBytes(sealed)).rejects.toBeInstanceOf(UndecryptableError);
+    const damaged = { ...sealed, ct: new Uint8Array(sealed.ct).map((b, i) => (i === 0 ? b ^ 1 : b)).buffer };
+    await expect(mine.openBytes(damaged)).rejects.toBeInstanceOf(UndecryptableError);
+    await expect(mine.openBytes(pixels().buffer)).rejects.toBeInstanceOf(UndecryptableError);
+    await expect(mine.openBytes(undefined)).rejects.toBeInstanceOf(UndecryptableError);
+  });
+});
+
+describe('defaults (QA-1.3)', () => {
+  test('createDeviceCodec() with no options uses the page\'s own crypto and answers null when there is no IndexedDB', async () => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+    Object.defineProperty(globalThis, 'indexedDB', { value: undefined, configurable: true, writable: true });
+    try {
+      expect(await createDeviceCodec()).toBeNull();
+    } finally {
+      if (saved) Object.defineProperty(globalThis, 'indexedDB', saved);
+      else delete globalThis.indexedDB;
+    }
+  });
+
+  test('createDeviceCodec() reads the global indexedDB and crypto', async () => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+    Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true, writable: true });
+    try {
+      const codec = await createDeviceCodec();
+      expect(codec.protection).toBe('device-key');
+      expect(await codec.open(await codec.seal({ a: 1 }))).toEqual({ a: 1 });
+    } finally {
+      if (saved) Object.defineProperty(globalThis, 'indexedDB', saved);
+      else delete globalThis.indexedDB;
+    }
+  });
+
+  test('codecFromKey with only a key: global crypto, device-key protection, key not freshly created', async () => {
+    const key = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const codec = codecFromKey({ key });
+    expect(codec).toMatchObject({ protection: 'device-key', keyCreated: false });
+    expect(await codec.open(await codec.seal('x'))).toBe('x');
+  });
+});

@@ -466,6 +466,9 @@ cleared.
   decision, labelled `deferred`). A note that references an attachment can
   still be edited; uploading while offline stays unavailable and keeps
   failing as today (a chunked upload waits on `whenOnline`, #117).
+  *Amended by [ADR 0013](0013-offline-image-uploads.md) (0.7.0): pasting or
+  dropping an image offline is built (images only, size capped); every other
+  attachment still waits for a connection.*
 - **Settings, tokens, plugins, trash empty, notebook-level operations,
   imports and exports**: not offline; they keep throwing `OfflineError`.
 - **Search.** Server FTS5 is unavailable offline. A **local title and content
@@ -987,7 +990,7 @@ What #151/#152 already kept (a clean copy of every opened note through
 | #154 | Conflict handling (conflict copy, `conflicts` store, resolution API; provisional per #175). **Implemented** for edit-edit, edit-delete, create-create and delete-edit in the engine (the last two with #152); the resolution dialog is #155 |
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
-| #157 | Exclusions: deferred, out of v1 |
+| #157 | Exclusions: deferred, out of v1; built for images in 0.7.0 (outbox type `upload`, store `blobs`, schema 3): [ADR 0013](0013-offline-image-uploads.md) |
 | #158 | Exclusions (encrypted and locked notebooks): implemented, exclusion list memory-only; Local data at rest: device key built for the IndexedDB store (0.6.0); read cache and crash pads sealed with the same key in 0.7.0 (#357); passphrase lock built in 0.7.0 (#356) |
 | #159 | Decision 3 and 4 (`Idempotency-Key`, retention, no change cursor) |
 | #160 | Service worker upgrade safety |

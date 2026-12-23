@@ -130,6 +130,22 @@ export function codecFromKey({ key, crypto = globalThis.crypto, keyCreated = fal
       }
       return { ...clear, ...inner };
     },
+    // Raw bytes (a queued image, #157) sealed as {nrEnc, iv, ct} without the JSON and base64
+    // detour of `seal`: `ct` is the AES-GCM output, an ArrayBuffer.
+    async sealBytes(bytes) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes);
+      return { nrEnc: MARK, iv, ct };
+    },
+    // Reverse of sealBytes: the bytes as an ArrayBuffer. Anything this key did not seal is undecryptable.
+    async openBytes(value) {
+      if (!isSealed(value)) throw new UndecryptableError();
+      try {
+        return await subtle.decrypt({ name: 'AES-GCM', iv: value.iv }, key, value.ct);
+      } catch (e) {
+        throw new UndecryptableError(e);
+      }
+    },
     async open(value) {
       if (!isSealed(value)) return value; // written before the store was encrypted; protect() rewrites it
       try {

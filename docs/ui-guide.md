@@ -1049,7 +1049,29 @@ those changes are queued the same way and sent in order.
   copy from this browser. The app itself stays available offline. Changes
   that have not synced yet are kept unless you confirm the dialog that lists
   them.
-- **Not supported offline:** uploading attachments (it waits until you are
+- **Images offline** (#157, [ADR 0013](adr/0013-offline-image-uploads.md)): paste or
+  drop a PNG, JPEG, GIF, WebP or AVIF image into the editor while offline. It is
+  kept on this device (sealed like the rest of the offline data), the note gets
+  `![name](nr-upload:...)` where it goes and the save state says "Image saved on
+  this device, will upload when online". When the connection is back the image is
+  uploaded first (a cut upload resumes where the server stopped; an image the
+  server already has is not sent again), the placeholder becomes the real link (in the plain editor and in
+  Vim mode) and then the note is sent; while an image is still waiting, saving the
+  note online keeps the text on the device instead of sending the placeholder, and
+  it goes up right after the image. Text that merely quotes `nr-upload:` followed by
+  64 hex digits, with no image behind it, is ordinary text. At most 10 MiB per image and 50 MiB waiting on the device;
+  other file types, SVG and the split pane are not accepted offline, and neither is
+  anything in a locked, encrypted or unchecked notebook. If the browser has no room
+  you are told and the note is not changed. Settings → Offline counts the queued
+  images and *Clear cache* asks before it removes them. The browser's file name is
+  kept (a pasted screenshot is `image.png`), and EXIF data such as GPS position is
+  not removed from a photo, as for an online upload. In the *Pending changes* list
+  an image row shows its name, size and progress. If the server refuses it (too
+  large, type not allowed, storage quota full, notebook locked) the row says why
+  with **Retry** and **Discard**; the placeholder stays in the note and the note's
+  own edit waits ("Waiting for image upload") so nothing is lost. **Discard** turns
+  the placeholder into the plain text `[image not uploaded: name]`.
+- **Not supported offline:** uploading other attachments (they wait until you are
   back online), search over notes you have not opened (offline search covers
   the kept notes only), and anything in a locked or encrypted notebook.
 
@@ -1093,7 +1115,7 @@ keys in the current browser.
 Unsaved drafts (`nr.pad.*`) are sealed with the browser's device key since 0.7.0, like the offline store: the
 text is not readable in `localStorage` (the note name in the key is). The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage, with sealed bodies (`noteroot-offline-v2` for notes and
-images, `noteroot-static-v14-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v15-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 

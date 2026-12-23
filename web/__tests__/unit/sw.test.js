@@ -110,7 +110,7 @@ describe('precache list', () => {
     const dynamic = [...app.matchAll(/import\(\s*['"](\/lib\/[^'"]+)['"]\s*\)/g)].map((m) => m[1]);
     expect(dynamic).toContain('/lib/offline-store.js');
     for (const u of dynamic.filter((x) => /offline|sw-update/.test(x))) expect(STATIC_ASSETS).toContain(u);
-    expect(STATIC_ASSETS).toEqual(expect.arrayContaining(['/lib/offline-store.js', '/lib/sw-update.js']));
+    expect(STATIC_ASSETS).toEqual(expect.arrayContaining(['/lib/offline-store.js', '/lib/sw-update.js', '/lib/offline-attach.js']));
   });
 
   test('covers the page shell, manifest and every icon the manifest or HTML names', () => {

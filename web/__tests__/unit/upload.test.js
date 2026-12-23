@@ -304,7 +304,7 @@ describe('presignUpload', () => {
   test('error mode when presign returns policy rejection', async () => {
     const fetchFn = async () => jsonRes(415, { error: 'unsupported media type' });
     const r = await presignUpload('work', fileNamed('evil.exe'), { fetchFn });
-    expect(r).toEqual({ mode: 'error', error: 'unsupported media type' });
+    expect(r).toEqual({ mode: 'error', error: 'unsupported media type', status: 415 });
   });
 
   test('throws when S3 PUT fails', async () => {
@@ -337,7 +337,7 @@ describe('presignUpload branch coverage (stage 7)', () => {
   test('presign response without error field keeps generic message', async () => {
     const fetchFn = async () => jsonRes(500, {});
     const r = await presignUpload('work', fileNamed('a.txt'), { fetchFn });
-    expect(r).toEqual({ mode: 'error', error: 'presign failed (500)' });
+    expect(r).toEqual({ mode: 'error', error: 'presign failed (500)', status: 500 });
   });
 
   test('confirm response without error field keeps generic message', async () => {

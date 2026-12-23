@@ -27,6 +27,7 @@
  */
 
 import { isOnline, OfflineError } from './offline.js';
+import { findTokens, discardTokens } from './offline-attach.js';
 import {
   assertOfflineEligible, isOfflineEligible, excludeScope, onExclusionChange, storeFetchedNote,
 } from './offline-policy.js';
@@ -38,6 +39,9 @@ export const UNKNOWN_PROTECTION_MESSAGE = 'This notebook has not been checked fo
 
 /** Fired on window when operations were queued outside a replay: the sync status recounts (#155). */
 export const OUTBOX_CHANGED_EVENT = 'nr:outbox-changed';
+/** A save or create was queued only because its text holds an image still on this device (#157): the sync engine sends it. */
+export const IMAGE_HELD_EVENT = 'nr:image-held';
+export const notifyImageHeld = () => globalThis.dispatchEvent(new CustomEvent(IMAGE_HELD_EVENT));
 export const notifyOutboxChanged = (slug) => globalThis.dispatchEvent(new CustomEvent(OUTBOX_CHANGED_EVENT, { detail: { slug } }));
 
 /** Result of a save that was kept on this device instead of being sent. */
@@ -310,6 +314,32 @@ export const configGeneration = () => generation;
 
 /** The open local store (null: not wired, or no store), for reads that queue nothing. */
 export const localStore = () => (cfg ? ready() : Promise.resolve(null));
+
+/**
+ * Whether the text holds the `nr-upload:` token of an image this device keeps for the
+ * notebook (#157, SEC-1.1). Such a text must not be sent by the page: the sync engine
+ * sends it once the image is up. A token with no image record is plain text.
+ */
+export async function holdsDeviceImage(slug, content) {
+  const shas = findTokens(content);
+  if (!shas.length) return false;
+  const store = await localStore();
+  if (!store) return false;
+  const held = new Set((await store.listBlobs(slug)).map((b) => b.sha));
+  return shas.some((sha) => held.has(sha));
+}
+
+/**
+ * The text with the `nr-upload:` token of every image this device keeps for the notebook
+ * turned into plain text (#157, SEC-2.1): for a text that leaves the sync engine's gate,
+ * such as a discarded edit kept as a new note. Other tokens are left as they are.
+ */
+export async function discardHeldTokens(slug, content) {
+  if (!findTokens(content).length) return content;
+  const store = await localStore();
+  if (!store) return content;
+  return (await store.listBlobs(slug)).reduce((text, b) => discardTokens(text, b.sha, b.name), content);
+}
 
 /** The logger of the wired module (queued structure changes log through it). */
 export const writesLog = () => cfg?.log;

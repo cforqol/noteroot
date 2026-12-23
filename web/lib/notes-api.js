@@ -11,8 +11,9 @@
 import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
 import { observeResponse } from './offline-policy.js';
 import {
-  queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft, getLocalCopy, rememberTree, readLocalTree,
+  queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft, getLocalCopy, rememberTree, readLocalTree, holdsDeviceImage, notifyImageHeld,
 } from './offline-writes.js';
+import { findTokens } from './offline-attach.js';
 import {
   queueCreateNote, queueCreateFolder, queueMoveNote, queueMoveFolder, queueDeleteNote, queueDeleteFolder, overlayTree, mayHaveQueuedChanges,
 } from './offline-structure.js';
@@ -406,8 +407,32 @@ export function replayCreate(slug, path, content, { idempotencyKey }, f) {
  * never queued, and an excluded notebook is refused with an explanation.
  * `queueOffline: false` opts a background write out of queueing: it then
  * fails offline like any other mutation.
+ *
+ * A text that holds the `nr-upload:` placeholder of an image waiting on this
+ * device (#157) is never sent from here, online or not: it is queued like an
+ * offline edit and the sync engine sends it with the final link once the image
+ * is up. A write that cannot be queued is refused instead.
  */
-export function saveNote(slug, path, content, { baseSha = null, createOnly = false, force = false, queueOffline = true } = {}, f) {
+export function saveNote(slug, path, content, opts = {}, f) {
+  if (!findTokens(content).length) return sendNote(slug, path, content, opts, f);
+  return holdsDeviceImage(slug, content).then((held) => {
+    if (!held) return sendNote(slug, path, content, opts, f);
+    const { baseSha = null, createOnly = false, force = false, queueOffline = true } = opts;
+    if (createOnly || force || !queueOffline) throw new OfflineError(IMAGE_WAITING_MESSAGE);
+    return queueUpdate(slug, path, content, baseSha).then(announceHeld);
+  });
+}
+
+// The held text waits for the sync engine, which would otherwise only meet it at its next run.
+function announceHeld(queued) {
+  notifyImageHeld();
+  return queued;
+}
+
+/** Shown where a write that cannot be queued holds an image that is not uploaded yet. */
+export const IMAGE_WAITING_MESSAGE = 'This note holds an image that is still waiting to upload from this device. Try again once it has been sent.';
+
+function sendNote(slug, path, content, { baseSha = null, createOnly = false, force = false, queueOffline = true }, f) {
   const headers = saveHeaders({ baseSha, createOnly });
   const q = force ? '&force=1' : '';
   const queueable = !createOnly && !force && queueOffline;
@@ -453,8 +478,21 @@ function sendOrQueue(queueOffline, queue, send) {
  * Create a note; fails with 412 when the path already exists. Offline it is
  * queued as a create (`{queued: true, path, sha: null, tempId}`): the note
  * exists here, as an unsynced one, until the server has it.
+ *
+ * Like {@link saveNote}, a text that holds the `nr-upload:` placeholder of an
+ * image waiting on this device (#157) is never sent from here: it is queued as a
+ * create for the sync engine, or refused when it cannot be queued.
  */
-export function createNote(slug, path, content, f, { queueOffline = true } = {}) {
+export function createNote(slug, path, content, f, opts = {}) {
+  if (!findTokens(content).length) return sendCreate(slug, path, content, f, opts);
+  return holdsDeviceImage(slug, content).then((held) => {
+    if (!held) return sendCreate(slug, path, content, f, opts);
+    if (opts.queueOffline === false) throw new OfflineError(IMAGE_WAITING_MESSAGE);
+    return queueCreateNote(slug, path, content).then(announceHeld);
+  });
+}
+
+function sendCreate(slug, path, content, f, { queueOffline = true } = {}) {
   return sendOrQueue(queueOffline, () => queueCreateNote(slug, path, content), (onNetworkError) => request('PUT', notePutUrl(slug, path), {
     body: content, headers: saveHeaders({ createOnly: true }), onNetworkError,
   }, f));

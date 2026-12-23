@@ -182,6 +182,17 @@ export function resolveAttachmentFilename(name, html) {
   return filenameFromHtmlImage(html) || name;
 }
 
+/**
+ * An upload failure that keeps what the sync engine classifies by (#157):
+ * the HTTP `status` (absent for a network failure) and the `Retry-After` header.
+ */
+function httpError(message, status, retryAfter) {
+  const e = new Error(message);
+  e.status = status;
+  if (retryAfter) e.retryAfter = retryAfter;
+  return e;
+}
+
 // --- Presigned direct-to-S3 flow (stage 7) ---
 
 /** Presign request URL for a notebook. */
@@ -265,7 +276,7 @@ export async function presignUpload(slug, file, deps = {}) {
       const j = await presignRes.json();
       if (j.error) msg = j.error;
     } catch (_) { /* non-JSON */ }
-    return { mode: "error", error: msg };
+    return { mode: "error", error: msg, status: presignRes.status };
   }
 
   const body = await presignRes.json();
@@ -283,7 +294,7 @@ export async function presignUpload(slug, file, deps = {}) {
     body: file,
   });
   if (!putRes.ok) {
-    throw new Error(`S3 upload failed (${putRes.status})`);
+    throw httpError(`S3 upload failed (${putRes.status})`, putRes.status);
   }
 
   // Confirm the journal entry.
@@ -298,7 +309,7 @@ export async function presignUpload(slug, file, deps = {}) {
       const j = await confRes.json();
       if (j.error) msg = j.error;
     } catch (_) { /* non-JSON */ }
-    throw new Error(msg);
+    throw httpError(msg, confRes.status);
   }
 
   return {
@@ -391,11 +402,15 @@ function uploadMemory(storage, key) {
  *
  * @param {string} slug
  * @param {File} file
- * @param {object} [opts] {sha, chunkSize, maxRetries, onProgress(sent, total)}
+ * A failure carries `status` (and `retryAfter`, the Retry-After header) when the
+ * server answered, so callers can tell a refusal from a lost connection.
+ * `signal` (an AbortSignal) ends the upload with an AbortError.
+ *
+ * @param {object} [opts] {sha, chunkSize, maxRetries, onProgress(sent, total), signal}
  * @param {object} [deps] injectables: {fetchFn, sleep, storage, isOnline, whenOnline}
  */
 export async function uploadChunked(slug, file, opts = {}, deps = {}) {
-  const { sha = "", maxRetries = 5, onProgress = () => {} } = opts;
+  const { sha = "", maxRetries = 5, onProgress = () => {}, signal } = opts;
   let chunkSize = opts.chunkSize || UPLOAD_CHUNK_SIZE;
   const fetchFn = deps.fetchFn || ((...a) => fetch(...a));
   const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -407,7 +422,7 @@ export async function uploadChunked(slug, file, opts = {}, deps = {}) {
   const send = async (url, init) => {
     let res;
     try {
-      res = await fetchFn(url, init);
+      res = await fetchFn(url, signal ? { ...init, signal } : init);
     } catch (e) {
       return { status: 0, body: { error: e.message } };
     }
@@ -415,7 +430,7 @@ export async function uploadChunked(slug, file, opts = {}, deps = {}) {
     try {
       body = await res.json();
     } catch (_) { /* non-JSON body */ }
-    return { status: res.status, body: body || {} };
+    return { status: res.status, body: body || {}, retryAfter: res.headers?.get?.("Retry-After") || undefined };
   };
 
   let id = memory.get();
@@ -423,6 +438,7 @@ export async function uploadChunked(slug, file, opts = {}, deps = {}) {
   let failures = 0;
 
   for (;;) {
+    if (signal?.aborted) throw new DOMException("upload aborted", "AbortError");
     const asking = id !== "" && offset < 0;
     let r;
     if (!id) {
@@ -489,7 +505,7 @@ export async function uploadChunked(slug, file, opts = {}, deps = {}) {
       // "No" to a remembered id is an answer, not a failure.
       if (asking) continue;
     } else if (!flaky) {
-      throw new Error(message);
+      throw httpError(message, r.status, r.retryAfter);
     } else if (id && offset < file.size) {
       // A chunk may or may not have landed: ask before sending more.
       // (A failed complete is simply asked again; it is retry-safe.)
@@ -503,8 +519,66 @@ export async function uploadChunked(slug, file, opts = {}, deps = {}) {
     failures++;
     if (failures > maxRetries) {
       if (id && !memory.on) await send(uploadJobURL(slug, id), { method: "DELETE" });
-      throw new Error(`upload interrupted: ${message}`);
+      // A dead connection is a TypeError, as fetch itself reports one, so callers can tell it from a refusal.
+      if (r.status === 0) throw new TypeError(`upload interrupted: ${message}`);
+      throw httpError(`upload interrupted: ${message}`, r.status, r.retryAfter);
     }
     if (flaky) await sleep(Math.min(500 * 2 ** (failures - 1), UPLOAD_RETRY_MAX_DELAY));
   }
+}
+
+/**
+ * Send a queued image to its notebook (#157): `file` holds the bytes whose
+ * sha256 is `sha`. The server's own answer for that sha is what counts: it
+ * already having the bytes ends the call with nothing sent (a duplicate is not
+ * stored twice); a reply for any other sha fails with status 422. A cut chunked
+ * upload resumes at the server's offset through `deps.storage` (which keeps
+ * the upload id) and gives up after one retry, so the sync engine, not this
+ * call, decides when to try again.
+ *
+ * Resolves to the server's record (`{sha, ...}`); failures carry `status` and
+ * `retryAfter` as in {@link uploadChunked}.
+ *
+ * @param {string} slug
+ * @param {File} file
+ * @param {object} opts {sha, onProgress(sent, total), signal}
+ * @param {object} [deps] injectables: {fetchFn, putFn, sleep, storage}
+ */
+export async function uploadBlob(slug, file, opts, deps = {}) {
+  const { sha, onProgress, signal } = opts;
+  const fetchFn = deps.fetchFn || ((...a) => fetch(...a));
+  const withSignal = (init) => (signal ? { ...init, signal } : init);
+  const send = (url, init) => fetchFn(url, withSignal(init));
+  const putFn = deps.putFn || ((url, init) => fetch(url, init));
+  const pre = await presignUpload(slug, file, { fetchFn: send, putFn: (url, init) => putFn(url, withSignal(init)) });
+  let res;
+  if (pre.mode === "exists") {
+    res = { sha: pre.sha, filename: file.name, mime: file.type, created: false };
+  } else if (pre.mode === "s3") {
+    res = pre.result;
+  } else if (pre.mode === "error") {
+    throw httpError(pre.error, pre.status);
+  } else if (file.size > UPLOAD_CHUNK_SIZE) {
+    res = await uploadChunked(
+      slug, file, { sha, onProgress, maxRetries: 1, signal },
+      { fetchFn, sleep: deps.sleep, storage: deps.storage },
+    );
+  } else {
+    const r = await send(uploadURL(slug, file.name), {
+      method: "POST",
+      headers: { "Content-Type": file.type || "application/octet-stream", "X-Content-SHA256": sha },
+      body: file,
+    });
+    if (!r.ok) {
+      let msg = `upload failed (${r.status})`;
+      try {
+        const j = await r.json();
+        if (j.error) msg = j.error;
+      } catch (_) { /* non-JSON error body */ }
+      throw httpError(msg, r.status, r.headers?.get?.("Retry-After"));
+    }
+    res = await r.json();
+  }
+  if (res.sha !== sha) throw httpError("the stored image does not match the queued one (checksum mismatch)", 422);
+  return res;
 }

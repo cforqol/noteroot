@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v14-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v15-${PLUGIN_VERSION}`;
 // v2 (#357): entries are sealed with the device key; the v1 cache held plain
 // bodies and is deleted on activate.
 const OFFLINE_CACHE = "noteroot-offline-v2";
@@ -83,6 +83,7 @@ const STATIC_ASSETS = [
   "/lib/merge3.js",
   "/lib/mobile.js",
   "/lib/notes-api.js",
+  "/lib/offline-attach.js",
   "/lib/offline-cache.js",
   "/lib/offline-policy.js",
   "/lib/offline-structure.js",

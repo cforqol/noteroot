@@ -836,7 +836,7 @@ describe('state, subscription and logging', () => {
     const s = engine.getState();
     expect(Object.isFrozen(s)).toBe(true);
     expect(Object.isFrozen(s.counts)).toBe(true);
-    expect(Object.keys(s).sort()).toEqual(['coordination', 'counts', 'leader', 'nextAttemptAt', 'runId', 'state']);
+    expect(Object.keys(s).sort()).toEqual(['coordination', 'counts', 'leader', 'nextAttemptAt', 'progress', 'runId', 'state']);
     off();
     const n = seen.length;
     await engine.replayNow();
