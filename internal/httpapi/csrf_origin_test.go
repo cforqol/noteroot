@@ -10,7 +10,7 @@ import (
 func TestOriginAllowed(t *testing.T) {
 	cases := []struct {
 		name       string
-		value, pub string
+		value, pub string // pub is a comma separated list
 		hosts      []string
 		want       bool
 	}{
@@ -32,17 +32,28 @@ func TestOriginAllowed(t *testing.T) {
 		{"no public origin: empty host", "https://notes.example.com", "", []string{""}, false},
 		{"ipv6", "http://[::1]:8080", "http://[::1]:8080", nil, true},
 		{"junk", "%zz", "", []string{"a"}, false},
+		{"list: first", "https://notes.example.com", "https://notes.example.com,https://notes.vpn:8443", nil, true},
+		{"list: second with port", "https://notes.vpn:8443/n/a", "https://notes.example.com,https://notes.vpn:8443", nil, true},
+		{"list: port mismatch", "https://notes.vpn", "https://notes.example.com,https://notes.vpn:8443", nil, false},
+		{"list: foreign", "https://evil.example", "https://notes.example.com,https://notes.vpn:8443", nil, false},
 	}
 	for _, c := range cases {
-		if got := originAllowed(c.value, c.pub, c.hosts...); got != c.want {
+		if got := originAllowed(c.value, splitOrigins(c.pub), c.hosts...); got != c.want {
 			t.Errorf("%s: originAllowed(%q, %q, %v) = %v, want %v", c.name, c.value, c.pub, c.hosts, got, c.want)
 		}
 	}
 }
 
+func splitOrigins(v string) []string {
+	if v == "" {
+		return nil
+	}
+	return strings.Split(v, ",")
+}
+
 func csrfRequest(t *testing.T, public string, set func(*http.Request)) *httptest.ResponseRecorder {
 	t.Helper()
-	h := CSRF(public)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	h := CSRF(splitOrigins(public))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	r := httptest.NewRequest(http.MethodPut, "http://noteroot:8080/n/a/note", strings.NewReader("x"))
 	r.Header.Set("Content-Type", "text/markdown")
 	set(r)
@@ -102,5 +113,52 @@ func TestLoggedOrigin(t *testing.T) {
 	}
 	if got := clip("short"); got != "short" {
 		t.Errorf("clip: %q", got)
+	}
+}
+
+func TestOriginAllowed_nonURLPublicOriginNeverMatches(t *testing.T) {
+	if originAllowed("https://notes.example.com", []string{"notes.example.com"}) {
+		t.Error("a configured value that is not an absolute URL must not allow anything")
+	}
+}
+
+func TestCSRF_hintSaysThePortIsPartOfTheOrigin(t *testing.T) {
+	pub := "https://noteroot.example.com"
+	w := csrfRequest(t, pub, func(r *http.Request) {
+		r.Header.Set("Referer", "https://Noteroot.Example.com:30000/n/secret/plan.md?q=1")
+	})
+	body := w.Body.String()
+	if w.Code != http.StatusForbidden || !strings.Contains(body, "the browser sent origin https://noteroot.example.com:30000;") ||
+		!strings.Contains(body, "scheme, host and port") || !strings.Contains(body, "https://notes.example.com:30000") ||
+		!strings.Contains(body, "NOTEROOT_PUBLIC_ORIGIN") {
+		t.Fatalf("hint must name the exact origin and that the port counts: %d %s", w.Code, body)
+	}
+	if strings.Contains(body, "secret") || strings.Contains(body, "plan.md") {
+		t.Errorf("a Referer path must never be echoed: %s", body)
+	}
+	// a value that is no URL is echoed clipped
+	w = csrfRequest(t, pub, func(r *http.Request) { r.Header.Set("Origin", "null") })
+	if !strings.Contains(w.Body.String(), "the browser sent origin null;") {
+		t.Errorf("raw fallback: %s", w.Body)
+	}
+}
+
+func TestCSRF_severalOriginsAndMessage(t *testing.T) {
+	pub := "https://notes.example.com,https://notes.vpn:8443"
+	for _, o := range []string{"https://notes.example.com", "https://notes.vpn:8443"} {
+		if w := csrfRequest(t, pub, func(r *http.Request) { r.Header.Set("Origin", o) }); w.Code != http.StatusNoContent {
+			t.Errorf("listed origin %s: %d", o, w.Code)
+		}
+	}
+	w := csrfRequest(t, pub, func(r *http.Request) { r.Header.Set("Origin", "https://notes.vpn") })
+	body := w.Body.String()
+	if w.Code != http.StatusForbidden || !strings.Contains(body, "https://notes.vpn") ||
+		!strings.Contains(body, "NOTEROOT_PUBLIC_ORIGIN") || !strings.Contains(body, "comma") {
+		t.Fatalf("refusal must name the origin and the one setting: %d %s", w.Code, body)
+	}
+	long := "https://" + strings.Repeat("a", 500) + ".example"
+	w = csrfRequest(t, pub, func(r *http.Request) { r.Header.Set("Origin", long) })
+	if strings.Contains(w.Body.String(), long) {
+		t.Error("the rejected value must be clipped")
 	}
 }

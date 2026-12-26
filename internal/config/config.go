@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,11 +34,16 @@ const (
 )
 
 type Config struct {
-	DataDir      string
-	ListenAddr   string
-	LogLevel     string
-	AuthMode     AuthMode
-	PublicOrigin string
+	DataDir    string
+	ListenAddr string
+	LogLevel   string
+	AuthMode   AuthMode
+	// PublicOrigins (NOTEROOT_PUBLIC_ORIGIN, comma separated) are the
+	// scheme://host[:port] origins browsers use to reach noteroot; a mutating
+	// request's Origin/Referer must equal one of them. PublicOrigin is the
+	// first entry ("" when unset): it decides the Secure cookie flag.
+	PublicOrigins []string
+	PublicOrigin  string
 	// Login mode (AuthLogin): the one account and its session lifetimes.
 	// LoginPasswordHash is an argon2id hash from `noteroot hash-password`;
 	// the clear password is never configured. Never log it.
@@ -49,8 +55,8 @@ type Config struct {
 	// peers may supply X-Forwarded-For, X-Real-IP and X-Auth-User. Unset
 	// trusts every peer; see ProxyTrust.
 	TrustedProxies ProxyTrust
-	// AllowedHosts (NOTEROOT_ALLOWED_HOSTS, comma separated) lists extra
-	// Host header names accepted while HostCheck is on.
+	// AllowedHosts (NOTEROOT_ALLOWED_HOSTS, comma separated, deprecated) lists
+	// extra Host header names accepted while HostCheck is on.
 	AllowedHosts []string
 	// ImageHosts (NOTEROOT_IMAGE_HOSTS, comma separated) lists the remote
 	// hosts (names or IP addresses) a page may load images from, besides this server, data: and blob:
@@ -60,9 +66,10 @@ type Config struct {
 	// ImageSources.
 	ImageHosts []string
 	// HostCheck makes the server refuse requests whose Host header is not
-	// loopback, the listen host or an AllowedHosts entry (DNS rebinding
-	// defence). Load turns it on for auth mode none without a
-	// NOTEROOT_PUBLIC_ORIGIN; the zero value (tests, library use) is off.
+	// loopback, the listen host, the host of a PublicOrigins entry or an
+	// AllowedHosts entry (DNS rebinding defence). Load turns it on for auth
+	// mode none, with or without NOTEROOT_PUBLIC_ORIGIN; the zero value
+	// (tests, library use) is off.
 	HostCheck bool
 
 	// Object storage (stage 7). When S3Endpoint is set, blobs are stored
@@ -241,11 +248,10 @@ func (c Config) S3Enabled() bool {
 
 func Load() (Config, error) {
 	c := Config{
-		DataDir:      env("NOTEROOT_DATA_DIR", defaultDataDir()),
-		ListenAddr:   env("NOTEROOT_LISTEN", ":8080"),
-		LogLevel:     env("NOTEROOT_LOG_LEVEL", "info"),
-		AuthMode:     AuthMode(env("NOTEROOT_AUTH_MODE", string(AuthForward))),
-		PublicOrigin: env("NOTEROOT_PUBLIC_ORIGIN", ""),
+		DataDir:    env("NOTEROOT_DATA_DIR", defaultDataDir()),
+		ListenAddr: env("NOTEROOT_LISTEN", ":8080"),
+		LogLevel:   env("NOTEROOT_LOG_LEVEL", "info"),
+		AuthMode:   AuthMode(env("NOTEROOT_AUTH_MODE", string(AuthForward))),
 
 		S3Endpoint:        env("NOTEROOT_S3_ENDPOINT", ""),
 		S3Bucket:          env("NOTEROOT_S3_BUCKET", ""),
@@ -312,12 +318,18 @@ func Load() (Config, error) {
 		return c, err
 	}
 	c.TrustedProxies = tp
+	if c.PublicOrigins, err = ParsePublicOrigins(os.Getenv("NOTEROOT_PUBLIC_ORIGIN")); err != nil {
+		return c, err
+	}
+	if len(c.PublicOrigins) > 0 {
+		c.PublicOrigin = c.PublicOrigins[0]
+	}
 	c.AllowedHosts = splitList(os.Getenv("NOTEROOT_ALLOWED_HOSTS"))
 	c.ImageHosts = splitList(os.Getenv("NOTEROOT_IMAGE_HOSTS"))
 	if _, err := ImageSources(c.ImageHosts); err != nil {
 		return c, err
 	}
-	c.HostCheck = c.AuthMode == AuthNone && c.PublicOrigin == ""
+	c.HostCheck = c.AuthMode == AuthNone
 	if c.QuotaBytes < 0 {
 		return c, fmt.Errorf("NOTEROOT_QUOTA_BYTES must be >= 0, got %d", c.QuotaBytes)
 	}
@@ -512,10 +524,17 @@ func (c Config) Warnings() []string {
 			"set NOTEROOT_TRUSTED_PROXIES to the address(es) of your reverse proxy")
 	}
 	if c.HostCheck {
-		out = append(out, "Host header guard is active (auth mode none without NOTEROOT_PUBLIC_ORIGIN): "+
-			"requests whose Host is not localhost, a loopback address or the listen host get 421; "+
+		out = append(out, "Host header guard is active (auth mode none): "+
+			"requests whose Host is not localhost, a loopback address, the listen host or the host of a "+
+			"NOTEROOT_PUBLIC_ORIGIN entry get 421; "+
 			"if you reach noteroot by a hostname (nas.local:8080) or a proxy forwards the Host header, "+
-			"set NOTEROOT_PUBLIC_ORIGIN or add the name to NOTEROOT_ALLOWED_HOSTS")
+			"set NOTEROOT_PUBLIC_ORIGIN to the origin(s) browsers use, comma separated "+
+			"(e.g. NOTEROOT_PUBLIC_ORIGIN=http://nas.local:8080)")
+	}
+	if len(c.AllowedHosts) > 0 {
+		out = append(out, "NOTEROOT_ALLOWED_HOSTS is deprecated: use NOTEROOT_PUBLIC_ORIGIN with the full origin "+
+			"instead (e.g. NOTEROOT_PUBLIC_ORIGIN=https://"+c.AllowedHosts[0]+"; several origins are comma separated); "+
+			"it still extends the Host guard in auth mode none")
 	}
 	if c.modeOverrides {
 		out = append(out, "NOTEROOT_S3_NOTES disagrees with "+storecfg.ModeFile+", which wins; "+
@@ -573,6 +592,40 @@ func validImageHost(host string) bool {
 		return false // a wildcard in front of an IP address means nothing
 	}
 	return imageHostRe.MatchString(host)
+}
+
+// ParsePublicOrigins parses NOTEROOT_PUBLIC_ORIGIN: a comma separated list of
+// scheme://host[:port] origins (http or https, no path, query or user info).
+// Entries are trimmed and lose a trailing slash; blanks are dropped. A bad
+// entry is an error naming it.
+func ParsePublicOrigins(v string) ([]string, error) {
+	var out []string
+	for _, e := range splitList(v) {
+		u, err := url.Parse(e)
+		bad := func(why string) error {
+			// never echo user info, parsed or not: keep what follows the last '@'
+			shown := e[strings.LastIndex(e, "@")+1:]
+			if len(shown) > 100 {
+				shown = shown[:100] + "..."
+			}
+			return fmt.Errorf("bad NOTEROOT_PUBLIC_ORIGIN entry %q: %s; "+
+				"use scheme://host[:port], e.g. https://notes.example.com, several separated by commas", shown, why)
+		}
+		switch {
+		case err != nil:
+			return nil, bad("not a URL")
+		case u.Scheme != "http" && u.Scheme != "https":
+			return nil, bad("scheme must be http or https")
+		case u.Host == "" || u.Hostname() == "":
+			return nil, bad("host missing")
+		case u.User != nil:
+			return nil, bad("user info is not allowed")
+		case u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "":
+			return nil, bad("path, query and fragment are not allowed")
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 func splitList(v string) []string {

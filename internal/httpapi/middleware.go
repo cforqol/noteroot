@@ -437,19 +437,19 @@ func Chain(h http.Handler, mw ...func(http.Handler) http.Handler) http.Handler {
 // preflight, which the server never grants; top-level navigations and forms
 // always carry an Origin or Referer that must match. Bare API clients send
 // neither header and pass through.
-func CSRF(publicOrigin string) func(http.Handler) http.Handler {
-	return csrfWithOpts(publicOrigin, false)
+func CSRF(publicOrigins []string) func(http.Handler) http.Handler {
+	return csrfWithOpts(publicOrigins, false)
 }
 
 // CSRFAllowMultipart is like CSRF but permits multipart/form-data. File
 // uploads (drag-and-drop) use multipart from same-origin fetch, which
 // carries a matching Origin; the content-type block only guards against
 // cross-origin HTML forms, which the Origin check already covers.
-func CSRFAllowMultipart(publicOrigin string) func(http.Handler) http.Handler {
-	return csrfWithOpts(publicOrigin, true)
+func CSRFAllowMultipart(publicOrigins []string) func(http.Handler) http.Handler {
+	return csrfWithOpts(publicOrigins, true)
 }
 
-func csrfWithOpts(publicOrigin string, allowMultipart bool) func(http.Handler) http.Handler {
+func csrfWithOpts(publicOrigins []string, allowMultipart bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if ct := r.Header.Get("Content-Type"); ct != "" {
@@ -469,13 +469,15 @@ func csrfWithOpts(publicOrigin string, allowMultipart bool) func(http.Handler) h
 			if value == "" {
 				value = r.Header.Get("Referer")
 			}
-			if value != "" && !originAllowed(value, publicOrigin, requestHosts(r)...) {
+			if value != "" && !originAllowed(value, publicOrigins, requestHosts(r)...) {
 				slog.Warn("cross-origin request refused",
-					"origin", loggedOrigin(value), "public_origin", publicOrigin, "host", clip(r.Host),
+					"origin", loggedOrigin(value), "public_origins", strings.Join(publicOrigins, ","), "host", clip(r.Host),
 					"forwarded_host", clip(r.Header.Get("X-Forwarded-Host")), "request_id", requestIDFrom(r.Context()))
 				writeJSON(w, http.StatusForbidden, map[string]string{
 					"error": "cross-origin forbidden",
-					"hint":  "the browser's origin does not match NOTEROOT_PUBLIC_ORIGIN or the Host the proxy passes on; see docs/traefik-auth.md",
+					"hint": "the browser sent origin " + loggedOrigin(value) + "; add exactly that (scheme, host and port, " +
+						"for example https://notes.example.com:30000) to the comma separated list NOTEROOT_PUBLIC_ORIGIN; " +
+						"the port is part of the origin; see docs/traefik-auth.md",
 				})
 				return
 			}
@@ -489,13 +491,17 @@ func csrfWithOpts(publicOrigin string, allowMultipart bool) func(http.Handler) h
 // it is not a URL at all.
 func loggedOrigin(value string) string {
 	if o, ok := originOf(value); ok {
-		return o
+		return clip(o)
 	}
 	return clip(value)
 }
 
 // requestHosts are the host names this request may legitimately be addressed
-// as: the Host header and, from a trusted proxy, the forwarded one.
+// as: the Host header and, from a trusted proxy, the forwarded one. Used only
+// when no public origin is set. Unlike the Host guard, honouring a spoofed
+// X-Forwarded-Host here is harmless: a page can only match an Origin that is
+// its own, and under DNS rebinding its Host already equals that Origin; a
+// cross-site page cannot add the header without a preflight the server refuses.
 func requestHosts(r *http.Request) []string {
 	hosts := []string{r.Host}
 	if fh := r.Header.Get("X-Forwarded-Host"); fh != "" && peerTrusted(r) {
@@ -529,20 +535,21 @@ func hostWithBrackets(h string) string {
 }
 
 // originAllowed reports whether an Origin or Referer value is this site. With
-// a public origin configured it must be that origin (compared as scheme, host
-// and port, so a trailing slash, a Referer path, letter case or a default
+// public origins configured it must equal one of them (compared as scheme,
+// host and port, so a trailing slash, a Referer path, letter case or a default
 // port do not matter); otherwise its host must be the request's own.
-func originAllowed(value, publicOrigin string, hosts ...string) bool {
+func originAllowed(value string, publicOrigins []string, hosts ...string) bool {
 	got, ok := originOf(value)
 	if !ok {
 		return false
 	}
-	if publicOrigin != "" {
-		want, ok := originOf(publicOrigin)
-		if !ok {
-			return value == publicOrigin
+	if len(publicOrigins) > 0 {
+		for _, p := range publicOrigins {
+			if want, ok := originOf(p); ok && got == want {
+				return true
+			}
 		}
-		return got == want
+		return false
 	}
 	u, _ := url.Parse(strings.TrimSpace(value))
 	for _, h := range hosts {

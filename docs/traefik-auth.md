@@ -12,15 +12,16 @@ for the full variable list.
 
 * * *
 
-## The two variables
+## The two settings
 
 | Variable | Default | Behaviour |
 | --- | --- | --- |
 | `NOTEROOT_AUTH_MODE` | `forward` | `forward` — every request except `/healthz`, `/readyz`, the static shell and `GET /api/v1/notebooks` returns `401 {"error":"unauthenticated"}` unless the request carries `X-Auth-User`. `none` — the header is never read. `login` — built-in single-user sign-in; the header is ignored and a valid `nr_session` cookie is required (the open routes are then `/healthz`, `/readyz`, the static shell, `GET /api/v1/auth/session` and `POST /api/v1/auth/login`). |
-| `NOTEROOT_PUBLIC_ORIGIN` | empty | CSRF allowlist. When set, the `Origin` (or `Referer`) header must **string-equal** this value. When empty, it is compared against the request `Host` instead. |
-| `NOTEROOT_ALLOWED_HOSTS` | empty | Comma list of extra `Host` names accepted in `none` mode without `NOTEROOT_PUBLIC_ORIGIN` (DNS-rebinding guard; localhost, loopback and the listen host are always allowed). |
+| `NOTEROOT_PUBLIC_ORIGIN` | empty | The origin(s) browsers use to reach noteroot, comma separated (`https://notes.example.com,https://notes.vpn:8443`). One setting for CSRF and the Host guard (see Semantics). Each entry is `http(s)://host[:port]`; a bad entry fails boot naming it. |
 
-Both are read only under the `NOTEROOT_` prefix. `AUTH_MODE=none` is silently
+`NOTEROOT_ALLOWED_HOSTS` is a deprecated alias: it still extends the Host guard in `none` mode, and startup warns to use `NOTEROOT_PUBLIC_ORIGIN=https://<name>` instead.
+
+Both settings are read only under the `NOTEROOT_` prefix. `AUTH_MODE=none` is silently
 ignored, and an unrecognised value for `NOTEROOT_AUTH_MODE` fails boot with
 `unknown NOTEROOT_AUTH_MODE`.
 
@@ -38,30 +39,54 @@ The two are unrelated failure paths and should never be reasoned about together.
 `AUTH_MODE` answers *who is this*. `PUBLIC_ORIGIN` answers *where did this come
 from*.
 
-`PUBLIC_ORIGIN` is either/or, not additive. The browser's `Origin` header (or,
+`PUBLIC_ORIGIN` replaces the Host-derived check; it does not add to it. The browser's `Origin` header (or,
 when it is absent, the origin part of `Referer`) is reduced to scheme, host and
 port (letter case, a trailing slash, a path and a default port `:80`/`:443` do
 not matter) and then:
 
 ```go
-if publicOrigin != "" {
-    return got == normalised(publicOrigin)   // Host ignored
+if len(publicOrigins) > 0 {
+    return got == any(normalised(publicOrigins))   // Host ignored
 }
-return got.Host == r.Host                    // or the first X-Forwarded-Host
-                                             // from a trusted proxy
+return got.Host == r.Host                          // or the first X-Forwarded-Host
+                                                   // from a trusted proxy
 ```
 
-Setting it therefore **replaces** the Host check rather than hardening it. Set it
-when the proxy rewrites `Host` (or terminates TLS in a way that changes what the
-app sees), and set it to exactly what the browser's address bar shows, scheme
-included (`https://notes.example.com`, not `http://`). Set it wrong, or leave it
-empty while the proxy rewrites `Host`, and every mutation becomes
-`403 {"error":"cross-origin forbidden"}`. The server logs a warning with the
-origin it received, the configured public origin, the `Host` and the
-`X-Forwarded-Host` of each refusal, so the mismatch is visible with
-`docker logs` (the origin only, never a Referer path). Without `PUBLIC_ORIGIN` the scheme is not
-compared and `X-Forwarded-Host` is honoured from any peer when no trusted proxies are configured
-(a cross-site browser request cannot set it); setting `PUBLIC_ORIGIN` is the stricter option.
+When to leave it unset: the proxy passes `Host` through (Traefik's default
+`passHostHeader: true`) and one name is used. When to set it: the proxy rewrites
+`Host`, or in `none` mode you reach noteroot by a name other than localhost. Set
+it to exactly what the browser's address bar shows, scheme and non-default port
+included. Give a comma list when the same instance is reached by several names
+or ports (`https://notes.example.com,https://notes.vpn:8443`); a request is
+accepted if its origin equals any entry.
+
+Setting it **replaces** the Host-derived CSRF check rather than hardening it, and
+it also feeds the DNS-rebinding Host guard (`none` mode only, answers `421`): the
+host of each entry is accepted besides localhost, loopback and the listen host,
+and any other `Host` gets `421` (the guard stays on, so reads are protected too).
+The guard compares host names only (the port is ignored): another port on a
+listed host passes the guard and is then decided by the origin check. If the
+proxy rewrites `Host`, the first `X-Forwarded-Host` is accepted only when
+`NOTEROOT_TRUSTED_PROXIES` is set, the peer is in it and that host is listed
+(unset, the header is ignored, since any page could send it), so a proxy that
+rewrites `Host` needs that setting. Do not list a peer the browser itself
+connects from (loopback, a co-located gateway): a rebinding page could then send
+a listed name in `X-Forwarded-Host`; behind a proxy prefer an auth mode other than
+`none` in that case. The message names
+the rejected `Host`. A wrong or missing value makes
+mutations `403 {"error":"cross-origin forbidden"}`; the body and the server log
+name the rejected origin, so the mismatch is visible with `docker logs` (the
+origin only, never a Referer path). The `Secure` cookie flag in `login` mode
+follows the first entry being `https://`.
+
+### mTLS passthrough
+
+With client certificates the proxy verifies the certificate and forwards the
+request unchanged; noteroot sees no certificate and needs none (`none` mode).
+Because the proxy passes `Host` through, leave `NOTEROOT_PUBLIC_ORIGIN` unset
+when every client uses one name and the proxy is the only way in. Set it (list
+all names) when a second name, port or VPN address reaches the same proxy, or
+the proxy rewrites `Host`.
 
 ## Setups
 
@@ -78,7 +103,7 @@ services:
     environment:
       NOTEROOT_DATA_DIR: /data
       NOTEROOT_AUTH_MODE: none
-      # NOTEROOT_PUBLIC_ORIGIN intentionally unset
+      # NOTEROOT_PUBLIC_ORIGIN unset: Host passes through
 ```
 
 ```yaml
@@ -108,14 +133,33 @@ The derived check now compares the browser's `https://notes.example.com` against
       NOTEROOT_PUBLIC_ORIGIN: https://notes.example.com
 ```
 
-Exact value: scheme, host, port when non-default, no trailing slash.
+Exact value: scheme, host, port when non-default, no trailing slash. For several
+names or ports, comma separate them:
+`NOTEROOT_PUBLIC_ORIGIN: https://notes.example.com,https://notes.vpn:8443`.
+
+### 2a. Non-default port
+
+The port is part of the origin. If the browser address is
+`https://noteroot.example.com:30000`, the browser sends
+`Origin: https://noteroot.example.com:30000` and you must set
+
+```yaml
+      NOTEROOT_PUBLIC_ORIGIN: https://noteroot.example.com:30000
+```
+
+A value without the port (`https://noteroot.example.com`) does **not** match and
+every mutation answers `403 cross-origin forbidden`. This holds with `Host`
+passed through as well: once the variable is set, only the listed origins pass.
+Leaving it unset also works when `Host` is passed through with its port and
+only that one name is used. Only `:80` on http and `:443` on https may be
+omitted.
 
 ### 3. Forward-auth, `Host` passed through
 
 ```yaml
     environment:
       NOTEROOT_AUTH_MODE: forward
-      # NOTEROOT_PUBLIC_ORIGIN intentionally unset
+      # NOTEROOT_PUBLIC_ORIGIN unset: Host passes through
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.noteroot.rule=Host(`notes.example.com`)"
@@ -172,7 +216,8 @@ proxy reach `noteroot:8080` over the internal network.
 | Response | Cause | Fix |
 | --- | --- | --- |
 | `401 {"error":"unauthenticated"}` | `forward` with no `X-Auth-User` arriving | add forward-auth with `authResponseHeaders`, or use `none` behind mTLS |
-| `403 {"error":"cross-origin forbidden"}` | `PUBLIC_ORIGIN` set and not equal to `Origin` | correct the value, or unset it when `Host` passes through |
+| `403 {"error":"cross-origin forbidden"}` | the `Origin` named in the message is not in `PUBLIC_ORIGIN` (or it is unset and `Host` is rewritten) | add that origin, exactly as named (scheme, host and port), to the comma list, or unset it when `Host` passes through (the `421` Host guard stays on in `none` mode either way). Browser at `https://noteroot.example.com:30000` needs `NOTEROOT_PUBLIC_ORIGIN=https://noteroot.example.com:30000`; without the port it does not match |
+| `421 {"error":"unexpected Host header ..."}` | `none` mode (with or without `PUBLIC_ORIGIN`), `Host` is not localhost/loopback/listen host or the host of a listed origin (host names only, port ignored) | set or extend `PUBLIC_ORIGIN` with the origin browsers use, scheme, host and port (e.g. `https://noteroot.example.com:30000`). If the proxy rewrites `Host`, also set `NOTEROOT_TRUSTED_PROXIES`, without it `X-Forwarded-Host` is ignored |
 | `403 {"error":"forbidden content type"}` | form or multipart body on a route that forbids it | send JSON; multipart is accepted only on upload and import |
 | Works in `curl`, fails in a browser | `curl` sent no `Origin`, so CSRF passed unconditionally | retest with an explicit `Origin` header |
 
@@ -230,6 +275,6 @@ not Traefik:
 ## Rules of thumb
 
 - Single-user install behind client certificates: `none`.
-- Set `PUBLIC_ORIGIN` only when `Host` is rewritten. Never set it speculatively.
+- Set `PUBLIC_ORIGIN` when `Host` is rewritten, `none` mode is reached by a name, or several names/ports are used (comma list). Otherwise leave it unset.
 - One auth mode, never both.
 - `none` without the port closed is an open notebook.

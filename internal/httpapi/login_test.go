@@ -160,8 +160,10 @@ func TestLogin_cookieFlags(t *testing.T) {
 		hdr    map[string]string
 		secure bool
 	}{
-		"plain http":          {nil, nil, false},
-		"https public origin": {func(c *config.Config) { c.PublicOrigin = "https://notes.example.com" }, nil, true},
+		"plain http": {nil, nil, false},
+		"https public origin": {func(c *config.Config) {
+			c.PublicOrigin, c.PublicOrigins = "https://notes.example.com", []string{"https://notes.example.com"}
+		}, nil, true},
 		"trusted proxy proto": {nil, map[string]string{"X-Forwarded-Proto": "https"}, true},
 	}
 	for name, c := range cases {

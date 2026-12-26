@@ -146,3 +146,113 @@ func TestHSTS(t *testing.T) {
 		t.Error("TLS terminated by the proxy: HSTS expected")
 	}
 }
+
+func TestHostGuard_messageNamesHostAndSetting(t *testing.T) {
+	srv := hostCheckServer(t, ":8080")
+	rec := hostReq(srv, "evil.example.com:8080", "/n/work/tree")
+	body := rec.Body.String()
+	if rec.Code != http.StatusMisdirectedRequest || !strings.Contains(body, "evil.example.com:8080") ||
+		!strings.Contains(body, "NOTEROOT_PUBLIC_ORIGIN") || strings.Contains(body, "ALLOWED_HOSTS") {
+		t.Fatalf("421 must name the Host and the one setting: %d %s", rec.Code, body)
+	}
+	// the scheme is the proxy's business: the hint offers both, not http only
+	if !strings.Contains(body, "https://evil.example.com:8080") || !strings.Contains(body, "http://evil.example.com:8080") ||
+		!strings.Contains(body, "scheme") || !strings.Contains(body, "port") {
+		t.Errorf("421 hint must be scheme neutral and mention the port: %s", body)
+	}
+	long := strings.Repeat("a", 500) + ".example"
+	if b := hostReq(srv, long, "/n/work/tree").Body.String(); strings.Contains(b, long) {
+		t.Error("the rejected Host must be clipped")
+	}
+}
+
+func originGuardServer(t *testing.T, trusted string) *Server {
+	t.Helper()
+	reg, problems := notebooks.Open(t.TempDir())
+	if len(problems) != 0 {
+		t.Fatalf("notebooks.Open: %v", problems)
+	}
+	cfg := config.Config{
+		DataDir:       filepath.Join(t.TempDir(), "data"),
+		ListenAddr:    ":8080",
+		LogLevel:      "info",
+		AuthMode:      config.AuthNone,
+		HostCheck:     true,
+		PublicOrigins: []string{"https://notes.example.com", "http://nas.lan:8443"},
+		PublicOrigin:  "https://notes.example.com",
+	}
+	if trusted != "" {
+		tp, err := config.ParseProxyTrust(trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.TrustedProxies = tp
+	}
+	return stopBackgroundOnCleanup(t, New(cfg, newTestLogger(), reg))
+}
+
+func TestHostGuard_publicOriginHostsAllowedOthersRefused(t *testing.T) {
+	srv := originGuardServer(t, "")
+	for host, refused := range map[string]bool{
+		"notes.example.com":      false,
+		"Notes.Example.com:443":  false, // port ignored, like ALLOWED_HOSTS
+		"nas.lan:9999":           false,
+		"localhost:8080":         false,
+		"evil.example":           true, // rebinding-style Host
+		"notes.example.com.evil": true,
+	} {
+		if got := hostReq(srv, host, "/n/work/tree").Code == http.StatusMisdirectedRequest; got != refused {
+			t.Errorf("Host %q: refused=%v, want %v", host, got, refused)
+		}
+	}
+	if rec := hostReq(srv, "evil.example", "/healthz"); rec.Code == http.StatusMisdirectedRequest {
+		t.Error("/healthz must stay exempt")
+	}
+	body := hostReq(srv, "evil.example", "/n/work/tree").Body.String()
+	if !strings.Contains(body, "evil.example") || !strings.Contains(body, "add its origin to NOTEROOT_PUBLIC_ORIGIN") {
+		t.Errorf("421 hint: %s", body)
+	}
+}
+
+// With NOTEROOT_TRUSTED_PROXIES unset every peer counts as trusted for
+// forwarding headers, but a rebinding page can send X-Forwarded-Host itself,
+// so the Host guard must ignore it.
+func TestHostGuard_forwardedHostIgnoredWithoutExplicitTrustedProxies(t *testing.T) {
+	srv := originGuardServer(t, "")
+	req := httptest.NewRequest(http.MethodGet, "/n/work/tree", nil)
+	req.Host = "evil.example"
+	req.RemoteAddr = "203.0.113.9:4321"
+	req.Header.Set("X-Forwarded-Host", "notes.example.com")
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMisdirectedRequest {
+		t.Errorf("status %d, want 421: X-Forwarded-Host must be ignored when trusted proxies are not set", rec.Code)
+	}
+}
+
+func TestHostGuard_forwardedHostOnlyFromTrustedPeerAndOnlyWhenListed(t *testing.T) {
+	srv := originGuardServer(t, "10.0.0.0/8")
+	get := func(peer, host, fwd string) bool {
+		req := httptest.NewRequest(http.MethodGet, "/n/work/tree", nil)
+		req.Host = host
+		req.RemoteAddr = peer + ":4321"
+		if fwd != "" {
+			req.Header.Set("X-Forwarded-Host", fwd)
+		}
+		rec := httptest.NewRecorder()
+		srv.http.Handler.ServeHTTP(rec, req)
+		return rec.Code == http.StatusMisdirectedRequest
+	}
+	if get("10.1.1.1", "backend.internal", "notes.example.com, other") {
+		t.Error("trusted peer with a listed forwarded host must pass")
+	}
+	if !get("10.1.1.1", "backend.internal", "evil.example") {
+		t.Error("an unlisted forwarded host must be refused")
+	}
+	if !get("10.1.1.1", "backend.internal", "evil.example, notes.example.com") {
+		t.Error("only the first forwarded value counts")
+	}
+	if !get("203.0.113.9", "backend.internal", "notes.example.com") {
+		t.Error("an untrusted peer must not use X-Forwarded-Host")
+	}
+}

@@ -411,9 +411,14 @@ anyway. Unauthenticated callers (monitoring) get 401; use `/readyz`.
 - The login throttle is keyed on the real peer address unless the peer is a
   configured trusted proxy; a rotating `X-Forwarded-For` no longer buys a
   fresh budget.
-- Auth mode `none` without `NOTEROOT_PUBLIC_ORIGIN` rejects (421) requests
-  whose `Host` is not localhost/loopback, the listen host, or listed in
-  `NOTEROOT_ALLOWED_HOSTS` (comma list); with a wildcard listen address any IP
+- Auth mode `none` rejects (421) requests whose `Host` is not
+  localhost/loopback, the listen host, the host of a `NOTEROOT_PUBLIC_ORIGIN`
+  entry (comma list) or listed in `NOTEROOT_ALLOWED_HOSTS` (deprecated); a
+  first `X-Forwarded-Host` counts only if `NOTEROOT_TRUSTED_PROXIES` is set, the peer is in it and the value is such a
+  listed host (unset, a rebinding page could forge the header, so it is ignored; trusting a peer the browser itself
+  connects from, such as loopback or a co-located gateway, weakens this guard, so use an auth mode other than
+  `none` there); only host names are compared (port
+  ignored, the origin check handles ports); with a wildcard listen address any IP
   literal is accepted. The health probes are exempt. This blocks DNS rebinding.
 - Scoped tokens: a note move authorizes both `from` and `to` against the grant.
 - Attachments: media types are parsed (parameters ignored); only passive types

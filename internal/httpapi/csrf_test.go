@@ -10,7 +10,7 @@ import (
 
 func csrfProbe(t *testing.T, publicOrigin string, method, target string, hdr map[string]string) int {
 	t.Helper()
-	next := CSRF(publicOrigin)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	next := CSRF(splitOrigins(publicOrigin))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	req := httptest.NewRequest(method, target, nil)

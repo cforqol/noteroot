@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -197,8 +198,8 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// Login mode (ADR 0005): the sign-in surface is open by design; logout
 	// needs the session it ends.
 	mux.Handle("GET /api/v1/auth/session", http.HandlerFunc(s.authSession))
-	mux.Handle("POST /api/v1/auth/login", Chain(http.HandlerFunc(s.authLogin), CSRF(cfg.PublicOrigin)))
-	mux.Handle("POST /api/v1/auth/logout", Chain(http.HandlerFunc(s.authLogout), authMW, CSRF(cfg.PublicOrigin)))
+	mux.Handle("POST /api/v1/auth/login", Chain(http.HandlerFunc(s.authLogin), CSRF(cfg.PublicOrigins)))
+	mux.Handle("POST /api/v1/auth/logout", Chain(http.HandlerFunc(s.authLogout), authMW, CSRF(cfg.PublicOrigins)))
 
 	// Authenticated
 	auth := func(h http.HandlerFunc) http.Handler {
@@ -207,7 +208,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	// Mutations additionally require a non-form content type and a matching
 	// Origin/Referer — see CSRF.
 	mutating := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, authMW, CSRF(cfg.PublicOrigin))
+		return Chain(h, authMW, CSRF(cfg.PublicOrigins))
 	}
 	// nbAuth and nbMutating are auth/mutating plus the per-notebook
 	// circuit breaker: used for every route that actually touches a
@@ -218,7 +219,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		return Chain(h, authMW, NotebookBreaker(s.breakers), s.denyOfflineEncrypted)
 	}
 	nbMutating := func(h http.HandlerFunc) http.Handler {
-		return Chain(h, authMW, CSRF(cfg.PublicOrigin), NotebookBreaker(s.breakers))
+		return Chain(h, authMW, CSRF(cfg.PublicOrigins), NotebookBreaker(s.breakers))
 	}
 	// Listing notebooks needs auth like every other route (#134): slugs,
 	// names and lock state describe the user's notes. Behind forward-auth
@@ -298,7 +299,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /n/{slug}/contentlock/lock", nbMutating(s.relockContentLock))
 
 	// Resources (stage 5) — uploads allow multipart via CSRFAllowMultipart.
-	mux.Handle("POST /n/{slug}/resources", Chain(http.HandlerFunc(s.uploadResource), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/resources", Chain(http.HandlerFunc(s.uploadResource), authMW, CSRFAllowMultipart(cfg.PublicOrigins), NotebookBreaker(s.breakers)))
 	mux.Handle("POST /n/{slug}/resources/presign", nbMutating(s.presignUpload))
 	mux.Handle("POST /n/{slug}/resources/confirm", nbMutating(s.confirmUpload))
 	mux.Handle("POST /n/{slug}/resources/gc", nbMutating(s.gcResources))
@@ -320,9 +321,9 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/note/export/archive", nbAuth(s.exportNoteArchive))
 	mux.Handle("GET /n/{slug}/export/html", nbAuth(s.exportNotebookHTML))
 	mux.Handle("GET /n/{slug}/export/selection", nbAuth(s.exportSelection))
-	mux.Handle("POST /n/{slug}/import", Chain(http.HandlerFunc(s.importNotebook), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
-	mux.Handle("POST /n/{slug}/import/archive", Chain(http.HandlerFunc(s.importForeignArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
-	mux.Handle("POST /n/{slug}/note/import", Chain(http.HandlerFunc(s.importNoteArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigin), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/import", Chain(http.HandlerFunc(s.importNotebook), authMW, CSRFAllowMultipart(cfg.PublicOrigins), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/import/archive", Chain(http.HandlerFunc(s.importForeignArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigins), NotebookBreaker(s.breakers)))
+	mux.Handle("POST /n/{slug}/note/import", Chain(http.HandlerFunc(s.importNoteArchive), authMW, CSRFAllowMultipart(cfg.PublicOrigins), NotebookBreaker(s.breakers)))
 
 	// Resumable import/export jobs: large notebooks (many GB of
 	// resources) transfer without holding one HTTP connection open for
@@ -432,7 +433,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /api/v1/integrations/karakeep/test", auth(s.testKarakeep))
 	mux.Handle("POST /api/v1/integrations/karakeep/archive", mutating(s.archiveWithKarakeep))
 	mux.Handle("POST /api/v1/integrations/slink/upload",
-		Chain(http.HandlerFunc(s.uploadToSlink), authMW, CSRFAllowMultipart(cfg.PublicOrigin)))
+		Chain(http.HandlerFunc(s.uploadToSlink), authMW, CSRFAllowMultipart(cfg.PublicOrigins)))
 
 	// Admin health page (#49): a per-notebook summary across every
 	// notebook at once — breaker state, resource usage, global quota.
@@ -474,7 +475,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	secHdrs := SecurityHeadersWith(strings.Join(extraConnect, " "), strings.Join(imgSources, " "))
 	mws := []func(http.Handler) http.Handler{RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log)}
 	if cfg.HostCheck {
-		mws = append(mws, hostGuard(cfg.ListenAddr, cfg.AllowedHosts))
+		mws = append(mws, hostGuard(cfg.ListenAddr, guardHosts(cfg)))
 	}
 	mws = append(mws, s.conversionGuard, s.migrationGuard, SharedArrayBuffer, secHdrs, s.hsts, Gzip)
 	h := Chain(canonicalQueryPaths(mux), mws...)
@@ -796,4 +797,16 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Cache-Control", mutableCacheControl)
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// guardHosts are the extra Host values the guard accepts: the deprecated
+// NOTEROOT_ALLOWED_HOSTS entries and the host of every public origin.
+func guardHosts(cfg config.Config) []string {
+	hosts := append([]string(nil), cfg.AllowedHosts...)
+	for _, o := range cfg.PublicOrigins {
+		if u, err := url.Parse(o); err == nil && u.Hostname() != "" {
+			hosts = append(hosts, u.Hostname())
+		}
+	}
+	return hosts
 }

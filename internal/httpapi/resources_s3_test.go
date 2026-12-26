@@ -557,6 +557,7 @@ func TestS3_csrfBlocksPresignCrossOrigin(t *testing.T) {
 	f := newS3Fake(t)
 	srv := newS3Server(t, resourceFixture(t), f, func(c *config.Config) {
 		c.PublicOrigin = "https://notes.example.com"
+		c.PublicOrigins = []string{c.PublicOrigin}
 	})
 
 	sha := sha256HexOf([]byte("csrf"))
@@ -597,6 +598,7 @@ func TestS3_csrfBlocksConfirmCrossOrigin(t *testing.T) {
 	f := newS3Fake(t)
 	srv := newS3Server(t, resourceFixture(t), f, func(c *config.Config) {
 		c.PublicOrigin = "https://notes.example.com"
+		c.PublicOrigins = []string{c.PublicOrigin}
 	})
 
 	body := `{"entryID":"e1","sha":"` + strings.Repeat("a", 64) + `"}`
