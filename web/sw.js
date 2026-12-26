@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v16-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v17-${PLUGIN_VERSION}`;
 // v2 (#357): entries are sealed with the device key; the v1 cache held plain
 // bodies and is deleted on activate.
 const OFFLINE_CACHE = "noteroot-offline-v2";
@@ -315,6 +315,7 @@ async function networkFirstOffline(request) {
       throw new Error("offline and the cached copy cannot be opened");
     }
     const headers = new Headers(plain.headers);
+    headers.delete("Content-Encoding"); // the body is already decoded
     headers.set(OFFLINE_HEADER, OFFLINE_HEADER_VALUE);
     return new Response(plain.body, { status: plain.status, statusText: plain.statusText, headers });
   }

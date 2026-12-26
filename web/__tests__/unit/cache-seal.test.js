@@ -43,6 +43,23 @@ test('a sealed response shows no text, keeps its headers and opens to the same b
   expect(await opened.text()).toBe('TOP SECRET MERGER NOTES');
 });
 
+test('a gzip header from the network does not outlive the body it described', async () => {
+  // fetch() hands the worker an already decoded body that still carries
+  // Content-Encoding: gzip; kept on a sealed or reopened body, Firefox fails
+  // the load with NS_ERROR_CORRUPTED_CONTENT.
+  const o = await keyed();
+  const live = textResponse('# note', { headers: { 'Content-Type': 'text/markdown', 'Content-Encoding': 'gzip' } });
+  const sealed = await seal.sealResponse(live, o);
+  expect(sealed.headers.get('Content-Encoding')).toBeNull();
+  const opened = await seal.openResponse(sealed, o);
+  expect(opened.headers.get('Content-Encoding')).toBeNull();
+  expect(await opened.text()).toBe('# note');
+  // an entry sealed by 0.7.0 still carries the stale header
+  const again = await seal.sealResponse(textResponse('# note'), o);
+  const old = new Response(await again.arrayBuffer(), { headers: { 'Content-Encoding': 'gzip', [seal.SEALED_HEADER]: '1' } });
+  expect((await seal.openResponse(old, o)).headers.get('Content-Encoding')).toBeNull();
+});
+
 test('binary bodies round trip and every seal differs (fresh IV)', async () => {
   const o = await keyed();
   const png = new Uint8Array([137, 80, 78, 71, 0, 255, 1, 2]);

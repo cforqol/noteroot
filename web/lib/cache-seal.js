@@ -95,6 +95,9 @@
     body.set(ct, IV_LEN);
     const headers = new Headers(response.headers);
     headers.set(SEALED_HEADER, '1');
+    // fetch() already decoded the body; a kept gzip header would make the
+    // browser decode it a second time and fail the load.
+    headers.delete('Content-Encoding');
     headers.set('Content-Length', String(body.length));
     return new Response(body, { status: response.status, statusText: response.statusText, headers });
   }
@@ -114,6 +117,8 @@
     const plain = await e.crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.slice(0, IV_LEN) }, key, sealed.slice(IV_LEN));
     const headers = new Headers(response.headers);
     headers.delete(SEALED_HEADER);
+    // entries sealed by 0.7.0 still carry the encoding of the wire body
+    headers.delete('Content-Encoding');
     headers.set('Content-Length', String(plain.byteLength));
     return new Response(plain, { status: response.status, statusText: response.statusText, headers });
   }

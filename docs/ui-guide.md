@@ -1125,7 +1125,7 @@ keys in the current browser.
 Unsaved drafts (`nr.pad.*`) are sealed with the browser's device key since 0.7.0, like the offline store: the
 text is not readable in `localStorage` (the note name in the key is). The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage, with sealed bodies (`noteroot-offline-v2` for notes and
-images, `noteroot-static-v16-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v17-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 
