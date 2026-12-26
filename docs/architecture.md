@@ -610,7 +610,7 @@ API, so Vim mode shows the last synced buffer (open and each save) and no
 row:col. See [ui-guide.md](ui-guide.md).
 
 **Service worker and offline mode** — `web/sw.js` (#118) handles same-origin
-GETs only and keeps two Cache Storage buckets. `noteroot-static-v16-<hash>` is the
+GETs only and keeps two Cache Storage buckets. `noteroot-static-v17-<hash>` is the
 app shell, cache-first: the root page, `style.css`, the whole static
 `import` graph of `app.js`, the manifest and the four icons under `/icons`
 are precached at install (`cache.addAll` is all-or-nothing, so the list
@@ -822,7 +822,7 @@ object; #180). Two files are generated from those directories by
 `node scripts/gen-plugins.mjs` (`make plugins`; `--check` only verifies):
 `web/plugins/index.js` (`UI_PLUGINS`) and the `generated:plugins` block of
 `web/sw.js` (`PLUGIN_ASSETS` and `PLUGIN_VERSION`, an 8-hex hash of the plugin
-files). `STATIC_CACHE` is `noteroot-static-v16-${PLUGIN_VERSION}`: a changed
+files). `STATIC_CACHE` is `noteroot-static-v17-${PLUGIN_VERSION}`: a changed
 plugin file gets a new cache name and `activate` removes the old caches, so
 plugins load offline after one online visit. A jest test fails when the
 generated files are stale. Adding a shipped plugin is a new directory plus
