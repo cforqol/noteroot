@@ -567,7 +567,7 @@ Everything below is deliberately out of scope until the core is good:
 
 - End-to-end (zero-knowledge) encryption — the server must read notes to render, index and commit them, so `zk` would roughly double the code paths. Per-notebook [encryption at rest](#encryption-at-rest) covers the stolen-disk/backup case instead; it does not defend against a compromised running server
 - Note sharing and a public wiki view
-- AI features, embeddings, and vector search — the grounded assistant is designed but not built and is deferred to milestone 0.7.0: [design](docs/design/ai-assistant.md), [ADR 0008](docs/adr/0008-ai-assistant-sidecar.md) (#237)
+- AI features, embeddings, and vector search — the grounded assistant is designed but not built and is deferred to milestone 0.8.0 or later: [design](docs/design/ai-assistant.md), [ADR 0008](docs/adr/0008-ai-assistant-sidecar.md), [ADR 0016](docs/adr/0016-ai-assistant-decisions.md) (#237)
 - A full local-first replica (the whole vault in the browser, a batch sync endpoint, a change feed, CRDT or three-way merge) — offline editing of opened notes is built instead ([ADR 0009](docs/adr/0009-offline-editing-and-sync.md)); offline upload of attachments other than images (#157 covers images only, [ADR 0013](docs/adr/0013-offline-image-uploads.md)) is deferred
 - Plugin updates and a marketplace (for server-side (Lua) plugins and front-end plugins); user-installed front-end plugins
 
