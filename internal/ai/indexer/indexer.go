@@ -754,63 +754,35 @@ func (ix *Indexer) sleepDebounce(ctx context.Context) error {
 }
 
 // Search embeds the query, finds the nearest chunks and returns at most k
-// (12) of them. Every note behind a chunk is revalidated through GET raw
-// first: a lock, 403 or 404 purges it on the spot, a changed note drops the
-// stale chunk and queues a re-read, and if noteroot cannot be reached nothing
-// is returned (the index is not answered from blind).
+// (12) of them, every note revalidated (see Revalidate).
 func (ix *Indexer) Search(ctx context.Context, query string, k int) ([]Result, error) {
-	if k <= 0 {
-		return nil, nil
-	}
-	k = min(k, MaxResults)
-	switch ix.state() {
-	case StateStopped:
-		return nil, ErrStopped
-	case StateRefused:
-		return nil, ErrRefused
-	case StateLocked:
-		return nil, ErrNotebookLocked
-	}
-	vs, err := ix.emb.Embed(ctx, []string{query})
-	if err != nil {
+	hits, err := ix.Semantic(ctx, query, min(k, MaxResults))
+	if err != nil || len(hits) == 0 {
 		return nil, err
 	}
-	hits := ix.vec.Search(vs[0], ix.emb.Model(), k)
 	ids := make([]int64, len(hits))
+	score := map[int64]float32{}
 	for i, h := range hits {
 		ids[i] = h.ChunkID
+		score[h.ChunkID] = h.Score
 	}
-	chunks, err := ix.st.ChunksByID(ids)
+	byID, err := ix.st.ChunksByID(ids)
 	if err != nil {
 		return nil, err
 	}
-	ctx = nrclient.WithRequestID(ctx, newID())
-	valid := map[string]bool{}
-	var out []Result
-	refused := false
-	defer func() {
-		if refused {
-			ix.mu.Lock()
-			defer ix.mu.Unlock()
-			ix.syncAfterLock(ctx)
+	var cs []store.Chunk
+	for _, id := range ids {
+		if c, ok := byID[id]; ok {
+			cs = append(cs, c)
 		}
-	}()
-	for _, h := range hits {
-		c, ok := chunks[h.ChunkID]
-		if !ok {
-			continue
-		}
-		v, seen := valid[c.Path]
-		if !seen {
-			if v, err = ix.revalidate(ctx, c, &refused); err != nil {
-				return nil, err
-			}
-			valid[c.Path] = v
-		}
-		if v {
-			c.Vec = nil
-			out = append(out, Result{Chunk: c, Score: h.Score})
-		}
+	}
+	valid, err := ix.Revalidate(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Result, 0, len(valid))
+	for _, c := range valid {
+		out = append(out, Result{Chunk: c, Score: score[c.ID]})
 	}
 	return out, nil
 }

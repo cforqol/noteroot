@@ -255,6 +255,50 @@ func (c *Client) Raw(ctx context.Context, slug, notePath, ifNoneMatch string, ma
 	return &Raw{Body: body, ETag: etag}, nil
 }
 
+const (
+	maxSearchBytes = 8 << 20
+	maxSearchLimit = 200
+)
+
+// Search runs noteroot's lexical search and returns the paths of the hits in
+// rank order. q goes to an FTS5 MATCH unchanged, so the caller builds it (see
+// internal/ai/retrieve.FTSQuery). noteroot has already dropped notes behind a
+// content lock; the sidecar still revalidates every chunk it uses.
+func (c *Client) Search(ctx context.Context, slug, q string, limit int) ([]string, error) {
+	if !validSlug(slug) || strings.TrimSpace(q) == "" {
+		return nil, &Error{kind: ErrRequest}
+	}
+	limit = min(max(limit, 1), maxSearchLimit)
+	v := url.Values{"q": {q}, "limit": {fmt.Sprint(limit)}}
+	resp, err := c.get(ctx, "/api/v1/n/"+slug+"/search?"+v.Encode(), "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := classify(resp); err != nil {
+		return nil, err
+	}
+	var out struct {
+		Hits []struct {
+			Path string `json:"path"`
+		} `json:"hits"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchBytes+1))
+	if err != nil || len(raw) > maxSearchBytes || json.Unmarshal(raw, &out) != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, &Error{kind: ErrBadResponse, Status: resp.StatusCode}
+	}
+	paths := make([]string, 0, len(out.Hits))
+	for _, h := range out.Hits {
+		if h.Path != "" {
+			paths = append(paths, h.Path)
+		}
+	}
+	return paths, nil
+}
+
 func validSlug(s string) bool {
 	return s != "" && !strings.ContainsAny(s, "/\\?#%.") && s == url.PathEscape(s)
 }

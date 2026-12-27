@@ -722,7 +722,7 @@ embedder (embedder speed is not included):
 | 10k-chunk build | 3.8 to 4.7 s (2,000 notes, five sections each, SQLite writes dominate) | `BenchmarkReconcile10kChunks`; phase 1 exit is 10 minutes, so the real cost is the embedder |
 | **File size limit** (`max_note_bytes`) | **1 MiB** default, config floor 1 KiB | a note that size is about 260k tokens, well past useful retrieval; larger files are recorded as `skip:too_large` and never fetched when the tree size already exceeds it |
 | **Chunk ceiling** | **1200 tokens** (configurable 200 to 4000), target band 400 to 800 with 15% overlap; the estimate is 4 bytes per token | fits a 2k context embedder with the breadcrumb; an oversize fence, table or line is cut at line or rune boundaries and flagged `Split` |
-| Relevance floor, recall gate | still open | need the user's vault and gold set (#241) |
+| Relevance floor, recall gate | **0.25** cosine default (`ai.relevance_floor`), a chunk with lexical evidence bypasses it | #241 fixture (`TestCalibration_floorSeparatesGoldFromUnrelated`, `internal/ai/retrieve`): 10 notes, 10 gold questions, bag-of-words embedder, 256 dimensions, stopwords removed before embedding. Lowest gold cosine **0.302**, highest cosine of any other note **0.177**, so 0.25 sits in the gap; an off-topic question retrieves nothing. **This is the fake embedder only**: a real embedder's cosines are not comparable, and recall@5 on the owner's vault stays open |
 | Phase 0 exit (top-5 for 10 ad-hoc questions) and real-embedder 10k build time | **moved to #241** | no search route and no real embedder in #240; the fake-embedder numbers above stay as the #240 result. Dockerfile for the second binary: #378 |
 
 ## Appendix A: Sidecar config
@@ -737,7 +737,7 @@ max_input_tokens = 8000
 max_output_tokens = 2000
 daily_runs = 200
 monthly_usd = 15.0
-relevance_floor = 0.0                   # TODO(calibrate)
+relevance_floor = 0.25                  # fake-embedder calibration, section 19
 max_note_bytes = 1048576                # calibrated, section 19
 reconcile_minutes = 5
 

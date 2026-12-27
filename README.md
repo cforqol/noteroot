@@ -525,14 +525,16 @@ A browser that loads the shell without an authenticated identity shows "Could no
 
 **With Traefik the defaults often suffice, but not always.** `AUTH_MODE=forward` is the default. Leave `PUBLIC_ORIGIN` unset only when Traefik passes the original `Host` header through (`passHostHeader: true`, Traefik's default) and browsers reach noteroot by one name; noteroot then compares the browser's `Origin` with the request's own `Host`. Otherwise (the proxy rewrites `Host`, a second name or VPN address, a non-default port, or `none` mode reached by a name) set `NOTEROOT_PUBLIC_ORIGIN` to the full origin(s) as the browser address bar shows them: scheme, host and port. The port is part of the origin: for `https://notes.example.com:30000` set exactly that, a value without the port does not match. Several origins: comma separated list. See [docs/traefik-auth.md](docs/traefik-auth.md).
 
-## AI assistant sidecar (optional, indexing phase)
+## AI assistant sidecar (optional, indexing and chat backend)
 
 `cmd/noteroot-ai` is a separate binary (same module, no cgo) that indexes
 notebooks through the noteroot API for the grounded assistant
 ([design](docs/design/ai-assistant.md), [ADR 0016](docs/adr/0016-ai-assistant-decisions.md), #240).
-This phase builds the index only: chunking, local embeddings, `ai-<slug>.db`,
-reconcile sweep and webhook hints. Chat, the panel and write-back come later.
-noteroot behaves exactly as before when it is absent.
+It builds the index (chunking, local embeddings, `ai-<slug>.db`, reconcile sweep,
+webhook hints) and, since #241, serves the chat backend: `POST /chat`,
+`GET /chat/{run_id}/stream` (SSE `retrieval`, `token`, `citation`, `usage`,
+`done` or `error`) and `GET /runs`. The panel (#242) and write-back (#243) come
+later. noteroot behaves exactly as before when it is absent.
 
 Run it:
 
@@ -563,6 +565,8 @@ Run it:
    ignore = ["private/*"]
    ```
 4. `go build -o noteroot-ai ./cmd/noteroot-ai && AI_PROXY_SECRET=... AI_TOKEN_WORK=... ./noteroot-ai -config ai.toml`
+   Measuring recall and the 10k-chunk build time with a real embedder is a
+   manual procedure: see `docs/ai-eval.md`.
 5. Optional webhook for lower latency: an integration with events `note.write`,
    `note.delete`, `note.rename`, `note.restore` pointing at the sidecar's
    `/hook`, with the same secret as `AI_HOOK_WORK`. Without it the 5 minute
@@ -574,7 +578,42 @@ frontmatter, notes over `max_note_bytes` (1 MiB) or notes with `source: ai` or
 the tag `ai-unreviewed`. A lock, 403 or 404 seen on any read purges that note and
 re-lists the notebook inside the same request, so no row of a locked note stays;
 purged text is zeroed (`secure_delete`) and the write-ahead log is truncated. The
-proxy secret and the webhook secret need at least 32 bytes. The release images do
+proxy secret and the webhook secret need at least 32 bytes.
+
+Chat needs a generation provider, and there is **no default**: without
+`[ai.provider]` chat answers "no provider configured" and the sidecar opens no
+outbound connection for generation.
+
+```toml
+[ai]
+relevance_floor = 0.25     # calibrated on a fake embedder only; tune on your vault
+max_input_tokens = 8000    # request cap, chunks are dropped to fit
+max_output_tokens = 2000
+daily_runs = 200           # 429 daily_cap; counted from the ledger, a purge cannot reset it
+monthly_usd = 15           # 429 monthly_cap; needs the prices below, 0 disables
+
+[ai.provider]
+kind = "local"                         # local (loopback only) | openai | anthropic
+model = "llama3"
+endpoint = "http://127.0.0.1:11434"    # default: the kind's own host
+api_key_env = "AI_PROVIDER_KEY"        # the key is read from the environment
+input_usd_per_mtok = 0
+output_usd_per_mtok = 0
+
+[[notebook]]
+slug = "work"
+allow_provider = false     # a cloud provider is used only for notebooks that set true
+```
+
+A cloud provider (non-loopback endpoint, https required) receives the question
+and up to 12 chunks (8k tokens) of each opted-in notebook; startup warns about
+it. Every chunk is re-read through `GET raw` before the prompt and again before
+a citation; if noteroot cannot be reached the answer is refused rather than
+given from the index. Model output is untrusted: HTML, remote images, links
+with a scheme and bare URLs are stripped, and citations are kept only for
+retrieved notes that still exist. Logs carry ids, lengths, counts and cost,
+never a question, note text or key. Provider failures: 401 names the config key
+and is not retried; 429 and 5xx are retried 3 times with backoff. The release images do
 not yet include this binary (follow-up #378, Dockerfile and Makefile).
 
 ## Extensibility

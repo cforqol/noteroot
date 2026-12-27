@@ -197,7 +197,7 @@ func TestParse_unknownKeysAndBadTOMLAreErrors(t *testing.T) {
 }
 
 func TestParse_providerAbsentByDefaultAndValidated(t *testing.T) {
-	c, err := parse(t, "[ai.provider]\nkind = \"anthropic\"\nmodel = \"m\"\napi_key_env = \"K\"\n", baseEnv)
+	c, err := parse(t, "[ai.provider]\nkind = \"anthropic\"\nmodel = \"m\"\napi_key_env = \"K\"\n"+prices, baseEnv)
 	if err != nil || c.AI.Provider == nil || c.AI.Provider.Kind != "anthropic" {
 		t.Fatalf("provider: %v %+v", err, c)
 	}

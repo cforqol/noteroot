@@ -31,14 +31,7 @@ func NewEmbedder(t testing.TB) *Embedder {
 			Embedding []float32 `json:"embedding"`
 		}
 		data := make([]item, len(in.Input))
-		for i, s := range in.Input {
-			v := make([]float32, 32)
-			v[0] = 0.01
-			for _, wd := range strings.Fields(strings.ToLower(s)) {
-				h := fnv.New32a()
-				_, _ = h.Write([]byte(wd))
-				v[h.Sum32()%32]++
-			}
+		for i, v := range BagOfWords(in.Input, 32) {
 			data[i] = item{Index: i, Embedding: v}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -51,3 +44,21 @@ func NewEmbedder(t testing.TB) *Embedder {
 
 // URL is the endpoint to put in the sidecar config.
 func (e *Embedder) URL() string { return e.srv.URL }
+
+// BagOfWords is the stub's embedding: hashed word counts in dim dimensions plus
+// a small constant so no vector is zero. Tests that need the same numbers
+// without HTTP call it directly.
+func BagOfWords(texts []string, dim int) [][]float32 {
+	out := make([][]float32, len(texts))
+	for i, s := range texts {
+		v := make([]float32, dim)
+		v[0] = 0.01
+		for _, wd := range strings.Fields(strings.ToLower(s)) {
+			h := fnv.New32a()
+			_, _ = h.Write([]byte(wd))
+			v[h.Sum32()%uint32(dim)]++
+		}
+		out[i] = v
+	}
+	return out
+}

@@ -456,7 +456,8 @@ func (s *Store) Counts() (files, chunks int, err error) {
 	return
 }
 
-// PutRun records a run and the notes it cites.
+// PutRun records a run and links it to the notes it retrieved or cites: a
+// purge of any of them removes the run, its answer text and its retrieved paths.
 func (s *Store) PutRun(r Run, cited []string) error {
 	tx, err := s.db.Begin()
 	if err != nil {

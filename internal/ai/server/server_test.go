@@ -209,7 +209,7 @@ func TestReconcileRoute(t *testing.T) {
 
 func TestUnroutedPathsAre404AfterAuth(t *testing.T) {
 	r := newRig(t, nil)
-	for _, p := range []string{"/x", "/chat", "/health/x", "/hook/x"} {
+	for _, p := range []string{"/x", "/chat/x", "/chat/abc/other", "/health/x", "/hook/x"} {
 		if rec := r.do("GET", p, nil, authed(nil)); rec.Code != http.StatusNotFound {
 			t.Errorf("%s = %d", p, rec.Code)
 		}

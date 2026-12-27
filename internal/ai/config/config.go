@@ -21,6 +21,12 @@ import (
 // are recorded in the design doc, section 19).
 const DefaultMaxNoteBytes int64 = 1 << 20
 
+// DefaultRelevanceFloor is the cosine below which a chunk with no lexical
+// evidence is dropped. It is calibrated on the fake-embedder fixture only
+// (design 19); a real embedder needs the owner's vault and a gold set, and
+// ai.relevance_floor overrides it.
+const DefaultRelevanceFloor = 0.25
+
 const minSecretLen = 32
 
 var slugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
@@ -69,6 +75,32 @@ type Provider struct {
 	Kind      string `toml:"kind"`
 	Model     string `toml:"model"`
 	APIKeyEnv string `toml:"api_key_env"`
+	// Endpoint is the base URL of an OpenAI-compatible server. The default is
+	// the kind's own host (local: Ollama on loopback).
+	Endpoint         string  `toml:"endpoint"`
+	InputUSDPerMTok  float64 `toml:"input_usd_per_mtok"`
+	OutputUSDPerMTok float64 `toml:"output_usd_per_mtok"`
+
+	APIKey string `toml:"-"`
+}
+
+// Cloud reports whether the provider is off the loopback: the question and up
+// to 12 chunks leave the machine, so each notebook must opt in.
+func (p *Provider) Cloud() bool { return !IsLoopbackEndpoint(p.Endpoint) }
+
+// ProviderAllowed reports whether chunks of notebook slug may be sent to the
+// configured provider: a provider must exist, and a non-loopback one needs the
+// notebook's own allow_provider (design 11.3).
+func (c *Config) ProviderAllowed(slug string) bool {
+	p := c.AI.Provider
+	if p == nil {
+		return false
+	}
+	if !p.Cloud() {
+		return true
+	}
+	n := c.Notebook(slug)
+	return n != nil && n.AllowProvider
 }
 
 // Notebook is one [[notebook]] entry. Being listed is the allowlist: a notebook
@@ -138,8 +170,8 @@ func Parse(data []byte, getenv func(string) string) (*Config, error) {
 		Bind: "127.0.0.1:8787", ProxySecretEnv: "AI_PROXY_SECRET", DataDir: "ai-data",
 		WritablePrefix: "ai/", MaxChunks: 12, MaxInputTokens: 8000, MaxOutputTokens: 2000,
 		DailyRuns: 200, MonthlyUSD: 15, MaxNoteBytes: DefaultMaxNoteBytes, ReconcileMinutes: 5,
-		ChunkCeiling: 1200,
-		Embed:        Embed{Endpoint: "http://127.0.0.1:11434", Model: "nomic-embed-text", Batch: 32},
+		ChunkCeiling: 1200, RelevanceFloor: DefaultRelevanceFloor,
+		Embed: Embed{Endpoint: "http://127.0.0.1:11434", Model: "nomic-embed-text", Batch: 32},
 	}}
 	md, err := toml.Decode(string(data), c)
 	if err != nil {
@@ -181,17 +213,57 @@ func (c *Config) validate(getenv func(string) string) error {
 	if err := c.checkEmbed(); err != nil {
 		return err
 	}
-	if p := a.Provider; p != nil {
-		switch p.Kind {
-		case "anthropic", "openai", "local":
-		default:
-			return fmt.Errorf("ai.provider.kind must be anthropic, openai or local")
-		}
+	if err := c.checkProvider(getenv); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for i := range c.Notebooks {
 		if err := c.checkNotebook(&c.Notebooks[i], getenv, seen); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (c *Config) checkProvider(getenv func(string) string) error {
+	p := c.AI.Provider
+	if p == nil {
+		return nil
+	}
+	def := map[string]string{"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com", "local": "http://127.0.0.1:11434"}
+	d, ok := def[p.Kind]
+	if !ok {
+		return fmt.Errorf("ai.provider.kind must be anthropic, openai or local")
+	}
+	if p.Model == "" {
+		return fmt.Errorf("ai.provider.model must not be empty")
+	}
+	if p.Endpoint == "" {
+		p.Endpoint = d
+	}
+	if err := checkEndpoint(p.Endpoint); err != nil || strings.HasPrefix(p.Endpoint, "unix:") {
+		return fmt.Errorf("ai.provider.endpoint must be an http(s) URL without credentials")
+	}
+	if p.InputUSDPerMTok < 0 || p.OutputUSDPerMTok < 0 {
+		return fmt.Errorf("ai.provider prices must not be negative")
+	}
+	if p.APIKeyEnv != "" {
+		p.APIKey = getenv(p.APIKeyEnv)
+	}
+	switch {
+	case p.Kind == "local" && p.Cloud():
+		return fmt.Errorf("ai.provider.kind local must use a loopback endpoint")
+	case p.Cloud():
+		if strings.HasPrefix(strings.ToLower(p.Endpoint), "http://") {
+			return fmt.Errorf("ai.provider.endpoint: a cloud provider needs https")
+		}
+		// Without prices every run costs 0 and monthly_usd would never trip.
+		if p.InputUSDPerMTok <= 0 || p.OutputUSDPerMTok <= 0 {
+			return fmt.Errorf("ai.provider: a cloud provider needs input_usd_per_mtok and output_usd_per_mtok above 0, so the monthly cap can work")
+		}
+		c.Warnings = append(c.Warnings, "cloud provider "+hostOf(p.Endpoint)+": the question and up to 12 note chunks go to a third party, only for notebooks with allow_provider = true")
+		if p.APIKey == "" {
+			c.Warnings = append(c.Warnings, "cloud provider has no API key in "+p.APIKeyEnv+": chat will report it")
 		}
 	}
 	return nil

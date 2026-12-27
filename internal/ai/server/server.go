@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"noteroot/internal/ai/chat"
 	"noteroot/internal/ai/config"
 	"noteroot/internal/ai/indexer"
 )
@@ -49,6 +50,13 @@ const (
 var (
 	slugRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 	deliveryRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	streamRe   = regexp.MustCompile(`^/chat/([A-Za-z0-9_-]{1,64})/stream$`)
+)
+
+const (
+	maxChatBody   = 16 << 10
+	defaultRuns   = 50
+	streamTimeout = 6 * time.Minute
 )
 
 // Index is what the server needs from one notebook's indexer.
@@ -63,6 +71,7 @@ type Index interface {
 type Notebook struct {
 	Index      Index
 	HookSecret string
+	Chat       *chat.Chat // nil: the chat routes answer 503
 }
 
 // Options configure a Server.
@@ -149,15 +158,41 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var handle func(http.ResponseWriter, *http.Request, string, Notebook)
-	switch {
-	case r.URL.Path == "/health" && r.Method == http.MethodGet:
-		handle = s.health
-	case r.URL.Path == "/index/reconcile":
-		if r.Method != http.MethodPost {
+	route := func(m string, h func(http.ResponseWriter, *http.Request, string, Notebook)) bool {
+		if r.Method != m {
 			fail(w, http.StatusMethodNotAllowed, "method not allowed")
+			return false
+		}
+		handle = h
+		return true
+	}
+	p := r.URL.Path
+	switch {
+	case p == "/health":
+		if r.Method != http.MethodGet {
+			fail(w, http.StatusNotFound, "not found")
 			return
 		}
-		handle = s.reconcile
+		handle = s.health
+	case p == "/index/reconcile":
+		if !route(http.MethodPost, s.reconcile) {
+			return
+		}
+	case p == "/chat":
+		if !route(http.MethodPost, s.chatStart) {
+			return
+		}
+	case p == "/runs":
+		if !route(http.MethodGet, s.runs) {
+			return
+		}
+	case streamRe.MatchString(p):
+		id := streamRe.FindStringSubmatch(p)[1]
+		if !route(http.MethodGet, func(w http.ResponseWriter, r *http.Request, _ string, nb Notebook) {
+			s.chatStream(w, r, nb, id)
+		}) {
+			return
+		}
 	default:
 		fail(w, http.StatusNotFound, "not found")
 		return

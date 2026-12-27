@@ -46,6 +46,7 @@ type Stub struct {
 	down     bool
 	calls    map[string]int
 	rawPaths []string
+	queries  []string
 }
 
 // New starts a stub for one notebook and one bearer token.
@@ -55,6 +56,7 @@ func New(t testing.TB, slug, token string) *Stub {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/n/{slug}/tree", s.tree)
 	mux.HandleFunc("GET /api/v1/n/{slug}/raw", s.raw)
+	mux.HandleFunc("GET /api/v1/n/{slug}/search", s.search)
 	s.srv = httptest.NewServer(mux)
 	t.Cleanup(s.srv.Close)
 	return s

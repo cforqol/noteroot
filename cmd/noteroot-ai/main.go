@@ -20,11 +20,14 @@ import (
 	"syscall"
 	"time"
 
+	"noteroot/internal/ai/chat"
 	"noteroot/internal/ai/chunker"
 	"noteroot/internal/ai/config"
 	"noteroot/internal/ai/embed"
 	"noteroot/internal/ai/indexer"
 	"noteroot/internal/ai/nrclient"
+	"noteroot/internal/ai/provider"
+	"noteroot/internal/ai/retrieve"
 	"noteroot/internal/ai/server"
 	"noteroot/internal/ai/store"
 	"noteroot/internal/version"
@@ -81,6 +84,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, logw io
 	if err != nil {
 		return err
 	}
+	prov, err := provider.New(cfg.AI.Provider, provider.Options{}) // nil config: no client, no socket
+	if err != nil {
+		return err
+	}
 	dataDir, err := filepath.Abs(cfg.AI.DataDir)
 	if err != nil {
 		return err
@@ -112,7 +119,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, logw io
 		if err := ix.Load(); err != nil {
 			return err
 		}
-		nbs[nb.Slug] = server.Notebook{Index: ix, HookSecret: nb.WebhookSecret}
+		ret := &retrieve.Retriever{
+			Slug: nb.Slug, Index: ix, Lex: cl, Log: log,
+			Limits: retrieve.Limits{
+				Floor: float32(cfg.AI.RelevanceFloor), MaxChunks: cfg.AI.MaxChunks, MaxTokens: cfg.AI.MaxInputTokens, PerFile: 2,
+			},
+		}
+		ch := chat.New(chat.Options{
+			Slug: nb.Slug, Retriever: ret, Index: ix, Store: st, Provider: prov, ProviderCfg: cfg.AI.Provider,
+			ProviderAllowed: cfg.ProviderAllowed(nb.Slug), MaxInputTokens: cfg.AI.MaxInputTokens,
+			MaxOutputTokens: cfg.AI.MaxOutputTokens, DailyRuns: cfg.AI.DailyRuns, MonthlyUSD: cfg.AI.MonthlyUSD, Log: log,
+		})
+		nbs[nb.Slug] = server.Notebook{Index: ix, HookSecret: nb.WebhookSecret, Chat: ch}
 		wg.Add(1)
 		go func() { defer wg.Done(); ix.Run(ictx) }()
 	}
