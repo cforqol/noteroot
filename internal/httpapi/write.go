@@ -10,6 +10,7 @@ import (
 	"noteroot/internal/frontmatter"
 	"noteroot/internal/git"
 	"noteroot/internal/notebooks"
+	"noteroot/internal/platform"
 	"noteroot/internal/state"
 	"noteroot/internal/vault"
 )
@@ -56,6 +57,17 @@ func (s *Server) putNote(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
 		return
+	}
+
+	// The AI sidecar's writes are checked a second time here (#239): the
+	// provenance frontmatter is validated on the normalized path.
+	if label, _ := r.Context().Value(keyTokenLabel).(string); label == platform.TokenLabelAI &&
+		strings.HasPrefix(canonicalQualifier(rel), "ai/") {
+		if err := validateAINote(body); err != nil {
+			s.log.Warn("ai note rejected", "notebook", slug, "reason", err.Error(), "request_id", requestIDFrom(r.Context()))
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error(), "code": "ai_frontmatter_invalid"})
+			return
+		}
 	}
 
 	base, currentSha, ok := s.preconditions(w, v, r, rel)

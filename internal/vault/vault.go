@@ -134,6 +134,10 @@ type Node struct {
 	// (its existence is not secret); a locked folder's children are
 	// omitted so the lock hides what is inside.
 	Locked bool `json:"locked,omitempty"`
+
+	// Encrypted is set on the tree's root only: an explicit true or false, so a
+	// client (the AI sidecar) can treat an absent value as encrypted (#239).
+	Encrypted *bool `json:"encrypted,omitempty"`
 }
 
 // parentKey normalizes path.Dir so the vault root keys on "".

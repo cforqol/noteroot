@@ -149,6 +149,12 @@ type Config struct {
 	// authentication secret. Empty means backups are written unsigned.
 	BackupSigningKey string
 
+	// AIURL (NOTEROOT_AI_URL) enables the proxy route to the AI assistant
+	// sidecar (#239): a loopback URL or unix:/path. "" = feature off.
+	// AISecret is the shared secret added to forwarded requests; never log it.
+	AIURL    string
+	AISecret string
+
 	// TLS trust and mTLS for outbound requests this server makes to other
 	// services (Karakeep, Slink, S3-compatible storage): most deployments
 	// need none of this, it only matters behind a private CA or an
@@ -382,6 +388,9 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("NOTEROOT_PLATFORM_SNAPSHOT_KEEP must be >= 1, got %d", c.PlatformSnapshotKeep)
 	}
 	if err := loadBackupSigningKey(&c); err != nil {
+		return c, err
+	}
+	if err := loadAI(&c); err != nil {
 		return c, err
 	}
 	if c.BreakerThreshold < 1 {

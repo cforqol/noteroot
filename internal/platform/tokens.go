@@ -21,6 +21,26 @@ type APIToken struct {
 	CreatedAt  time.Time `json:"created_at"`
 	LastUsedAt time.Time `json:"last_used_at"`
 	RevokedAt  time.Time `json:"revoked_at"`
+	// Label marks what the token is for ("" for an ordinary token, TokenLabelAI
+	// for the AI assistant sidecar). ExpiresAt is zero for a token that never
+	// expires; an AI-labelled token always has one (enforced by the caller).
+	Label     string    `json:"label"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// TokenLabelAI labels a token minted for the AI assistant sidecar (#239).
+const TokenLabelAI = "ai"
+
+// TokenOpts are the optional attributes of a new token.
+type TokenOpts struct {
+	Label     string
+	ExpiresAt time.Time
+}
+
+// Expired reports whether the token's expiry has been reached at now. A token
+// without an expiry never expires.
+func (t *APIToken) Expired(now time.Time) bool {
+	return !t.ExpiresAt.IsZero() && !now.Before(t.ExpiresAt)
 }
 
 // Revoked reports whether the token was revoked.
@@ -33,17 +53,28 @@ func (t *APIToken) Spec() string { return strings.Join(t.Scopes, " ") }
 // material: hash must be the SHA-256 of the plaintext secret, scopes a
 // validated grant list (ParseGrants already accepted it).
 func (d *DB) TokenCreate(ctx context.Context, name, hash string, scopes []string) (*APIToken, error) {
+	return d.TokenCreateWith(ctx, name, hash, scopes, TokenOpts{})
+}
+
+// TokenCreateWith is TokenCreate with a label and an expiry.
+func (d *DB) TokenCreateWith(ctx context.Context, name, hash string, scopes []string, opts TokenOpts) (*APIToken, error) {
 	t := &APIToken{
 		ID:        frontmatter.NewID(),
 		Name:      name,
 		Hash:      hash,
 		Scopes:    scopes,
 		CreatedAt: time.Now().UTC(),
+		Label:     opts.Label,
+	}
+	var expires int64
+	if !opts.ExpiresAt.IsZero() {
+		t.ExpiresAt = opts.ExpiresAt.UTC().Truncate(time.Second)
+		expires = t.ExpiresAt.Unix()
 	}
 	_, err := d.ExecContext(ctx,
-		`INSERT INTO api_tokens(id, name, hash, scopes, created_at, last_used, revoked_at)
-		 VALUES (?, ?, ?, ?, ?, 0, 0)`,
-		t.ID, t.Name, t.Hash, t.Spec(), t.CreatedAt.Unix())
+		`INSERT INTO api_tokens(id, name, hash, scopes, created_at, last_used, revoked_at, label, expires_at)
+		 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+		t.ID, t.Name, t.Hash, t.Spec(), t.CreatedAt.Unix(), t.Label, expires)
 	if err != nil {
 		return nil, err
 	}
@@ -74,14 +105,14 @@ func IsNameConflict(err error) bool {
 // edge, so no existence oracle leaks through error shape.
 func (d *DB) TokenByHash(ctx context.Context, hash string) (*APIToken, error) {
 	return d.scanToken(d.QueryRowContext(ctx,
-		`SELECT id, name, hash, scopes, created_at, last_used, revoked_at
+		`SELECT id, name, hash, scopes, created_at, last_used, revoked_at, label, expires_at
 		 FROM api_tokens WHERE hash = ?`, hash))
 }
 
 // TokenGet looks a token up by id (management endpoints).
 func (d *DB) TokenGet(ctx context.Context, id string) (*APIToken, error) {
 	return d.scanToken(d.QueryRowContext(ctx,
-		`SELECT id, name, hash, scopes, created_at, last_used, revoked_at
+		`SELECT id, name, hash, scopes, created_at, last_used, revoked_at, label, expires_at
 		 FROM api_tokens WHERE id = ?`, id))
 }
 
@@ -89,7 +120,7 @@ func (d *DB) TokenGet(ctx context.Context, id string) (*APIToken, error) {
 // caller strips it before responding).
 func (d *DB) TokenList(ctx context.Context) ([]APIToken, error) {
 	rows, err := d.QueryContext(ctx,
-		`SELECT id, name, hash, scopes, created_at, last_used, revoked_at
+		`SELECT id, name, hash, scopes, created_at, last_used, revoked_at, label, expires_at
 		 FROM api_tokens ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -98,9 +129,9 @@ func (d *DB) TokenList(ctx context.Context) ([]APIToken, error) {
 	var out []APIToken
 	for rows.Next() {
 		var t APIToken
-		var created, lastUsed, revoked int64
+		var created, lastUsed, revoked, expires int64
 		var scopes string
-		if err := rows.Scan(&t.ID, &t.Name, &t.Hash, &scopes, &created, &lastUsed, &revoked); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Hash, &scopes, &created, &lastUsed, &revoked, &t.Label, &expires); err != nil {
 			return nil, err
 		}
 		t.Scopes = splitScopes(scopes)
@@ -110,6 +141,9 @@ func (d *DB) TokenList(ctx context.Context) ([]APIToken, error) {
 		}
 		if revoked > 0 {
 			t.RevokedAt = time.Unix(revoked, 0).UTC()
+		}
+		if expires > 0 {
+			t.ExpiresAt = time.Unix(expires, 0).UTC()
 		}
 		out = append(out, t)
 	}
@@ -155,8 +189,8 @@ func (d *DB) TokenTouch(ctx context.Context, id string) error {
 func (d *DB) scanToken(row *sql.Row) (*APIToken, error) {
 	var t APIToken
 	var scopes string
-	var created, lastUsed, revoked int64
-	err := row.Scan(&t.ID, &t.Name, &t.Hash, &scopes, &created, &lastUsed, &revoked)
+	var created, lastUsed, revoked, expires int64
+	err := row.Scan(&t.ID, &t.Name, &t.Hash, &scopes, &created, &lastUsed, &revoked, &t.Label, &expires)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -170,6 +204,9 @@ func (d *DB) scanToken(row *sql.Row) (*APIToken, error) {
 	}
 	if revoked > 0 {
 		t.RevokedAt = time.Unix(revoked, 0).UTC()
+	}
+	if expires > 0 {
+		t.ExpiresAt = time.Unix(expires, 0).UTC()
 	}
 	return &t, nil
 }

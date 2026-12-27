@@ -64,6 +64,14 @@ type Server struct {
 	// server the guard would otherwise block (loopback).
 	fetchClient *http.Client
 
+	// tokenClock is the clock bearer-token expiry is judged by; nil = time.Now.
+	tokenClock func() time.Time
+
+	// ai is the proxy to the AI assistant sidecar (#239); nil unless
+	// NOTEROOT_AI_URL is set. aiLimits holds its rate, body and time caps.
+	ai       *aiProxy
+	aiLimits aiLimits
+
 	// pluginLocks caches the lock paths the plugin note store checks.
 	pluginLocks pluginLockCache
 
@@ -376,6 +384,20 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("POST /n/{slug}/integrations/{name}/secret", nbMutating(s.setIntegrationSecret))
 	mux.Handle("POST /n/{slug}/hooks/{name}/secret", nbMutating(s.setHookSecret))
 	mux.Handle("POST /hooks/{slug}/{name}", NotebookBreaker(s.breakers)(http.HandlerFunc(s.handleWebhook)))
+
+	// AI assistant proxy (#239): registered only with NOTEROOT_AI_URL. A fixed
+	// list; the sidecar's /hook is deliberately not here. The breaker is checked
+	// but a failing sidecar never counts against the notebook (aiGuard).
+	if cfg.AIURL != "" && s.initAI() {
+		aiRead := func(h http.HandlerFunc) http.Handler { return Chain(h, authMW, s.aiGuard) }
+		aiWrite := func(h http.HandlerFunc) http.Handler { return Chain(h, authMW, CSRF(cfg.PublicOrigins), s.aiGuard) }
+		mux.Handle("GET /n/{slug}/ai/health", aiRead(s.aiHandler(aiHealth)))
+		mux.Handle("GET /n/{slug}/ai/runs", aiRead(s.aiHandler(aiRuns)))
+		mux.Handle("POST /n/{slug}/ai/chat", aiWrite(s.aiHandler(aiChat)))
+		mux.Handle("GET /n/{slug}/ai/chat/{run}/stream", aiRead(s.aiHandler(aiStream)))
+		mux.Handle("POST /n/{slug}/ai/chat/{run}/save", aiWrite(s.aiHandler(aiSave)))
+		mux.Handle("POST /n/{slug}/ai/index/reconcile", aiWrite(s.aiHandler(aiReconcile)))
+	}
 
 	// /api/v1: bearer tokens with resource:action[:qualifier] scopes.
 	// No forward-auth and no CSRF here — the Authorization header

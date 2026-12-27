@@ -192,6 +192,87 @@ bypasses them.
   settled by the `If-Match` / `If-None-Match` guards above (`412`), never by a
   duplicate write.
 
+## AI assistant: tokens, tree flag and proxy route (#239)
+
+Groundwork for the optional AI sidecar ([design](design/ai-assistant.md),
+[ADR 0016](adr/0016-ai-assistant-decisions.md)). With `NOTEROOT_AI_URL` unset
+none of the routes below exist and nothing else changes.
+
+**Token label and expiry.** `POST /n/{slug}/tokens` takes two more optional
+fields: `"expires_in": "720h"` (a Go duration from `1m` to `8784h`; any token
+may carry one) and `"label": "ai"`. A token labelled `ai` must have
+`expires_in`, may hold only `note:read tree:read search:read note:write:ai/*`
+and cannot be minted for an encrypted notebook (`409`). The list and the
+create response show `label` and `expires_at`. A token past its expiry gets
+`401 {"error":"token expired"}` on every route. Rotation is mint, switch,
+revoke; there is no renew. An AI token on a notebook that is encrypted later
+is refused (`403`, `code: ai_encrypted_refused`) on every route except the
+tree.
+
+**`encrypted` flag.** `GET /n/{slug}/tree` and `GET /api/v1/n/{slug}/tree`
+carry an explicit boolean on the root node, `"encrypted": true|false`, and the
+header `X-Noteroot-Encrypted: true|false`. A client must treat an absent or
+unknown value as encrypted (an older noteroot sends neither).
+
+**Frontmatter check on `ai/`.** A write (`PUT note`) by an AI-labelled token
+to a path that normalizes into `ai/` must carry a terminated frontmatter
+block with only these keys: `source` (must be `ai`), `model`, `generated_at`
+(RFC 3339), `run_id`, `prompt_hash`, `question` (at most 1000 bytes),
+`retrieved_from` (at most 50 entries of `path`, `lines: [from, to]`, `etag`),
+`confidence` (`grounded`, `partial` or `speculative`), `tags` (at most 20
+plain tags), `title`, `id`. `source`, `model`, `generated_at`, `run_id`,
+`confidence` and `tags` are required; single-line fields may not hold control
+characters. Anything else is `422 {"code":"ai_frontmatter_invalid"}`. Writes by
+other tokens and by a signed-in person are not checked.
+
+**Proxy route.** Browser routes (session or forward-auth, CSRF on `POST`, the
+notebook breaker check, and `423` for a locked notebook as on every
+`/n/{slug}` route):
+
+| Method | Path | Sidecar route |
+|---|---|---|
+| `GET` | `/n/{slug}/ai/health` | `/health` |
+| `GET` | `/n/{slug}/ai/runs?limit=` | `/runs` (only `limit`, up to four digits, is forwarded) |
+| `POST` | `/n/{slug}/ai/chat` | `/chat` |
+| `GET` | `/n/{slug}/ai/chat/{run}/stream` | `/chat/{run}/stream` (SSE) |
+| `POST` | `/n/{slug}/ai/chat/{run}/save` | `/chat/{run}/save` |
+| `POST` | `/n/{slug}/ai/index/reconcile` | `/index/reconcile` |
+
+The list is fixed; `/hook` and anything else is not routed. `{run}` is
+`[A-Za-z0-9_-]{1,64}` and the upstream path is built from the template, not
+from the request. The sidecar must be on loopback (`http://127.0.0.1:PORT`,
+`http://localhost:PORT`, `http://[::1]:PORT`) or a unix socket
+(`unix:/abs/dir/ai.sock`, directory mode 0700); anything else fails start.
+
+Forwarded request: only `Content-Type`, `Accept` and `Last-Event-Id` are kept
+from the browser; `Cookie`, `Authorization`, forward-auth identity, forwarding
+and hop headers and any `X-Noteroot-*` header are dropped. noteroot adds
+`X-Noteroot-AI-Secret` (the `NOTEROOT_AI_SECRET` value; the sidecar compares it
+in constant time and refuses a request without it), `X-Noteroot-Notebook`
+(the slug) and `X-Request-Id`. Response: only `application/json` and
+`text/event-stream` pass; the `Content-Type` is rewritten to
+`application/json; charset=utf-8` or `text/event-stream`, `nosniff` is set,
+and every other upstream header (`Set-Cookie`, CSP, CORS, `Location`) is
+dropped. The response is `Cache-Control: no-store` and
+`X-Noteroot-Offline-Cache: deny`. A redirect or another type is `502`.
+
+Limits: `POST /chat` is 10 per minute per session (`429`, `Retry-After`); the
+request body is at most 64 KiB (`413`); a request gets 30 s (`504`,
+`code: ai_timeout`), a stream 5 minutes. SSE is flushed as produced, and a
+browser that disconnects cancels the request to the sidecar.
+
+Errors: sidecar down or unreachable `502 {"code":"ai_unavailable"}`; locked
+notebook `423` (content lock, or `code: encryption_locked`); an encrypted
+notebook that is unlocked `403 {"code":"ai_encrypted_unsupported"}`. A failing
+sidecar does not count against the notebook's circuit breaker.
+
+**Notes list.** `GET /api/v1/n/{slug}/notes` was not built. Measured on 20 000
+notes in 220 folders: the tree answers in 2.1 MB; the time (about 3.4 s warm)
+is the vault walk, which a flat list with `since` would repeat, so it would
+save bytes on loopback and not time. The sidecar's reconcile uses the tree
+(`size`, `modTime`). Revisit if a vault of 100 000 notes or more shows the
+tree over 10 MB or a sweep over 10 s.
+
 ## Archive import (browser API)
 
 `POST /n/{slug}/import/archive` (#140) imports notes and their attachments

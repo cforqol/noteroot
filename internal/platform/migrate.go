@@ -46,6 +46,10 @@ var migrations = []string{
 	// index — a revoked name may be reused.
 	`CREATE UNIQUE INDEX IF NOT EXISTS api_tokens_live_name
 		ON api_tokens(name) WHERE revoked_at = 0;`,
+	// Token label and expiry (#239): an AI-labelled token carries a mandatory
+	// expiry; 0 means none. Existing rows keep an empty label and no expiry.
+	`ALTER TABLE api_tokens ADD COLUMN label TEXT NOT NULL DEFAULT '';
+	ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func Migrate(ctx context.Context, db *sql.DB) error {

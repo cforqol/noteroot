@@ -19,6 +19,7 @@ import (
 	"noteroot/internal/index"
 	"noteroot/internal/markdown"
 	"noteroot/internal/objstore"
+	"noteroot/internal/platform"
 	"noteroot/internal/state"
 	"noteroot/internal/vault"
 )
@@ -109,6 +110,16 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 	}
 	if reveals {
 		w.Header().Set(offlineCacheHeader, offlineCacheDeny)
+	}
+	if nb, ok := s.reg.Get(slug); ok {
+		enc := nb.Manifest.Encrypted()
+		t.Encrypted = &enc
+		w.Header().Set("X-Noteroot-Encrypted", strconv.FormatBool(enc))
+		if enc && isAITokenRequest(r) {
+			// Names are content on an encrypted notebook: an ai token gets the flag only.
+			writeJSON(w, http.StatusOK, &vault.Node{Name: t.Name, Path: t.Path, IsDir: true, Encrypted: &enc})
+			return
+		}
 	}
 	// Opening a notebook loads its tree first: start the index build now.
 	if nb, ok := s.reg.Get(slug); ok {
@@ -591,4 +602,10 @@ func isGitHash(s string) bool {
 		}
 	}
 	return true
+}
+
+// isAITokenRequest reports whether a bearer token labelled ai made the request.
+func isAITokenRequest(r *http.Request) bool {
+	l, _ := r.Context().Value(keyTokenLabel).(string)
+	return l == platform.TokenLabelAI
 }

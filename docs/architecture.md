@@ -69,6 +69,8 @@ routes: form content types rejected, Origin/Referer allowlist checked, no
 CORS granted, no application session cookie outside login mode. Scoped API tokens on
 `/api/v1`: SHA-256-hashed at rest, plaintext shown once, `resource:action
 [:qualifier]` grants, revocable; bearer middleware is the only auth there
+(AI-labelled tokens, #239, carry a mandatory expiry and may not be minted for or used on an encrypted notebook;
+the optional `/n/{slug}/ai/*` reverse proxy to the sidecar, `ai_proxy.go`, exists only with `NOTEROOT_AI_URL`)
 (no forward-auth, no CSRF — Authorization cannot ride a cross-site
 request), and `X-Auth-User` is not a credential on those routes.
 

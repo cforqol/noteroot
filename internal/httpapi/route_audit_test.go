@@ -47,6 +47,14 @@ func TestRoutes_loginModeRequiresASessionExceptTheOpenList(t *testing.T) {
 	auditRoutes(t, srv)
 }
 
+// The AI proxy routes exist only with NOTEROOT_AI_URL set (#239); with it set
+// they obey the same audit, in both auth modes.
+func TestRoutes_aiProxyRoutesRequireCredentialsWhenEnabled(t *testing.T) {
+	auditRoutes(t, newAIServerReg(t, config.AuthForward, openTestRegistry(t, "work"), "http://127.0.0.1:1"))
+	srv, _ := newLoginServer(t, func(c *config.Config) { c.AIURL, c.AISecret = "http://127.0.0.1:1", aiTestSecret })
+	auditRoutes(t, srv)
+}
+
 func auditRoutes(t *testing.T, srv *Server) {
 	t.Helper()
 	src, err := os.ReadFile("server.go")
@@ -58,6 +66,12 @@ func auditRoutes(t *testing.T, srv *Server) {
 		t.Fatalf("parsed only %d routes from server.go; the pattern is stale", len(matches))
 	}
 	seen := map[string]bool{}
+	seenAI := false
+	defer func() {
+		if !seenAI {
+			t.Error("server.go registers no /ai/ proxy route")
+		}
+	}()
 	for _, m := range matches {
 		pattern := m[1]
 		seen[pattern] = true
@@ -66,6 +80,12 @@ func auditRoutes(t *testing.T, srv *Server) {
 			method, path = pattern[:i], pattern[i+1:]
 		}
 		path = pathVarRE.ReplaceAllString(path, "work")
+		if strings.Contains(path, "/ai/") {
+			seenAI = true
+			if srv.cfg.AIURL == "" {
+				continue // not registered without NOTEROOT_AI_URL
+			}
+		}
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
 		srv.http.Handler.ServeHTTP(rec, req)

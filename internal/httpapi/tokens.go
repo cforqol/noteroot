@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -27,6 +28,9 @@ type tokenCreated struct {
 	Name   string   `json:"name"`
 	Token  string   `json:"token"`
 	Scopes []string `json:"scopes"`
+	// Label and ExpiresAt are set for an AI-labelled token (#239).
+	Label     string     `json:"label,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 type tokenInfo struct {
@@ -36,6 +40,44 @@ type tokenInfo struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	Label      string     `json:"label,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+}
+
+// Token lifetime bounds. An AI-labelled token must carry an expiry inside
+// them (ADR 0016: mandatory expiry, rotation is mint, switch, revoke).
+const (
+	minTokenTTL = time.Minute
+	maxTokenTTL = 366 * 24 * time.Hour
+)
+
+// aiTokenScopes is the whole set an AI-labelled token may hold (design 5.1).
+var aiTokenScopes = map[string]bool{
+	"note:read": true, "tree:read": true, "search:read": true, "note:write:ai/*": true,
+}
+
+// keyTokenLabel carries the label of the bearer token that made a request.
+const keyTokenLabel ctxKey = "token_label"
+
+// tokenNow is the clock token expiry is judged by (tests replace it).
+func (s *Server) tokenNow() time.Time {
+	if s.tokenClock != nil {
+		return s.tokenClock()
+	}
+	return time.Now()
+}
+
+// tokenLifetime parses the expires_in field: "" is none, otherwise a Go
+// duration inside [minTokenTTL, maxTokenTTL].
+func tokenLifetime(v string) (time.Duration, error) {
+	if v == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < minTokenTTL || d > maxTokenTTL {
+		return 0, errors.New("expires_in must be a duration between 1m and 8784h (366 days), e.g. 720h")
+	}
+	return d, nil
 }
 
 // createToken issues a scoped API token. The plaintext secret appears
@@ -47,8 +89,10 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name   string `json:"name"`
-		Scopes string `json:"scopes"`
+		Name      string `json:"name"`
+		Scopes    string `json:"scopes"`
+		Label     string `json:"label"`
+		ExpiresIn string `json:"expires_in"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
@@ -69,6 +113,38 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scopes := strings.Fields(platform.GrantsSpec(grants))
+	ttl, err := tokenLifetime(strings.TrimSpace(req.ExpiresIn))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	label := strings.TrimSpace(req.Label)
+	switch label {
+	case "":
+	case platform.TokenLabelAI:
+		if ttl == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a token labelled ai needs expires_in (for example 720h)"})
+			return
+		}
+		for _, sc := range scopes {
+			if !aiTokenScopes[sc] {
+				writeJSON(w, http.StatusBadRequest, map[string]string{
+					"error": "a token labelled ai may hold only note:read tree:read search:read note:write:ai/*"})
+				return
+			}
+		}
+		if nb.Manifest.Encrypted() {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "an encrypted notebook cannot have an ai token"})
+			return
+		}
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown label"})
+		return
+	}
+	opts := platform.TokenOpts{Label: label}
+	if ttl > 0 {
+		opts.ExpiresAt = s.tokenNow().Add(ttl)
+	}
 
 	var rnd [32]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
@@ -100,7 +176,7 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	t, err := db.TokenCreate(r.Context(), name, hex.EncodeToString(sum[:]), scopes)
+	t, err := db.TokenCreateWith(r.Context(), name, hex.EncodeToString(sum[:]), scopes, opts)
 	if err != nil {
 		if platform.IsNameConflict(err) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "token name already in use"})
@@ -111,12 +187,14 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := db.AuditAppend(r.Context(), actorFrom(r), "token.create",
-		nb.Manifest.Slug+"/tokens/"+t.ID, platform.GrantsSpec(grants)); err != nil {
+		nb.Manifest.Slug+"/tokens/"+t.ID, strings.TrimSpace(platform.GrantsSpec(grants)+" label="+label)); err != nil {
 		s.log.Warn("audit append failed", "notebook", nb.Manifest.Slug, "err", err)
 	}
-	writeJSON(w, http.StatusCreated, tokenCreated{
-		ID: t.ID, Name: t.Name, Token: secret, Scopes: t.Scopes,
-	})
+	out := tokenCreated{ID: t.ID, Name: t.Name, Token: secret, Scopes: t.Scopes, Label: t.Label}
+	if !t.ExpiresAt.IsZero() {
+		out.ExpiresAt = &t.ExpiresAt
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 // listTokens shows token metadata. Hashes never leave the server and
@@ -145,7 +223,11 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 	for i := range tokens {
 		info := tokenInfo{
 			ID: tokens[i].ID, Name: tokens[i].Name, Scopes: tokens[i].Scopes,
-			CreatedAt: tokens[i].CreatedAt,
+			CreatedAt: tokens[i].CreatedAt, Label: tokens[i].Label,
+		}
+		if !tokens[i].ExpiresAt.IsZero() {
+			e := tokens[i].ExpiresAt
+			info.ExpiresAt = &e
 		}
 		if !tokens[i].LastUsedAt.IsZero() {
 			t := tokens[i].LastUsedAt
@@ -270,6 +352,17 @@ func (s *Server) bearerAll(resource, action string, qf func(*http.Request) []str
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
 			return
 		}
+		if t.Expired(s.tokenNow()) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "token expired"})
+			return
+		}
+		// An AI token never reads an encrypted notebook (ADR 0016). The tree
+		// stays open to it: that listing carries the flag that tells the
+		// sidecar to purge what it holds.
+		if t.Label == platform.TokenLabelAI && nb.Manifest.Encrypted() && resource != "tree" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "code": "ai_encrypted_refused"})
+			return
+		}
 		grants, err := platform.ParseGrants(t.Spec())
 		if err != nil {
 			// Stored scopes failed validation — fail closed and
@@ -305,6 +398,7 @@ func (s *Server) bearerAll(resource, action string, qf func(*http.Request) []str
 		}
 		setPrincipal(r.Context(), "token:"+t.Name)
 		ctx := context.WithValue(r.Context(), keyUser, "token:"+t.Name)
+		ctx = context.WithValue(ctx, keyTokenLabel, t.Label)
 		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
 		h(sw, r.WithContext(ctx))
 		recordBreakerResult(s.breakers, nb.Manifest.Slug, r, sw.code)

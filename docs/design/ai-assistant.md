@@ -361,7 +361,7 @@ All are served at `/n/{slug}/ai/...` by the proxy. Proxy hop spec
   keep noteroot's CSP.
 - Transport: unix socket mode 0600 in a 0700 directory, or loopback; a
   non-loopback bind is refused at startup.
-- Limits: per-session rate limit on `POST /chat`, request body cap, time caps. SSE events: `retrieval`
+- Limits: rate limits keyed on the authenticated identity (never the session cookie, which forward and none modes do not validate) on `POST /chat` and `POST /index/reconcile`, a cap on open event streams per identity and in all, request body cap, time caps. SSE events: `retrieval`
 first, then `token`, `citation`, `usage`, `done`, `error`. `save` returns the
 path only; the commit lands up to 60 s later (8.6), so revision 1's
 `{path, commit}` is not offered.
@@ -514,6 +514,9 @@ documentation-only rule is not enough.
   minted for an encrypted or redacted notebook, and the indexer refuses any
   notebook whose listing is flagged encrypted. This needs a signal a token can
   read on the tree or health response; noteroot work, tracked in #239 and #240.
+  For an AI token the tree of an encrypted notebook is root-only: the root node
+  with `encrypted: true` and no children, so no path or title (names are
+  content under ADR 0004 and 0006) reaches the sidecar. Every other route is 403.
 - **Missing or unknown flag = refuse.** The sidecar indexes a notebook only
   when noteroot reports `encrypted` explicitly false. An absent or unknown
   `encrypted` value (older noteroot, API error, unexpected type) is treated as

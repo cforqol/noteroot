@@ -100,6 +100,13 @@ decisions below close those.
   then no provider is configured by default.
 - Calibration values (#240-#242).
 
+## Accepted: AI token writes under `ai/`
+The `note:write:ai/*` token may overwrite or delete any note under `ai/`,
+including one a human has edited. This is an accepted, owner-visible decision;
+earlier versions stay in history and trash (threat model, "Accepted: an AI token
+can overwrite `ai/`"). For an encrypted notebook an AI token gets only the
+root-only tree carrying the `encrypted` flag.
+
 ## Consequences
 If review changes any default, amend this ADR; ADR 0008 stays the architecture
 record. Security boundaries, data inventory and retention are in the
