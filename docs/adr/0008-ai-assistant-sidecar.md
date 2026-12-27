@@ -75,3 +75,21 @@ reverse-proxy route.**
   This affects every qualified token, not only AI ones.
 - Revisit the brute-force vector choice when p95 retrieval exceeds 100 ms, and
   the encrypted-notebook decision when a safe design for `ai.db` exists.
+
+## Implementation notes (#240, indexing phase)
+Deviations from the design text, none of them changing a decision:
+- The sidecar is a second `main` in the same module (`cmd/noteroot-ai`); it adds
+  no dependency beyond those already in `go.mod`.
+- The webhook has no timestamp skew check, as design 6.4 already says; dedupe is
+  by delivery id in a bounded FIFO, recorded only after the signature verifies.
+- `max_note_bytes` defaults to 1 MiB, `chunk_ceiling` to 1200 tokens, and the
+  token count is a deterministic 4-bytes-per-token estimate, not a tokenizer.
+- The release Dockerfile and images still build only `noteroot`; shipping the
+  second binary is follow-up ticket #378.
+- Moved to #241 (needs the gold set and a real embedder): the Phase 0 exit
+  "top-5 contains the answer for 10 ad-hoc questions" and the real-embedder
+  build time of a 10k-chunk index. #240 keeps the fake-embedder number (3.8 to
+  4.7 s, `BenchmarkReconcile10kChunks`).
+- A lock, 403 or 404 on any read purges the row and re-lists the tree in the same
+  request; `secure_delete` and a WAL truncate follow every purge. Revalidation
+  compares the `ETag` header of `GET raw` (noteroot ignores `If-None-Match`).

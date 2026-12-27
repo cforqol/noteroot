@@ -525,6 +525,58 @@ A browser that loads the shell without an authenticated identity shows "Could no
 
 **With Traefik the defaults often suffice, but not always.** `AUTH_MODE=forward` is the default. Leave `PUBLIC_ORIGIN` unset only when Traefik passes the original `Host` header through (`passHostHeader: true`, Traefik's default) and browsers reach noteroot by one name; noteroot then compares the browser's `Origin` with the request's own `Host`. Otherwise (the proxy rewrites `Host`, a second name or VPN address, a non-default port, or `none` mode reached by a name) set `NOTEROOT_PUBLIC_ORIGIN` to the full origin(s) as the browser address bar shows them: scheme, host and port. The port is part of the origin: for `https://notes.example.com:30000` set exactly that, a value without the port does not match. Several origins: comma separated list. See [docs/traefik-auth.md](docs/traefik-auth.md).
 
+## AI assistant sidecar (optional, indexing phase)
+
+`cmd/noteroot-ai` is a separate binary (same module, no cgo) that indexes
+notebooks through the noteroot API for the grounded assistant
+([design](docs/design/ai-assistant.md), [ADR 0016](docs/adr/0016-ai-assistant-decisions.md), #240).
+This phase builds the index only: chunking, local embeddings, `ai-<slug>.db`,
+reconcile sweep and webhook hints. Chat, the panel and write-back come later.
+noteroot behaves exactly as before when it is absent.
+
+Run it:
+
+1. Mint a token for each notebook you enable:
+   `POST /n/{slug}/tokens` with `"label":"ai"`, `"expires_in":"720h"` and scopes
+   `note:read tree:read search:read note:write:ai/*`. A token expires; mint a
+   new one, switch the sidecar, revoke the old one.
+2. Start an OpenAI-compatible local embedder (Ollama, llama.cpp server, LM Studio).
+3. Write a config (design Appendix A). Notebooks listed there are the allowlist;
+   the default is none. Secrets are named by environment variable, never put in
+   the file:
+
+   ```toml
+   [ai]
+   bind = "127.0.0.1:8787"          # loopback or unix:/abs/path only
+   data_dir = "ai-data"             # 0700; ai-<slug>.db files are plaintext, 0600
+   proxy_secret_env = "AI_PROXY_SECRET"
+
+   [ai.embed]
+   endpoint = "http://127.0.0.1:11434"   # non-loopback needs allow_remote = true
+   model = "nomic-embed-text"
+
+   [[notebook]]
+   slug = "work"
+   noteroot_url = "http://127.0.0.1:8080"
+   token_env = "AI_TOKEN_WORK"
+   webhook_secret_env = "AI_HOOK_WORK"
+   ignore = ["private/*"]
+   ```
+4. `go build -o noteroot-ai ./cmd/noteroot-ai && AI_PROXY_SECRET=... AI_TOKEN_WORK=... ./noteroot-ai -config ai.toml`
+5. Optional webhook for lower latency: an integration with events `note.write`,
+   `note.delete`, `note.rename`, `note.restore` pointing at the sidecar's
+   `/hook`, with the same secret as `AI_HOOK_WORK`. Without it the 5 minute
+   sweep still catches everything.
+
+The sidecar refuses to index a notebook unless noteroot reports `encrypted: false`
+explicitly, purges locked notes at once, and never indexes `ai/`, `.notebook/`,
+frontmatter, notes over `max_note_bytes` (1 MiB) or notes with `source: ai` or
+the tag `ai-unreviewed`. A lock, 403 or 404 seen on any read purges that note and
+re-lists the notebook inside the same request, so no row of a locked note stays;
+purged text is zeroed (`secure_delete`) and the write-ahead log is truncated. The
+proxy secret and the webhook secret need at least 32 bytes. The release images do
+not yet include this binary (follow-up #378, Dockerfile and Makefile).
+
 ## Extensibility
 
 Plugins and integrations are different things ([glossary](docs/architecture.md#plugins-vs-integrations)): plugins extend the app itself (mostly front end), integrations connect it to external services. Plugins come in two kinds, integrations in one; all share one substrate.
@@ -568,7 +620,7 @@ Everything below is deliberately out of scope until the core is good:
 
 - End-to-end (zero-knowledge) encryption — the server must read notes to render, index and commit them, so `zk` would roughly double the code paths. Per-notebook [encryption at rest](#encryption-at-rest) covers the stolen-disk/backup case instead; it does not defend against a compromised running server
 - Note sharing and a public wiki view
-- AI features, embeddings, and vector search — the grounded assistant is designed but not built and is deferred to milestone 0.8.0 or later: [design](docs/design/ai-assistant.md), [ADR 0008](docs/adr/0008-ai-assistant-sidecar.md), [ADR 0016](docs/adr/0016-ai-assistant-decisions.md) (#237)
+- AI features, embeddings, and vector search — the grounded assistant is designed; the proxy and tokens (#239) and the indexing sidecar (#240) are built, chat and the panel are not: [design](docs/design/ai-assistant.md), [ADR 0008](docs/adr/0008-ai-assistant-sidecar.md), [ADR 0016](docs/adr/0016-ai-assistant-decisions.md) (#237)
 - A full local-first replica (the whole vault in the browser, a batch sync endpoint, a change feed, CRDT or three-way merge) — offline editing of opened notes is built instead ([ADR 0009](docs/adr/0009-offline-editing-and-sync.md)); offline upload of attachments other than images (#157 covers images only, [ADR 0013](docs/adr/0013-offline-image-uploads.md)) is deferred
 - Plugin updates and a marketplace (for server-side (Lua) plugins and front-end plugins); user-installed front-end plugins
 

@@ -1902,3 +1902,27 @@ dropped silently — reporting that failure would loop.
 Failures that were previously swallowed (mermaid load, split-pane refresh,
 integration status, service-worker registration) now emit `console.warn`.
 The module is listed in `sw.js` `STATIC_ASSETS`.
+
+## 16. AI assistant sidecar (indexing phase, #240)
+
+`cmd/noteroot-ai` is a second binary in the same module; noteroot never imports
+or depends on it. Packages under `internal/ai/`:
+
+| Package | Role |
+|---|---|
+| `config` | TOML config (design Appendix A); loopback bind, secrets by env name, allowlist default none, remote embedder opt-in with warning |
+| `chunker` | heading-aware chunks, byte offsets on the fetched bytes, fences and tables kept whole |
+| `store` | `ai-<slug>.db` (chunk, file_state, run, ledger), WAL, `user_version`, 0600 in 0700 |
+| `vecindex` | resident normalised matrix per model, brute-force cosine |
+| `embed` | OpenAI-compatible embeddings client, batches of 32, loopback-only dialer |
+| `nrclient` | noteroot bearer API (tree, raw with ETag), typed errors, no redirects |
+| `indexer` | reconcile sweep (tree + ETag), hints, purge on 423/403/404, revalidating search |
+| `server` | `/health`, `/index/reconcile`, `/hook` (HMAC over raw body), shared-secret check |
+| `nrstub` | contract stub of the noteroot routes plus a stub embedder, for tests |
+
+Flow: the sweep lists the tree, refuses the notebook unless `encrypted` is an
+explicit false, purges rows for vanished or locked paths, reads changed notes
+with `If-None-Match`, chunks the fetched bytes, embeds only chunks whose hash is
+new, and replaces a file's rows in one transaction. When the embedder dies the
+sweep pauses and retries with exponential backoff, then resumes. Webhook events
+only queue a re-read of one path (debounced, one job per path).

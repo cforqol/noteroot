@@ -151,7 +151,7 @@ unset, the route does not exist and the panel does not render.
   filesystem access to `vault/`; everything goes through the API, which keeps
   working when the vault is S3-backed.
 - Markdown notes only (`.md`). Skipped: `ai/` (no recursive embedding),
-  `.notebook/`, resources, notes over `max_note_bytes` `TODO(calibrate)`,
+  `.notebook/`, resources, notes over `max_note_bytes` (1 MiB, section 19),
   and paths matching `ignore` globs in the sidecar config (revision 1's
   vault-root `.aiignore` is dropped: the API does not serve dotfiles, and a
   config list is simpler).
@@ -189,7 +189,7 @@ Per-notebook SQLite file, WAL, `modernc.org/sqlite`. Same tables as revision 1
   refuses to open a newer schema.
 
 **No vector extension.** Brute-force cosine over a resident `float32` matrix is
-single-digit milliseconds at about 50k chunks `TODO(calibrate)`. Move to HNSW
+single-digit milliseconds at about 50k chunks (measured, section 19: 100k chunks is the 100 ms line). Move to HNSW
 only when measured p95 retrieval exceeds 100 ms, and record that in an ADR.
 
 ### 6.4 Keeping the index current
@@ -222,7 +222,10 @@ breaker). Events are therefore a **hint to re-check**, never a source of truth.
   chat refuses to answer from the index. Locked notes never reach the provider.
   Acceptance tests (#240, #241): lock a notebook, a folder and a note after
   indexing; assert chat returns no chunk of it and `ai.db` holds no row for it
-  within one request, with no dependence on the sweep.
+  within one request, with no dependence on the sweep. Implemented in #240 as:
+  any 423, 403 or 404 on a read purges that path and triggers one tree read that
+  purges every other row no longer listed (so rows outside the hit set go too);
+  `secure_delete` plus `wal_checkpoint(TRUNCATE)` follow each purge.
 - One in-flight job per path, 2 s debounce, embedding batches of 32 serialized.
 - Model change: background reindex with both matrices resident, old vectors
   dropped at the end (`model_id` per chunk, as before).
@@ -707,6 +710,21 @@ For the maintainer:
 | 9 | Encrypted notebooks unsupported in v1 and refused (fail closed), not documentation only | Provisional |
 | 10 | Review queue by tag, not frontmatter query | Accepted (revision 2) |
 
+## 19. Calibration (#240)
+
+Measured on a 4-core Linux box, pure Go, 768-dimension float32 vectors, fake
+embedder (embedder speed is not included):
+
+| Item | Value | Basis |
+|---|---|---|
+| Brute-force search, top 50 | 10k chunks 9 ms, 50k 50 ms, 100k 100 ms, 200k 190 ms | `BenchmarkSearch` in `internal/ai/vecindex` |
+| **Vector-count threshold** | **about 100k chunks** (a 100 ms single-query p95 at 768 dim); 50k is comfortable. Above it, record an ADR and move to HNSW | same benchmark; lower dimensions scale linearly |
+| 10k-chunk build | 3.8 to 4.7 s (2,000 notes, five sections each, SQLite writes dominate) | `BenchmarkReconcile10kChunks`; phase 1 exit is 10 minutes, so the real cost is the embedder |
+| **File size limit** (`max_note_bytes`) | **1 MiB** default, config floor 1 KiB | a note that size is about 260k tokens, well past useful retrieval; larger files are recorded as `skip:too_large` and never fetched when the tree size already exceeds it |
+| **Chunk ceiling** | **1200 tokens** (configurable 200 to 4000), target band 400 to 800 with 15% overlap; the estimate is 4 bytes per token | fits a 2k context embedder with the breadcrumb; an oversize fence, table or line is cut at line or rune boundaries and flagged `Split` |
+| Relevance floor, recall gate | still open | need the user's vault and gold set (#241) |
+| Phase 0 exit (top-5 for 10 ad-hoc questions) and real-embedder 10k build time | **moved to #241** | no search route and no real embedder in #240; the fake-embedder numbers above stay as the #240 result. Dockerfile for the second binary: #378 |
+
 ## Appendix A: Sidecar config
 
 ```toml
@@ -720,7 +738,7 @@ max_output_tokens = 2000
 daily_runs = 200
 monthly_usd = 15.0
 relevance_floor = 0.0                   # TODO(calibrate)
-max_note_bytes = 0                      # TODO(calibrate)
+max_note_bytes = 1048576                # calibrated, section 19
 reconcile_minutes = 5
 
 [[notebook]]
