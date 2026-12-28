@@ -225,6 +225,24 @@ note is locked. Answers and questions are never cached offline or stored in
 the browser. At most 12 sources and 20 citations are shown; a path that is not
 a plain relative note path is shown as text, not as a button.
 
+### Save to note
+
+When an answer is finished, **Save to note** appears under it. It opens a
+preview of the note that would be written (provenance frontmatter, then the
+answer) with an editable **name** (a path under `ai/`, filled in for you).
+**Save** creates the note; **Cancel** closes the preview and writes nothing.
+After a save, **Open** opens the new note. A save never overwrites: if another
+note already has that name you are asked to choose a different one, and saving
+the same answer twice is harmless. The note is tagged `ai-unreviewed` and
+stays out of the assistant's index until you review it.
+
+If the preview or the write fails, the panel shows the reason. **Download .md**,
+which saves the answer text as a file instead, is offered only when the error is
+`write_failed`, `write_refused`, `save_unavailable` or a network error. It is
+never offered when the notebook is locked or encrypted (`423`,
+`encryption_locked`, `409 encrypted`, `ai_encrypted_unsupported`), nor for
+`unknown_run`, `nothing_to_save` or `bad_request`: those get the message only.
+
 ## Trash
 
 A **Trash** section sits in the sidebar alongside Daily Notes and Tags —

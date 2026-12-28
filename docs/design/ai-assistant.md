@@ -333,6 +333,18 @@ The sidecar may also send an `Idempotency-Key` derived from the run id and
 save index so a network retry replays the stored answer; the derived path
 remains the correctness mechanism.
 
+Built in #243 (`internal/ai/save`, `internal/ai/chat/save.go`,
+`internal/ai/nrclient/create.go`): create-only `PUT`, 3 attempts with jittered
+backoff on 5xx, 429 and transport errors, a `412` with the run's own `run_id`
+counted as success. No `Idempotency-Key` is sent.
+
+**Residual race.** The cited notes are revalidated before the note is built,
+and the `PUT` follows. A note locked in between can still be quoted in the
+saved `ai/` note (SEC-1.4); closing it would need noteroot to check locks of
+the cited notes at write time. Also open: the question is tied to the run only
+by its length (SEC-1.2), and saves per run are not capped while the per-run
+lock ignores the request context (SEC-1.3). See the threat model.
+
 ### 8.4 Outbound webhook (noteroot to sidecar)
 
 Existing mechanism, configured in `.notebook/integrations/<name>.toml` with

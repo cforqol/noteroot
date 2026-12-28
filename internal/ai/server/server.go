@@ -51,6 +51,7 @@ var (
 	slugRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 	deliveryRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	streamRe   = regexp.MustCompile(`^/chat/([A-Za-z0-9_-]{1,64})/stream$`)
+	saveRe     = regexp.MustCompile(`^/chat/([A-Za-z0-9_-]{1,64})/save$`)
 )
 
 const (
@@ -190,6 +191,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		id := streamRe.FindStringSubmatch(p)[1]
 		if !route(http.MethodGet, func(w http.ResponseWriter, r *http.Request, _ string, nb Notebook) {
 			s.chatStream(w, r, nb, id)
+		}) {
+			return
+		}
+	case saveRe.MatchString(p):
+		id := saveRe.FindStringSubmatch(p)[1]
+		if !route(http.MethodPost, func(w http.ResponseWriter, r *http.Request, slug string, nb Notebook) {
+			s.chatSave(w, r, slug, nb, id)
 		}) {
 			return
 		}

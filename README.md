@@ -535,8 +535,10 @@ It builds the index (chunking, local embeddings, `ai-<slug>.db`, reconcile sweep
 webhook hints) and, since #241, serves the chat backend: `POST /chat`,
 `GET /chat/{run_id}/stream` (SSE `retrieval`, `token`, `citation`, `usage`,
 `done` or `error`) and `GET /runs`. The sidebar Assistant panel (#242) is
-hidden until the sidecar answers; write-back (#243) comes later. noteroot
-behaves exactly as before when it is absent.
+hidden until the sidecar answers. **Save to note** (#243) writes an answer as a
+note under `ai/` (create-only, tagged `ai-unreviewed`, with provenance
+frontmatter); the panel previews it first and falls back to a download if the
+write fails. noteroot behaves exactly as before when it is absent.
 
 Run it:
 
@@ -617,7 +619,10 @@ given from the index. Model output is untrusted: HTML, remote images, links
 with a scheme and bare URLs are stripped, and citations are kept only for
 retrieved notes that still exist. Logs carry ids, lengths, counts and cost,
 never a question, note text or key. Provider failures: 401 names the config key
-and is not retried; 429 and 5xx are retried 3 times with backoff. The release images do
+and is not retried; 429 and 5xx are retried 3 times with backoff. Saving an
+answer needs the notebook's token to carry `note:write:ai/*` (it already does);
+the path is derived as `ai/<date>-<slug>-<run8>.md`, an existing note is never
+overwritten, and the full contract is in [docs/api.md](docs/api.md). The release images do
 not yet include this binary (follow-up #378, Dockerfile and Makefile).
 
 ## Extensibility

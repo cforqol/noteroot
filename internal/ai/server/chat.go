@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"noteroot/internal/ai/chat"
+	"noteroot/internal/ai/nrclient"
 )
 
 func refuse(w http.ResponseWriter, err error) {
@@ -38,19 +39,7 @@ func (s *Server) chatStart(w http.ResponseWriter, r *http.Request, slug string, 
 		AnchorPath    string `json:"anchor_path"`
 		AnchorHeading string `json:"anchor_heading"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatBody))
-	dec.DisallowUnknownFields()
-	err := dec.Decode(&in)
-	if err == nil && dec.Decode(&struct{}{}) != io.EOF {
-		err = errors.New("trailing data")
-	}
-	if err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			fail(w, http.StatusRequestEntityTooLarge, "body too large")
-		} else {
-			fail(w, http.StatusBadRequest, "body must be one JSON object with question, anchor_path and anchor_heading")
-		}
+	if !decodeBody(w, r, &in, "question, anchor_path and anchor_heading") {
 		return
 	}
 	id, err := nb.Chat.Start(chat.Input{Question: in.Question, AnchorPath: in.AnchorPath, AnchorHeading: in.AnchorHeading})
@@ -61,6 +50,60 @@ func (s *Server) chatStart(w http.ResponseWriter, r *http.Request, slug string, 
 	}
 	s.log.Info("chat accepted", "notebook", slug, "run_id", id, "request_id", logID(r))
 	writeJSON(w, http.StatusOK, map[string]string{"run_id": id})
+}
+
+// decodeBody reads one JSON object with known fields, at most maxChatBody
+// bytes, and answers 400 or 413 itself when it cannot.
+func decodeBody(w http.ResponseWriter, r *http.Request, into any, fields string) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatBody))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(into)
+	if err == nil && dec.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("trailing data")
+	}
+	if err == nil {
+		return true
+	}
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		fail(w, http.StatusRequestEntityTooLarge, "body too large")
+	} else {
+		fail(w, http.StatusBadRequest, "body must be one JSON object with "+fields)
+	}
+	return false
+}
+
+// chatSave saves the answer of a finished run as a note under ai/ (or, with
+// preview, only renders it). The write is create-only and happens in the
+// sidecar, with the sidecar's own token; the browser never holds one.
+func (s *Server) chatSave(w http.ResponseWriter, r *http.Request, slug string, nb Notebook, runID string) {
+	if nb.Chat == nil {
+		fail(w, http.StatusServiceUnavailable, "chat is not available for this notebook")
+		return
+	}
+	var in struct {
+		Question string `json:"question"`
+		Path     string `json:"path"`
+		Preview  bool   `json:"preview"`
+	}
+	if !decodeBody(w, r, &in, "question, path and preview") {
+		return
+	}
+	ctx := r.Context()
+	if id := logID(r); id != "" {
+		ctx = nrclient.WithRequestID(ctx, id)
+	}
+	res, err := nb.Chat.Save(ctx, chat.SaveInput{RunID: runID, Question: in.Question, Path: in.Path, Preview: in.Preview})
+	if err != nil {
+		s.log.Info("save refused", "notebook", slug, "run_id", runID, "reason", err.Error(), "request_id", logID(r))
+		refuse(w, err)
+		return
+	}
+	out := map[string]any{"path": res.Path, "created": res.Created, "confidence": res.Confidence}
+	if in.Preview {
+		out["content"] = res.Content
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // chatStream answers with server-sent events: retrieval, token, citation,

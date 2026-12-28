@@ -74,6 +74,7 @@ type Options struct {
 	Retriever Retriever
 	Index     Index
 	Store     *store.Store
+	Notes     NoteWriter // optional: without it Save is unavailable
 
 	Provider        provider.Provider
 	ProviderCfg     *config.Provider // prices
@@ -156,6 +157,9 @@ type Chat struct {
 	mu      sync.Mutex
 	pending map[string]waiting
 	running int
+
+	smu    sync.Mutex
+	saving map[string]*saveLock
 }
 
 // New builds a Chat.
@@ -175,7 +179,7 @@ func New(o Options) *Chat {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Chat{o: o, pending: map[string]waiting{}}
+	return &Chat{o: o, pending: map[string]waiting{}, saving: map[string]*saveLock{}}
 }
 
 // Failure maps an error to the HTTP status, the stable machine code and a
@@ -196,6 +200,18 @@ func Failure(err error) (status int, code, msg string) {
 		return 429, "busy", ErrBusy.Error()
 	case errors.Is(err, ErrUnknownRun):
 		return 404, "unknown_run", ErrUnknownRun.Error()
+	case errors.Is(err, ErrSaveUnavailable):
+		return 503, "save_unavailable", ErrSaveUnavailable.Error()
+	case errors.Is(err, ErrNothingToSave):
+		return 409, "nothing_to_save", ErrNothingToSave.Error()
+	case errors.Is(err, ErrBadPath):
+		return 400, "bad_path", ErrBadPath.Error()
+	case errors.Is(err, ErrPathExists):
+		return 409, "path_exists", ErrPathExists.Error()
+	case errors.Is(err, ErrWriteRefused):
+		return 502, "write_refused", "noteroot refused to store the note (token scope, encryption or request); download the note instead"
+	case errors.Is(err, ErrWriteFailed):
+		return 502, "write_failed", ErrWriteFailed.Error()
 	case errors.Is(err, indexer.ErrNotebookLocked), nrclient.IsLock(err), errors.Is(err, nrclient.ErrLocked):
 		return 423, "locked", "the notebook is locked"
 	case errors.Is(err, nrclient.ErrUnavailable):

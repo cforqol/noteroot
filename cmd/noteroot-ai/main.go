@@ -126,7 +126,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, logw io
 			},
 		}
 		ch := chat.New(chat.Options{
-			Slug: nb.Slug, Retriever: ret, Index: ix, Store: st, Provider: prov, ProviderCfg: cfg.AI.Provider,
+			Slug: nb.Slug, Retriever: ret, Index: ix, Store: st, Notes: cl, Provider: prov, ProviderCfg: cfg.AI.Provider,
 			ProviderAllowed: cfg.ProviderAllowed(nb.Slug), MaxInputTokens: cfg.AI.MaxInputTokens,
 			MaxOutputTokens: cfg.AI.MaxOutputTokens, DailyRuns: cfg.AI.DailyRuns, MonthlyUSD: cfg.AI.MonthlyUSD, Log: log,
 		})

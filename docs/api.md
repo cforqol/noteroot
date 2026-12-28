@@ -266,6 +266,57 @@ notebook `423` (content lock, or `code: encryption_locked`); an encrypted
 notebook that is unlocked `403 {"code":"ai_encrypted_unsupported"}`. A failing
 sidecar does not count against the notebook's circuit breaker.
 
+**Save an answer (#243).** `POST /n/{slug}/ai/chat/{run}/save` turns the
+answer of a finished run into a note under `ai/`. Body (at most 16 KiB, `413`):
+
+```json
+{"question": "the question as asked", "path": "ai/optional-name.md", "preview": false}
+```
+
+`question` is required; `path` is optional; `preview: true` renders the note
+and writes nothing. Answer: `200 {"path": "ai/...", "created": true,
+"confidence": "grounded"}`; a preview adds `"content"` (the whole note,
+frontmatter included). `created` is `false` when the note was already there
+from an earlier attempt of the same run.
+
+- **Path.** Without `path` the sidecar derives
+  `ai/<date>-<slug>-<run8>.md` (UTC date, a slug of the question of at most 40
+  characters, the first 8 characters of the run id). A given path must match
+  `^ai/[a-z0-9._-]+(/[a-z0-9._-]+)*$`, end in `.md`, be at most 200 bytes and
+  5 segments deep, and hold no `..`, `//`, backslash, `%` or segment starting
+  with `.`. The model never supplies it.
+- **Create-only.** The sidecar writes with its own token, `PUT
+  /api/v1/n/{slug}/note?path=...` with `If-None-Match: *`; it never
+  overwrites. A `412` whose existing note carries this run's `run_id` counts as
+  success (a retry or a double click); a `412` on any other note is
+  `path_exists`. `5xx`, `429` and transport failures are retried 3 times with
+  jittered backoff.
+- **Revalidation.** Before the note is built, every note the answer drew on is
+  read again. A locked or removed one purges the run and the save is refused;
+  one that changed is dropped from `retrieved_from` and from the notes
+  `confidence` counts, so the grade can only fall.
+- **Frontmatter** is the set the `ai/` check above accepts: `source`, `model`,
+  `generated_at`, `run_id`, `prompt_hash`, `question` (flattened to one line, at
+  most 500 bytes), `retrieved_from`, `confidence`, and `tags: [ai-unreviewed]`.
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `bad_path` | the path is not an acceptable `ai/` path |
+| 404 | `unknown_run` | no such run, or it was purged (a cited note was locked or removed) |
+| 409 | `path_exists` | a different note is at the path; choose another name |
+| 409 | `nothing_to_save` | the run has no finished answer |
+| 409 | `encrypted` | the notebook is encrypted at rest and unlocked; saving is not supported |
+| 423 | `locked` | notebook, folder or note content lock (from the sidecar) |
+| 423 | `encryption_locked` | the notebook is encrypted and locked (answered by the proxy) |
+| 502 | `write_refused` | noteroot refused the write (token scope, frontmatter check) |
+| 502 | `write_failed` | noteroot could not be written; download the note instead |
+| 503 | `save_unavailable` | saving is not available for this notebook |
+
+**Path normalization differs on the two sides.** noteroot canonicalizes the
+`path` query globally, so `ai//x.md` and `ai\x.md` reach it as `ai/x.md` and
+can never leave `ai/`. The sidecar does not rely on that: it rejects such
+variants as `bad_path` before any request is made.
+
 **Notes list.** `GET /api/v1/n/{slug}/notes` was not built. Measured on 20 000
 notes in 220 folders: the tree answers in 2.1 MB; the time (about 3.4 s warm)
 is the vault walk, which a flat list with `since` would repeat, so it would

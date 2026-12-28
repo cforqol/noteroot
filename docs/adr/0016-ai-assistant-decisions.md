@@ -111,3 +111,11 @@ root-only tree carrying the `encrypted` flag.
 If review changes any default, amend this ADR; ADR 0008 stays the architecture
 record. Security boundaries, data inventory and retention are in the
 [threat model](../threat-model.md).
+
+### Save-to-note (#243)
+Write-back is create-only and derived by the sidecar. Accepted residuals, all
+in the threat model: the question is tied to the run only by its length
+(SEC-1.2); saves per run are not capped and the per-run lock ignores the
+request context (SEC-1.3); a note locked between the revalidation and the
+`PUT` can still be quoted in the saved `ai/` note (SEC-1.4). When the preview
+or write fails, the panel offers only a download of the answer text.

@@ -40,6 +40,17 @@ function startFake() {
         req.resume();
         return json({ run_id: 'run1' });
       }
+      if (req.method === 'POST' && req.url === '/chat/run1/save') {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          const b = JSON.parse(raw || '{}');
+          if (b.preview) return json({ path: 'ai/zebrafish.md', created: true, confidence: 'high', content: '# Zebrafish\n\nlive in a.md\n' });
+          if (b.path === 'ai/taken.md') return json({ error: 'exists', code: 'path_exists' }, 409);
+          return json({ path: b.path, created: true, confidence: 'high' });
+        });
+        return undefined;
+      }
       if (req.url === '/chat/run1/stream') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write(sse('retrieval', { degraded: false, chunks: [{ path: 'a.md', line_start: 1, line_end: 3 }] }));
@@ -138,6 +149,24 @@ test('sources appear before the first token; a citation opens the note', async (
   await expect(page.locator('.ai-citations button')).toHaveText('a.md:1-3');
   await page.click('.ai-citations button');
   await expect(page.locator('#note')).toContainText('zebrafish lives here');
+});
+
+test('save to note: preview, name clash banner, then saved with Open', async ({ page }) => {
+  await openApp(page, `http://127.0.0.1:${PORT}`);
+  await page.fill('.ai-form input', 'where do zebrafish live?');
+  await page.click('.ai-form button[type=submit]');
+  await expect(page.locator('.ai-citations button')).toHaveCount(1);
+  await page.click('.ai-save');
+  await expect(page.locator('.ai-save-preview')).toContainText('# Zebrafish');
+  await expect(page.locator('.ai-save-name')).toHaveValue('ai/zebrafish.md');
+  await page.fill('.ai-save-name', 'ai/taken.md');
+  await page.click('.ai-save-confirm');
+  await expect(page.locator('.ai-save-alert')).toContainText('already exists');
+  await expect(page.locator('.ai-save-name')).toBeEditable();
+  await page.fill('.ai-save-name', 'ai/free.md');
+  await page.click('.ai-save-confirm');
+  await expect(page.locator('.ai-save-done')).toContainText('Saved to ai/free.md');
+  await expect(page.locator('.ai-save-open')).toBeVisible();
 });
 
 test('Stop ends the answer', async ({ page }) => {

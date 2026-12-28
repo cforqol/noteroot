@@ -1930,6 +1930,26 @@ new, and replaces a file's rows in one transaction. When the embedder dies the
 sweep pauses and retries with exponential backoff, then resumes. Webhook events
 only queue a re-read of one path (debounced, one job per path).
 
+### Saving an answer (#243)
+
+`POST /chat/{run}/save` is the only write path of the sidecar. Pieces:
+
+| Package | Role |
+|---|---|
+| `save` | pure: derives the path, validates it, grades confidence from the citations, renders the note (frontmatter through the YAML encoder, quoted strings, fixed keys) |
+| `chat` (`save.go`) | `Chat.Save`: validates, takes a per-run lock, revalidates the cited notes, builds the note, creates it; maps failures to typed errors |
+| `nrclient` (`create.go`) | `Create`: `PUT note` with `If-None-Match: *`, 3 attempts with jittered backoff on 5xx, 429 and transport errors, 412 returned as `created=false` |
+| `server` | `chatSave` handler: body `{question, path?, preview?}`, error codes in [api.md](api.md) |
+
+Flow: validate the path and question, lock the run, load it (it must hold a
+finished answer), revalidate each cited note through noteroot (a lock or
+removal purges the run and refuses), grade confidence only against notes still
+valid, render, then create. A `412` is read back: the same `run_id` in the
+existing frontmatter is success, anything else is `path_exists`. The question
+is tied to the run only by its length (the run stores no question text).
+Panel: `saveRun` in `web/lib/ai-chat.js`, the preview and name field in
+`web/lib/ai-panel.js`.
+
 ### Evaluation harness (#242)
 
 `cmd/noteroot-ai-eval` is a third small binary; `internal/ai/eval` has the logic.

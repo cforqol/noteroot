@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -47,6 +48,8 @@ type Stub struct {
 	calls    map[string]int
 	rawPaths []string
 	queries  []string
+	failPuts int
+	failCode int
 }
 
 // New starts a stub for one notebook and one bearer token.
@@ -57,6 +60,7 @@ func New(t testing.TB, slug, token string) *Stub {
 	mux.HandleFunc("GET /api/v1/n/{slug}/tree", s.tree)
 	mux.HandleFunc("GET /api/v1/n/{slug}/raw", s.raw)
 	mux.HandleFunc("GET /api/v1/n/{slug}/search", s.search)
+	mux.HandleFunc("PUT /api/v1/n/{slug}/note", s.put)
 	s.srv = httptest.NewServer(mux)
 	t.Cleanup(s.srv.Close)
 	return s
@@ -103,6 +107,11 @@ func (s *Stub) ExpireToken() { s.set(func() { s.expired = true }) }
 
 // SetDown makes every route answer 503.
 func (s *Stub) SetDown(on bool) { s.set(func() { s.down = on }) }
+
+// FailNextPuts answers status to the next n PUTs (retries count).
+func (s *Stub) FailNextPuts(n, status int) {
+	s.set(func() { s.failPuts, s.failCode = n, status })
+}
 
 func (s *Stub) set(f func()) {
 	s.mu.Lock()
@@ -222,6 +231,39 @@ func (s *Stub) tree(w http.ResponseWriter, r *http.Request) {
 		mk(dir).Children = append(mk(dir).Children, &node{Name: p[strings.LastIndex(p, "/")+1:], Path: p, Size: int64(len(f.body)), ModTime: f.mtime, Locked: s.locks[p]})
 	}
 	write(w, http.StatusOK, root)
+}
+
+// put is the create-only write the sidecar uses: it needs If-None-Match: *,
+// is scoped to the ai folder like the token, answers 412 with the current sha
+// when the file exists and 201 when it stores it.
+func (s *Stub) put(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gate(w, r, "put") {
+		return
+	}
+	if s.failPuts > 0 {
+		s.failPuts--
+		write(w, s.failCode, map[string]string{"error": "injected"})
+		return
+	}
+	if r.Header.Get("If-None-Match") != "*" {
+		write(w, http.StatusBadRequest, map[string]string{"error": "If-None-Match: * required"})
+		return
+	}
+	p := r.URL.Query().Get("path")
+	if !strings.HasPrefix(p, "ai/") {
+		write(w, http.StatusForbidden, map[string]string{"error": "forbidden", "code": "forbidden"})
+		return
+	}
+	if f, ok := s.files[p]; ok {
+		write(w, http.StatusPreconditionFailed, map[string]string{"error": "already exists", "currentSha": ETag(f.body)})
+		return
+	}
+	b, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	s.clock += 10
+	s.files[p] = file{body: string(b), mtime: s.clock}
+	write(w, http.StatusCreated, map[string]any{"ok": true})
 }
 
 func (s *Stub) raw(w http.ResponseWriter, r *http.Request) {

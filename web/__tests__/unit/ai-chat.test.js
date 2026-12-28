@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals';
 import {
   aiAvailable, ask, parseSse, createChatState, reduce, citationTarget, plainText,
-  streamUrl, runsUrl, bannerFor,
+  streamUrl, runsUrl, bannerFor, saveRun,
 } from '../../lib/ai-chat.js';
 
 const resp = (status, body, bad) => ({
@@ -165,5 +165,44 @@ describe('helpers', () => {
   test('plainText never returns markup objects', () => {
     expect(plainText('<b>x</b>')).toBe('<b>x</b>');
     expect(plainText(5)).toBe('');
+  });
+});
+
+describe('saveRun', () => {
+  const ok = { path: 'ai/x.md', created: true, confidence: 'high', content: '# X\n' };
+  test('posts JSON with question, path and preview', async () => {
+    const f = jest.fn(async () => resp(200, ok));
+    const out = await saveRun('my nb', 'r 1', { question: 'q', path: 'ai/x.md', preview: true }, f);
+    expect(out).toEqual(ok);
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe('/n/my%20nb/ai/chat/r%201/save');
+    expect(init.method).toBe('POST');
+    expect(init.headers['Content-Type']).toBe('application/json');
+    expect(JSON.parse(init.body)).toEqual({ question: 'q', path: 'ai/x.md', preview: true });
+  });
+  test('omits empty path and preview', async () => {
+    const f = jest.fn(async () => resp(200, { path: 'ai/y.md', created: false, confidence: 'low' }));
+    const out = await saveRun('nb', 'r', { question: 'q' }, f);
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ question: 'q' });
+    expect(out).toEqual({ path: 'ai/y.md', created: false, confidence: 'low', content: '' });
+    await saveRun('nb', 'r', undefined, f);
+  });
+  test.each([
+    [400, 'bad_path', /not allowed/], [409, 'path_exists', /already exists/], [409, 'nothing_to_save', /no answer to save/],
+    [423, 'locked', /locked/], [502, 'write_refused', /refused/], [502, 'write_failed', /download/],
+    [503, 'save_unavailable', /./], [404, 'unknown_run', /./],
+  ])('%i %s typed', async (s, code, re) => {
+    const out = await saveRun('nb', 'r', { question: 'q' }, async () => resp(s, { code, error: 'msg' }));
+    expect(out.error).toMatchObject({ code, status: s });
+    expect(out.error.banner).toMatch(re);
+  });
+  test('2xx without a path is bad_response; non-JSON error; network error', async () => {
+    expect((await saveRun('nb', 'r', {}, async () => resp(200, {}))).error.code).toBe('bad_response');
+    expect((await saveRun('nb', 'r', {}, async () => resp(502, null, true))).error.code).toBe('http_502');
+    const out = await saveRun('nb', 'r', {}, async () => { throw new Error('x'); });
+    expect(out.error).toMatchObject({ code: 'network', status: 0 });
+  });
+  test('chat state starts without a run id', () => {
+    expect(createChatState().runId).toBe('');
   });
 });

@@ -90,7 +90,7 @@ func newChatRig(t *testing.T, mutate func(*chat.Options)) *chatRig {
 	})
 	r := &retrieve.Retriever{Slug: "work", Index: g.ix, Lex: cl, Limits: retrieve.Limits{Floor: config.DefaultRelevanceFloor, MaxChunks: 12, MaxTokens: 8000, PerFile: 2}, Log: log}
 	g.prov = g.sp
-	o := chat.Options{Slug: "work", Retriever: r, Index: g.ix, Store: st, Provider: g.prov, ProviderAllowed: true, DailyRuns: 200, MonthlyUSD: 15, Log: log}
+	o := chat.Options{Slug: "work", Retriever: r, Index: g.ix, Store: st, Notes: cl, Provider: g.prov, ProviderAllowed: true, DailyRuns: 200, MonthlyUSD: 15, Log: log}
 	if mutate != nil {
 		mutate(&o)
 	}
@@ -344,5 +344,102 @@ func TestChat_runsListingFailureAndLimitParsing(t *testing.T) {
 	}
 	if rec := g.do("GET", "/runs?limit=3", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"runs"`) {
 		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// runID reads the run id out of a finished stream.
+func runID(t *testing.T, raw string) string {
+	t.Helper()
+	for _, ln := range strings.Split(raw, "\n") {
+		if d, ok := strings.CutPrefix(ln, "data: "); ok && strings.Contains(d, `"run_id"`) {
+			var v struct {
+				RunID string `json:"run_id"`
+			}
+			if json.Unmarshal([]byte(d), &v) == nil && v.RunID != "" {
+				return v.RunID
+			}
+		}
+	}
+	t.Fatalf("no run id in %s", raw)
+	return ""
+}
+
+func TestChatSave_overHTTP(t *testing.T) {
+	g := newChatRig(t, nil)
+	g.note("raft.md", "raft leader election randomized timeouts terms")
+	g.index()
+	q := "how does raft leader election work"
+	code, _, raw := g.ask(q)
+	if code != 200 {
+		t.Fatal(raw)
+	}
+	id := runID(t, raw)
+	save := "/chat/" + id + "/save"
+	body := func(m map[string]any) string { b, _ := json.Marshal(m); return string(b) }
+
+	rec := g.do("POST", save, body(map[string]any{"question": q, "preview": true}))
+	var pv map[string]any
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &pv) != nil || !strings.HasPrefix(pv["content"].(string), "---\n") || pv["created"] != false {
+		t.Fatalf("preview = %d %s", rec.Code, rec.Body)
+	}
+	if g.nr.Calls("put") != 0 {
+		t.Fatal("a preview wrote")
+	}
+
+	rec = g.do("POST", save, body(map[string]any{"question": q}))
+	var out map[string]any
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatalf("save = %d %s", rec.Code, rec.Body)
+	}
+	if _, has := out["content"]; has || out["created"] != true || out["confidence"] != "grounded" || !strings.HasPrefix(out["path"].(string), "ai/") {
+		t.Errorf("save answer = %v", out)
+	}
+	if !strings.Contains(g.logs.String(), "answer saved") || strings.Contains(g.logs.String(), "Leaders win") {
+		t.Error("the save must be logged without answer text")
+	}
+	rec = g.do("POST", save, body(map[string]any{"question": q}))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"created":false`) {
+		t.Errorf("second save = %d %s", rec.Code, rec.Body)
+	}
+
+	for name, tc := range map[string]struct {
+		method, target, body string
+		want                 int
+		code                 string
+	}{
+		"bad path":       {"POST", save, body(map[string]any{"question": q, "path": "notes/x.md"}), 400, "bad_path"},
+		"traversal":      {"POST", save, body(map[string]any{"question": q, "path": "ai/../x.md"}), 400, "bad_path"},
+		"unknown run":    {"POST", "/chat/nope/save", body(map[string]any{"question": q}), 404, "unknown_run"},
+		"other question": {"POST", save, body(map[string]any{"question": "x"}), 400, "bad_request"},
+		"unknown field":  {"POST", save, `{"question":"q","overwrite":true}`, 400, ""},
+		"not json":       {"POST", save, `nope`, 400, ""},
+		"trailing":       {"POST", save, `{"question":"q"}{}`, 400, ""},
+		"too big":        {"POST", save, `{"question":"` + strings.Repeat("a", maxChatBody) + `"}`, 413, ""},
+		"get":            {"GET", save, ``, 405, ""},
+	} {
+		rec := g.do(tc.method, tc.target, tc.body)
+		if rec.Code != tc.want || (tc.code != "" && !strings.Contains(rec.Body.String(), `"`+tc.code+`"`)) {
+			t.Errorf("%s: %d %s, want %d %s", name, rec.Code, rec.Body, tc.want, tc.code)
+		}
+	}
+	if g.nr.Calls("put") != 2 {
+		t.Errorf("puts = %d, want only the two valid saves", g.nr.Calls("put"))
+	}
+}
+
+func TestChatSave_unavailableWithoutAWriterOrChat(t *testing.T) {
+	g := newChatRig(t, func(o *chat.Options) { o.Notes = nil })
+	rec := g.do("POST", "/chat/abc/save", `{"question":"q"}`)
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "save_unavailable") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	g2 := New(Options{ProxySecret: proxySecret, Notebooks: map[string]Notebook{"work": {}}})
+	req := httptest.NewRequest("POST", "/chat/abc/save", strings.NewReader(`{}`))
+	req.Header.Set(SecretHeader, proxySecret)
+	req.Header.Set(NotebookHeader, "work")
+	r2 := httptest.NewRecorder()
+	g2.Handler().ServeHTTP(r2, req)
+	if r2.Code != 503 {
+		t.Errorf("no chat: %d", r2.Code)
 	}
 }

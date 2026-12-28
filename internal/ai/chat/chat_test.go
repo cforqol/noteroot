@@ -46,6 +46,10 @@ type fakeIdx struct {
 	// is not revalidated here, so this only hits the citation check.
 	dropAfterAnswer string
 	probed          [][]string
+	// purge makes a dropped path behave like a locked note: the real
+	// indexer deletes it, and the runs linked to it, from the store.
+	purge bool
+	st    *store.Store
 }
 
 func (f *fakeIdx) Ready() error { return f.ready }
@@ -56,6 +60,8 @@ func (f *fakeIdx) Revalidate(_ context.Context, cs []store.Chunk) ([]store.Chunk
 		paths = append(paths, c.Path)
 		if !f.drop[c.Path] && c.Path != f.dropAfterAnswer {
 			out = append(out, c)
+		} else if f.purge && f.st != nil {
+			_, _ = f.st.DeletePath(c.Path)
 		}
 	}
 	f.probed = append(f.probed, paths)

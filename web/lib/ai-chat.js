@@ -13,6 +13,13 @@ const BANNERS = {
   monthly_cap: 'The monthly assistant limit is reached.',
   busy: 'The assistant is busy with another question. Try again shortly.',
   noteroot_unavailable: 'Noteroot is unreachable, so no answer can be given.',
+  path_exists: 'A note with that name already exists. Choose another name.',
+  bad_path: 'That name is not allowed. Use letters, digits, dot, dash and slashes under ai/.',
+  write_failed: 'Noteroot could not be written. You can download the note instead.',
+  write_refused: 'Noteroot refused the write. You can download the note instead.',
+  nothing_to_save: 'There is no answer to save.',
+  save_unavailable: 'Saving is not available right now. You can download the note instead.',
+  unknown_run: 'This answer is no longer available to save.',
 };
 
 export function bannerFor(code, message) {
@@ -57,6 +64,35 @@ export async function ask(slug, question, opts = {}, fetchFn = globalThis.fetch)
   let body = null;
   try { body = await r.json(); } catch { /* not JSON */ }
   if (r.ok && typeof body?.run_id === 'string' && body.run_id) return { runId: body.run_id };
+  if (r.ok) return typedError('bad_response', 'unexpected answer', r.status);
+  return typedError(typeof body?.code === 'string' ? body.code : `http_${r.status}`, body?.error, r.status);
+}
+
+// Resolves { path, created, confidence, content } or { error: {...} }; never throws.
+export async function saveRun(slug, runId, opts = {}, fetchFn = globalThis.fetch) {
+  const payload = { question: opts.question };
+  if (opts.path) payload.path = opts.path;
+  if (opts.preview) payload.preview = true;
+  let r;
+  try {
+    r = await fetchFn(`${base(slug)}/chat/${encodeURIComponent(runId)}/save`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return typedError('network', 'network error', 0);
+  }
+  let body = null;
+  try { body = await r.json(); } catch { /* not JSON */ }
+  if (r.ok && typeof body?.path === 'string' && body.path) {
+    return {
+      path: body.path,
+      created: body.created === true,
+      confidence: typeof body.confidence === 'string' ? body.confidence : '',
+      content: typeof body.content === 'string' ? body.content : '',
+    };
+  }
   if (r.ok) return typedError('bad_response', 'unexpected answer', r.status);
   return typedError(typeof body?.code === 'string' ? body.code : `http_${r.status}`, body?.error, r.status);
 }
@@ -114,7 +150,7 @@ export async function* parseSse(reader) {
 
 export function createChatState() {
   return {
-    phase: 'idle', sources: [], text: '', citations: [], degraded: false, error: null,
+    phase: 'idle', runId: '', sources: [], text: '', citations: [], degraded: false, error: null,
   };
 }
 

@@ -351,6 +351,8 @@ func classify(resp *http.Response) error {
 		e.kind = ErrEncryptionLocked
 	case resp.StatusCode == http.StatusLocked:
 		e.kind = ErrLocked
+	case resp.StatusCode == http.StatusRequestEntityTooLarge:
+		e.kind = ErrTooLarge
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 		e.kind = ErrUnavailable
 	default:

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 )
@@ -84,6 +85,20 @@ func (s *Store) RecentRuns(limit int) ([]Run, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// GetRun returns one run by id; ok is false when there is none (never
+// started, purged with a note it retrieved, or expired).
+func (s *Store) GetRun(id string) (r Run, ok bool, err error) {
+	err = s.db.QueryRow("SELECT run_id,created_at,question_len,status,retrieved,answer FROM run WHERE run_id = ?", id).
+		Scan(&r.ID, &r.CreatedAt, &r.QuestionLen, &r.Status, &r.Retrieved, &r.Answer)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return Run{}, false, nil
+	case err != nil:
+		return Run{}, false, fmt.Errorf("store: get run: %w", err)
+	}
+	return r, true, nil
 }
 
 // SettleLedger replaces the rows of a run with one final row, in one

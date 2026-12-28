@@ -135,3 +135,22 @@ func TestDeletePath_removesARunThatOnlyRetrievedTheNote(t *testing.T) {
 		t.Errorf("a run linked to the purged note must go, got %d", len(rs))
 	}
 }
+
+func TestGetRun_returnsTheRowOrNotFoundOrAClosedStoreError(t *testing.T) {
+	s, _ := open(t)
+	want := Run{ID: "r1", CreatedAt: 7, QuestionLen: 3, Status: "ok", Retrieved: `[{"path":"a.md"}]`, Answer: "text"}
+	if err := s.PutRun(want, []string{"a.md"}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.GetRun("r1")
+	if err != nil || !ok || got != want {
+		t.Fatalf("got %+v ok=%v err=%v, want %+v", got, ok, err, want)
+	}
+	if _, ok, err := s.GetRun("nope"); ok || err != nil {
+		t.Errorf("unknown run: ok=%v err=%v", ok, err)
+	}
+	_ = s.Close()
+	if _, _, err := s.GetRun("r1"); err == nil {
+		t.Error("a closed store must report the failure")
+	}
+}
