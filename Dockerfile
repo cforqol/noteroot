@@ -7,7 +7,8 @@ RUN go mod download
 
 COPY . .
 ARG VERSION=
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/version.V=${VERSION}" -o /out/noteroot ./cmd/noteroot
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/version.V=${VERSION}" -o /out/noteroot ./cmd/noteroot \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/version.V=${VERSION}" -o /out/noteroot-ai ./cmd/noteroot-ai
 
 FROM alpine:3.22
 
@@ -30,6 +31,9 @@ RUN apk add --no-cache git ca-certificates tzdata ffmpeg shadow su-exec \
     && chown noteroot:noteroot /data
 
 COPY --from=build /out/noteroot /usr/local/bin/noteroot
+# The optional AI sidecar (#240) ships in the same image and never runs unless
+# started: docker run --entrypoint /usr/local/bin/docker-entrypoint.sh IMAGE /usr/local/bin/noteroot-ai -config ... (#378)
+COPY --from=build /out/noteroot-ai /usr/local/bin/noteroot-ai
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

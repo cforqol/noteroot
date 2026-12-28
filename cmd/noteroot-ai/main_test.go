@@ -191,6 +191,16 @@ func TestRun_runtimeFailures(t *testing.T) {
 	}
 }
 
+func TestRealMain_versionFlagPrintsTheVersionAndNeedsNoConfig(t *testing.T) {
+	var out bytes.Buffer
+	if code := realMain(context.Background(), []string{"-version"}, env(nil), &out); code != 0 {
+		t.Fatalf("exit code = %d, out %s", code, out.String())
+	}
+	if got := strings.TrimSpace(out.String()); got == "" || strings.ContainsAny(got, " {") {
+		t.Errorf("version output = %q, want one bare version string", got)
+	}
+}
+
 func TestRealMain_fatalIsLoggedAndExitsNonZero(t *testing.T) {
 	var out bytes.Buffer
 	if code := realMain(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "none.toml")}, env(nil), &out); code != 1 {

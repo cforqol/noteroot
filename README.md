@@ -576,7 +576,21 @@ Run it:
    webhook_secret_env = "AI_HOOK_WORK"
    ignore = ["private/*"]
    ```
-4. `go build -o noteroot-ai ./cmd/noteroot-ai && AI_PROXY_SECRET=... AI_TOKEN_WORK=... ./noteroot-ai -config ai.toml`
+4. `make build-ai && AI_PROXY_SECRET=... AI_TOKEN_WORK=... ./bin/noteroot-ai -config ai.toml`
+   (`noteroot-ai -version` prints the version). The container image ships the
+    same binary as `/usr/local/bin/noteroot-ai` and never starts it by itself:
+    run it as a second container from the same image with
+    `--entrypoint /usr/local/bin/docker-entrypoint.sh IMAGE /usr/local/bin/noteroot-ai -config /data/ai.toml`
+    (use the absolute path; #378). Notes for that container:
+    - Disable the inherited image `HEALTHCHECK` (`docker run --no-healthcheck`,
+      compose `healthcheck: {disable: true}`): the sidecar serves no `/healthz`
+      on port 8080, so the check would mark it unhealthy.
+    - noteroot must reach the sidecar (`NOTEROOT_AI_URL`) only over loopback or a
+      unix socket, so share a network namespace
+      (`--network container:<noteroot>`, compose `network_mode: service:<noteroot>`)
+      or share a 0700 socket directory as a volume. Never publish its port.
+    - The entrypoint chowns `NOTEROOT_DATA_DIR`, so mount only what the sidecar
+      needs (its config and `ai-data`), not the noteroot notes volume.
    Measuring recall and the 10k-chunk build time with a real embedder is a
    manual procedure: see `docs/ai-eval.md`. `cmd/noteroot-ai-eval` runs your
    private gold set against the running sidecar and gates recall@5 and citation

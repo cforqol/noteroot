@@ -61,7 +61,12 @@ func run(ctx context.Context, args []string, getenv func(string) string, logw io
 	fs := flag.NewFlagSet("noteroot-ai", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("config", "", "path to the sidecar TOML config")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *showVersion {
+		_, err := fmt.Fprintln(logw, version.String())
 		return err
 	}
 	if *cfgPath == "" {

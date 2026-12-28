@@ -194,6 +194,7 @@ jobs:
           docker exec auth sh -c "$hc"
 
           docker run --rm "$LOCAL_IMAGE" --version | grep -F -- "$BUILD_VERSION"
+          docker run --rm --entrypoint /usr/local/bin/noteroot-ai "$LOCAL_IMAGE" -version | grep -F -- "$BUILD_VERSION"
 
       - name: Log in to GHCR
         if: ${{ github.event_name != 'pull_request' && needs.go.result == 'success' && needs.web.result == 'success' && needs.dockerfile.result == 'success' }}

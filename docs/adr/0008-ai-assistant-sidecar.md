@@ -84,8 +84,10 @@ Deviations from the design text, none of them changing a decision:
   by delivery id in a bounded FIFO, recorded only after the signature verifies.
 - `max_note_bytes` defaults to 1 MiB, `chunk_ceiling` to 1200 tokens, and the
   token count is a deterministic 4-bytes-per-token estimate, not a tokenizer.
-- The release Dockerfile and images still build only `noteroot`; shipping the
-  second binary is follow-up ticket #378.
+- Packaging (#378): the sidecar ships as a second binary,
+  `/usr/local/bin/noteroot-ai`, in the same image and is never started by
+  default; operators run it as a second container with the entrypoint override
+  and the absolute path (see the README AI section).
 - Moved to #241 (needs the gold set and a real embedder): the Phase 0 exit
   "top-5 contains the answer for 10 ad-hoc questions" and the real-embedder
   build time of a 10k-chunk index. #240 keeps the fake-embedder number (3.8 to

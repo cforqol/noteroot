@@ -20,7 +20,7 @@ export APP_BUILD_NUMBER := $(word 2,$(subst +, ,$(VERSION_SRC)))
 COMPOSE ?= docker compose
 
 .PHONY: help setup tidy fmt vet lint test vuln check plugins \
-        build run dev guard \
+        build build-ai run dev guard \
         notebook-new notebook-ls data-wipe \
         docker-build docker-up docker-down docker-logs \
         clean
@@ -81,6 +81,10 @@ plugins:
 ## build: compile to bin/noteroot
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/version.V=$(VERSION)" -o $(BIN) $(PKG)
+
+## build-ai: compile the optional AI sidecar to bin/noteroot-ai
+build-ai:
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X noteroot/internal/version.V=$(VERSION)" -o bin/noteroot-ai ./cmd/noteroot-ai
 
 ## run: build and run once
 run: guard build
