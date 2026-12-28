@@ -54,3 +54,4 @@
 2026-12-27T17:52:51Z closed #240 AI sidecar indexer, security r2 APPROVED, QA r2 PASS; recall criteria moved to #241; Dockerfile follow-up #378
 2026-12-27T17:53:35Z closed #240 AI sidecar indexer, security r2 APPROVED, QA r2 PASS; recall/real-embedder criteria moved to #241; #378 packaging ticket
 2026-12-28T18:56:27Z closed #241 AI chat backend+panel, security APPROVED, QA PASS; scroll-to-lines follow-up ticket; recall measurement manual (docs/ai-eval.md)
+2026-12-28T19:53:03Z closed #242 eval harness, security r2 APPROVED, QA r2 PASS; absolute recall gate awaits owner baseline
