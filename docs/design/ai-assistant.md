@@ -705,8 +705,9 @@ For the maintainer:
 3. **Panel layout:** sidebar, modal or split pane. Split pane suits citations
    best.
 4. **Should `ai/` be excluded from the user's own search by default?**
-   Recommendation: no; it is the user's own notes, and the `ai-unreviewed` tag
-   already separates them.
+   Decided (#244, ADR 0016): no. `ai/` stays in the user's own search; it is the
+   user's own notes, and the `ai-unreviewed` tag already separates them. The
+   index still skips unreviewed AI text (6.1).
 5. **`GET /notes` list endpoint:** build only if the tree response is too large
    in practice. Decided in #239 with measurements.
 6. **Calibration values** (`TODO(calibrate)`): chunk ceiling, relevance floor,

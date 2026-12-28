@@ -111,7 +111,7 @@ func (r *rig) hook(body []byte, sig string, extra map[string]string) *httptest.R
 
 func TestSharedSecret_everyRouteExceptTheSignedHook(t *testing.T) {
 	r := newRig(t, nil)
-	routes := [][2]string{{"GET", "/health"}, {"POST", "/index/reconcile"}, {"GET", "/runs"}, {"POST", "/chat"}, {"GET", "/nothing"}, {"GET", "/"}}
+	routes := [][2]string{{"GET", "/health"}, {"POST", "/index/reconcile"}, {"GET", "/runs"}, {"GET", "/usage"}, {"POST", "/chat"}, {"GET", "/nothing"}, {"GET", "/"}}
 	for _, rt := range routes {
 		for name, hdr := range map[string]map[string]string{
 			"missing":    {NotebookHeader: "work"},

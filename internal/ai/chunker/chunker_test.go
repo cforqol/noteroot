@@ -342,6 +342,8 @@ func TestSkip(t *testing.T) {
 		{"---\ntags: ai-unreviewed, other\n---\nx\n", SkipUnreviewed},
 		{"---\ntags: [\"#AI-Unreviewed\"]\n---\nx\n", SkipUnreviewed},
 		{"---\nsource: web\ntags: [ai]\n---\nx\n", ""},
+		// what Mark reviewed leaves behind (web/lib/ai-review.js): indexable again
+		{"---\nmodel: m\nrun_id: r1\ntags: []\nreviewed: 2026-12-28\n---\nx\n", ""},
 		{"plain\n", ""},
 	}
 	for _, c := range cases {

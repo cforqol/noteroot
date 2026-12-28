@@ -13,6 +13,7 @@ function streamResp(chunks, status = 200) {
   };
 }
 const flush = () => new Promise((r) => setTimeout(r, 0));
+const nonUsage = (fn) => fn.mock.calls.filter(([u]) => !u.endsWith('/usage')).length;
 
 function setup(handlers = {}, health = () => json(200, { notebook: 'nb' })) {
   const container = document.createElement('div');
@@ -20,6 +21,7 @@ function setup(handlers = {}, health = () => json(200, { notebook: 'nb' })) {
   const openNoteAt = jest.fn();
   const fetchFn = jest.fn(async (url, o) => {
     if (url.endsWith('/health')) return health();
+    if (url.endsWith('/usage')) return json(404, {});
     if (url.endsWith('/chat')) return handlers.chat ? handlers.chat(o) : json(200, { run_id: 'r1' });
     return handlers.stream ? handlers.stream(o) : streamResp([sse([['done', {}]])]);
   });
@@ -88,7 +90,7 @@ test('ready flow: sources before first token, tokens, citations, degraded', asyn
   expect(openNoteAt).toHaveBeenLastCalledWith('a.md', 1, 3);
   expect(q(container, STOP).hidden).toBe(true);
   expect(fetchFn.mock.calls.every(([u]) => u.startsWith('/n/nb/ai/'))).toBe(true);
-  expect(JSON.parse(fetchFn.mock.calls[1][1].body)).toMatchObject({ anchor_path: 'a.md', anchor_heading: 'H' });
+  expect(JSON.parse(fetchFn.mock.calls.find(([u]) => u.endsWith('/chat'))[1].body)).toMatchObject({ anchor_path: 'a.md', anchor_heading: 'H' });
 });
 
 test('error banner from the chat call and from the stream', async () => {
@@ -213,15 +215,15 @@ test('lock clears text', async () => {
 test('ask guards, no getAnchor, destroy removes listeners', async () => {
   const container = document.createElement('div');
   document.body.appendChild(container);
-  const fetchFn = jest.fn(async (u) => (u.endsWith('/health') ? json(200, { notebook: 'nb' }) : u.endsWith('/chat') ? json(200, { run_id: 'r' }) : streamResp([sse([['done', {}]])])));
+  const fetchFn = jest.fn(async (u) => (u.endsWith('/health') ? json(200, { notebook: 'nb' }) : u.endsWith('/usage') ? json(404, {}) : u.endsWith('/chat') ? json(200, { run_id: 'r' }) : streamResp([sse([['done', {}]])])));
   const panel = createAiPanel({ container, getSlug: () => 'nb', openNoteAt: jest.fn(), fetchFn });
   await panel.ask('x');
   await panel.refresh();
   await panel.ask('   ');
   await panel.ask(5);
-  expect(fetchFn).toHaveBeenCalledTimes(1);
+  expect(nonUsage(fetchFn)).toBe(1);
   await panel.ask('real');
-  expect(fetchFn).toHaveBeenCalledTimes(3);
+  expect(nonUsage(fetchFn)).toBe(3);
   const form = q(container, 'form');
   q(container, 'input').value = 'again';
   panel.destroy();
@@ -229,7 +231,7 @@ test('ask guards, no getAnchor, destroy removes listeners', async () => {
   expect(container.querySelector('section')).toBeNull();
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
-  expect(fetchFn).toHaveBeenCalledTimes(3);
+  expect(nonUsage(fetchFn)).toBe(3);
   await panel.ask('z');
 });
 
@@ -248,6 +250,7 @@ describe('notebook binding, reset, path safety, caps', () => {
     const openNoteAt = jest.fn();
     const fetchFn = jest.fn(async (url, o) => {
       if (url.endsWith('/health')) return json(200, { notebook: slug });
+      if (url.endsWith('/usage')) return json(404, {});
       if (url.endsWith('/chat')) return json(200, { run_id: 'r1' });
       return handlers.stream ? handlers.stream(o) : streamResp([sse([['done', {}]])]);
     });

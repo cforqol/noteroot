@@ -47,6 +47,7 @@ type aiRoute int
 const (
 	aiHealth aiRoute = iota
 	aiRuns
+	aiUsage
 	aiChat
 	aiStream
 	aiSave
@@ -321,6 +322,8 @@ func (s *Server) aiHandler(route aiRoute) http.HandlerFunc {
 			if l := r.URL.Query().Get("limit"); len(l) > 0 && len(l) <= 4 && isDigits(l) {
 				query.Set("limit", l)
 			}
+		case aiUsage:
+			upPath = "/usage"
 		case aiChat:
 			upPath = "/chat"
 		case aiReconcile:

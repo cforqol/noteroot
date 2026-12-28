@@ -133,6 +133,7 @@ func TestAIProxy_mapsEveryAllowedRoute(t *testing.T) {
 	cases := []struct{ method, in, wantPath, wantQuery string }{
 		{"GET", "/n/work/ai/health", "/health", ""},
 		{"GET", "/n/work/ai/runs?limit=20&evil=1", "/runs", "limit=20"},
+		{"GET", "/n/work/ai/usage?limit=20&evil=1", "/usage", ""},
 		{"GET", "/n/work/ai/chat/run-1/stream", "/chat/run-1/stream", ""},
 		{"POST", "/n/work/ai/chat/run-1/save", "/chat/run-1/save", ""},
 		{"POST", "/n/work/ai/index/reconcile", "/index/reconcile", ""},
@@ -157,6 +158,7 @@ func TestAIProxy_hookAndAnythingElseIsUnreachable(t *testing.T) {
 		{"GET", "/n/work/ai/chat"}, {"POST", "/n/work/ai/chat/run-1/stream"}, {"GET", "/n/work/ai/chat/%2e%2e/stream"},
 		{"GET", "/n/work/ai/chat/a%2fb/stream"}, {"GET", "/n/work/ai/chat/" + strings.Repeat("a", 80) + "/stream"},
 		{"DELETE", "/n/work/ai/chat"}, {"PUT", "/n/work/ai/health"},
+		{"POST", "/n/work/ai/usage"}, {"PUT", "/n/work/ai/usage"}, {"DELETE", "/n/work/ai/usage"},
 	} {
 		doReqNoT(srv, c[0], c[1], "{}", map[string]string{"Content-Type": "application/json"})
 	}
@@ -343,7 +345,7 @@ func TestAIProxy_lockedNotebookAnswers423(t *testing.T) {
 	if rec := c.setLock("", "notebook", "opensesame"); rec.Code != http.StatusOK {
 		t.Fatalf("lock = %d %s", rec.Code, rec.Body)
 	}
-	for _, r := range [][2]string{{"POST", "/n/work/ai/chat"}, {"GET", "/n/work/ai/health"}, {"GET", "/n/work/ai/chat/r1/stream"}} {
+	for _, r := range [][2]string{{"POST", "/n/work/ai/chat"}, {"GET", "/n/work/ai/health"}, {"GET", "/n/work/ai/usage"}, {"GET", "/n/work/ai/chat/r1/stream"}} {
 		if rec := c.do(r[0], r[1], `{}`, nil); rec.Code != http.StatusLocked {
 			t.Errorf("%s %s on a locked notebook = %d %s", r[0], r[1], rec.Code, rec.Body)
 		}
@@ -382,6 +384,60 @@ func TestAIProxy_encryptedNotebookIsRefused(t *testing.T) {
 	rec = aiPost(srv, "/n/work/ai/chat", `{}`, nil)
 	if rec.Code != http.StatusLocked || !strings.Contains(rec.Body.String(), "encryption_locked") {
 		t.Errorf("locked encrypted = %d %s", rec.Code, rec.Body)
+	}
+	if up.hits.Load() != 0 {
+		t.Error("an encrypted notebook reached the sidecar")
+	}
+}
+
+func TestAIProxy_usageRequiresASessionAndForcesTheContentType(t *testing.T) {
+	up := newFakeSidecar(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-16")
+		w.Header().Add("Set-Cookie", "evil=1")
+		_, _ = w.Write([]byte(`{"day_runs":1}`))
+	})
+	fwd := newAIServerReg(t, config.AuthForward, notesFixture(t, map[string]string{"a.md": "x"}), up.URL)
+	if rec := doReqNoT(fwd, "GET", "/n/work/ai/usage", "", nil); rec.Code != http.StatusUnauthorized || up.hits.Load() != 0 {
+		t.Errorf("no identity = %d (hits %d)", rec.Code, up.hits.Load())
+	}
+	rec := doReqNoT(fwd, "GET", "/n/work/ai/usage", "", map[string]string{"X-Auth-User": "alice"})
+	h := rec.Header()
+	if rec.Code != http.StatusOK || h.Get("Content-Type") != "application/json; charset=utf-8" ||
+		h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Set-Cookie") != "" || !strings.Contains(rec.Body.String(), "day_runs") {
+		t.Errorf("usage = %d %v %s", rec.Code, h, rec.Body)
+	}
+	if p, _, _, hdr := up.seen(); p != "/usage" || hdr.Get("X-Noteroot-Notebook") != "work" || hdr.Get("X-Noteroot-AI-Secret") != aiTestSecret {
+		t.Errorf("upstream saw %q %v", p, hdr)
+	}
+}
+
+func TestAIProxy_usageOnAnEncryptedNotebookIsRefusedLikeRuns(t *testing.T) {
+	up := newFakeSidecar(t, nil)
+	reg := notesFixture(t, map[string]string{"a.md": "x"})
+	srv := newAIServerReg(t, config.AuthNone, reg, up.URL)
+	srv.encParams = fastKDF
+	nb, _ := reg.Get("work")
+	t.Cleanup(func() {
+		srv.encWG.Wait()
+		for _, r := range nb.Layout.CryptRoots() {
+			crypt.Keys.Disable(r)
+		}
+	})
+	enableEnc(t, srv)
+	runs := doReqNoT(srv, "GET", "/n/work/ai/runs", "", nil)
+	usage := doReqNoT(srv, "GET", "/n/work/ai/usage", "", nil)
+	if usage.Code != http.StatusForbidden || !strings.Contains(usage.Body.String(), "ai_encrypted_unsupported") ||
+		usage.Code != runs.Code || usage.Body.String() != runs.Body.String() {
+		t.Errorf("unlocked encrypted: usage %d %s, runs %d %s", usage.Code, usage.Body, runs.Code, runs.Body)
+	}
+	if rec := postJSON(t, srv, "/n/work/encryption/lock", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("lock = %d %s", rec.Code, rec.Body)
+	}
+	runs = doReqNoT(srv, "GET", "/n/work/ai/runs", "", nil)
+	usage = doReqNoT(srv, "GET", "/n/work/ai/usage", "", nil)
+	if usage.Code != http.StatusLocked || !strings.Contains(usage.Body.String(), "encryption_locked") ||
+		usage.Code != runs.Code || usage.Body.String() != runs.Body.String() {
+		t.Errorf("locked encrypted: usage %d %s, runs %d %s", usage.Code, usage.Body, runs.Code, runs.Body)
 	}
 	if up.hits.Load() != 0 {
 		t.Error("an encrypted notebook reached the sidecar")

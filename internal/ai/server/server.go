@@ -187,6 +187,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if !route(http.MethodGet, s.runs) {
 			return
 		}
+	case p == "/usage":
+		if !route(http.MethodGet, s.usage) {
+			return
+		}
 	case streamRe.MatchString(p):
 		id := streamRe.FindStringSubmatch(p)[1]
 		if !route(http.MethodGet, func(w http.ResponseWriter, r *http.Request, _ string, nb Notebook) {

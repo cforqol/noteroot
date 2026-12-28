@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals';
 import {
   aiAvailable, ask, parseSse, createChatState, reduce, citationTarget, plainText,
-  streamUrl, runsUrl, bannerFor, saveRun,
+  streamUrl, runsUrl, bannerFor, saveRun, fetchUsage, usageLine,
 } from '../../lib/ai-chat.js';
 
 const resp = (status, body, bad) => ({
@@ -204,5 +204,40 @@ describe('saveRun', () => {
   });
   test('chat state starts without a run id', () => {
     expect(createChatState().runId).toBe('');
+  });
+});
+
+describe('fetchUsage and usageLine', () => {
+  const wire = { day_runs: 3, day_cap: 200, day_usd: 0.123, month_runs: 9, month_usd: 1.4, month_cap: 15 };
+  const ok = (body) => jest.fn(async () => ({ status: 200, ok: true, json: async () => body }));
+
+  test('valid body maps to camelCase usage', async () => {
+    const f = ok(wire);
+    expect(await fetchUsage('nb x', f)).toEqual({
+      usage: { dayRuns: 3, dayCap: 200, dayUsd: 0.123, monthRuns: 9, monthUsd: 1.4, monthCap: 15 },
+    });
+    expect(f.mock.calls[0][0]).toContain('nb%20x');
+  });
+
+  test.each([
+    ['negative', { ...wire, day_usd: -1 }],
+    ['NaN', { ...wire, month_runs: NaN }],
+    ['string', { ...wire, day_cap: '200' }],
+    ['missing', { day_runs: 1 }],
+    ['null body', null],
+  ])('invalid numbers: %s', async (_n, body) => {
+    expect(await fetchUsage('nb', ok(body))).toEqual({ error: 'bad_response' });
+  });
+
+  test('http error, non-JSON and network failure never throw', async () => {
+    expect(await fetchUsage('nb', jest.fn(async () => ({ status: 500, ok: false, json: async () => ({}) })))).toEqual({ error: 'http_500' });
+    expect(await fetchUsage('nb', jest.fn(async () => ({ status: 200, ok: true, json: async () => { throw new Error('x'); } })))).toEqual({ error: 'bad_response' });
+    expect(await fetchUsage('nb', jest.fn(async () => { throw new Error('down'); }))).toEqual({ error: 'network' });
+  });
+
+  test('usageLine with and without caps', () => {
+    const u = { dayRuns: 3, dayCap: 200, dayUsd: 0.12, monthRuns: 9, monthUsd: 1.4, monthCap: 15 };
+    expect(usageLine(u)).toBe('Today: 3 runs of 200, $0.12. This month: $1.40 of $15.00');
+    expect(usageLine({ ...u, dayRuns: 1, dayCap: 0, monthCap: 0 })).toBe('Today: 1 run, $0.12. This month: $1.40');
   });
 });

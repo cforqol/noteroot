@@ -236,12 +236,47 @@ note already has that name you are asked to choose a different one, and saving
 the same answer twice is harmless. The note is tagged `ai-unreviewed` and
 stays out of the assistant's index until you review it.
 
+The preview also shows a **Confidence** line: `grounded` (every paragraph of
+the answer cites a retrieved note), `partial` (some do) or `speculative` (none
+do). The server works this out itself from the citations; the model never
+supplies it. The same value is saved in the note's frontmatter.
+
 If the preview or the write fails, the panel shows the reason. **Download .md**,
 which saves the answer text as a file instead, is offered only when the error is
 `write_failed`, `write_refused`, `save_unavailable` or a network error. It is
 never offered when the notebook is locked or encrypted (`423`,
 `encryption_locked`, `409 encrypted`, `ai_encrypted_unsupported`), nor for
 `unknown_run`, `nothing_to_save` or `bad_request`: those get the message only.
+
+### Review queue and Mark reviewed (#244)
+
+Under the question box, **Review queue** toggles a list of the notes in the
+notebook that still carry the `ai-unreviewed` tag (it shows "Nothing to review."
+when there are none). Each row has two buttons:
+
+- **Open** opens the note so you can read and edit it.
+- **Mark reviewed** removes the `ai-unreviewed` tag **and** the `source: ai`
+  line from the note's frontmatter and sets `reviewed: <today's local date>`.
+  Once both markers are gone the note may be indexed, but only after you move
+  it out of `ai/`: the indexer skips everything under `ai/`, reviewed or not.
+  The row leaves the queue when the save succeeds.
+
+The note is saved with the version you listed (`If-Match`). If someone or
+something edited it in between, the save is refused with `412`, the row stays
+and the message "This note changed since you opened it. Reload the queue and
+try again." appears on it. **Mark reviewed** is also refused, with a message,
+when the note has unsynced local changes on this device: open it and let it
+sync first. It is never queued offline; without a connection it fails and you
+retry later. Other failures show their message on the row and keep it too.
+
+### Cost line
+
+Once the assistant is reachable, and again after each finished answer, the
+panel shows one line from the server's ledger, for example
+`Today: 3 runs of 200, $0.12. This month: $1.40 of $15.00`. Days and months
+are UTC, the same boundaries the limits count from. A limit of 0 means none and
+is left out of the line (`Today: 3 runs, $0.12. This month: $1.40`). The line is
+hidden when the usage cannot be read.
 
 ## Trash
 

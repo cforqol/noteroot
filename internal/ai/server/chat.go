@@ -160,3 +160,17 @@ func (s *Server) runs(w http.ResponseWriter, r *http.Request, _ string, nb Noteb
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
+
+func (s *Server) usage(w http.ResponseWriter, _ *http.Request, _ string, nb Notebook) {
+	if nb.Chat == nil {
+		fail(w, http.StatusServiceUnavailable, "chat is not available for this notebook")
+		return
+	}
+	u, err := nb.Chat.Usage()
+	if err != nil {
+		s.log.Error("usage read failed", "err", err)
+		fail(w, http.StatusInternalServerError, "the assistant failed; see the sidecar log")
+		return
+	}
+	writeJSON(w, http.StatusOK, u)
+}

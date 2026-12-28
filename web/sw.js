@@ -54,6 +54,7 @@ const STATIC_ASSETS = [
   "/icons/apple-touch-icon.png",
   "/lib/ai-chat.js",
   "/lib/ai-panel.js",
+  "/lib/ai-review.js",
   "/lib/attach.js",
   "/lib/auth.js",
   "/lib/collections.js",

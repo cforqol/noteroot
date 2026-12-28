@@ -89,7 +89,7 @@ decisions below close those.
   model or runtime. This is the design's recommendation.
 - **Panel layout (Q3):** split pane. The design says it suits citations best
   but gives no explicit recommendation; this is the simplest reading of it.
-- **`ai/` in the user's search (Q4):** not excluded; the notes are the user's
+- **`ai/` in the user's search (Q4), decided in #244:** not excluded; the notes are the user's
   and the `ai-unreviewed` tag separates them. Acceptable only together with the
   lock purge and the unreviewed-text rule above.
 
@@ -119,3 +119,14 @@ in the threat model: the question is tied to the run only by its length
 request context (SEC-1.3); a note locked between the revalidation and the
 `PUT` can still be quoted in the saved `ai/` note (SEC-1.4). When the preview
 or write fails, the panel offers only a download of the answer text.
+
+### Review queue, confidence and cost (#244)
+`ai/` is not excluded from the user's own search (Q4 is decided). The panel's
+review queue lists `ai-unreviewed` notes; **Mark reviewed** is a guarded
+browser-side edit (`If-Match`, `412` keeps the row, refused with unsynced local
+changes, never queued offline) that removes the tag and `source: ai` and sets
+`reviewed:`, after which the indexer accepts the note. Confidence is computed by
+the sidecar from the citations (`internal/ai/save` `Confidence`), never taken
+from the model. Cost is shown from `GET /n/{slug}/ai/usage`. Accepted Lows are
+in the threat model: a trailing comment on an inline tags list is dropped,
+`safeNotePath` rejects names with two dots, and usage has no rate limit.

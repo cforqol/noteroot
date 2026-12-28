@@ -291,7 +291,7 @@ func (c *Chat) Start(in Input) (string, error) {
 	// runs that start together cannot jointly pass the monthly cap.
 	reserve := provider.Cost(c.o.ProviderCfg, provider.Usage{In: c.o.MaxInputTokens, Out: c.o.MaxOutputTokens})
 	if c.o.DailyRuns > 0 {
-		n, err := c.o.Store.LedgerRunsSince(time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).Unix())
+		n, err := c.o.Store.LedgerRunsSince(dayStart(u))
 		if err != nil {
 			return "", err
 		}
@@ -300,7 +300,7 @@ func (c *Chat) Start(in Input) (string, error) {
 		}
 	}
 	if c.o.MonthlyUSD > 0 {
-		usd, err := c.o.Store.LedgerUSDSince(time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC).Unix())
+		usd, err := c.o.Store.LedgerUSDSince(monthStart(u))
 		if err != nil {
 			return "", err
 		}
@@ -314,6 +314,47 @@ func (c *Chat) Start(in Input) (string, error) {
 	}
 	c.pending[id] = waiting{in: in, at: now}
 	return id, nil
+}
+
+// dayStart and monthStart are the UTC boundaries the caps count from.
+func dayStart(u time.Time) int64 {
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).Unix()
+}
+
+func monthStart(u time.Time) int64 {
+	return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC).Unix()
+}
+
+// Usage is the spend and run count of the current UTC day and month, with the
+// caps they are held against (0 means no cap).
+type Usage struct {
+	DayRuns   int     `json:"day_runs"`
+	DayCap    int     `json:"day_cap"`
+	DayUSD    float64 `json:"day_usd"`
+	MonthRuns int     `json:"month_runs"`
+	MonthUSD  float64 `json:"month_usd"`
+	MonthCap  float64 `json:"month_cap"`
+}
+
+// Usage reads the ledger with the same boundaries Start enforces the caps on.
+func (c *Chat) Usage() (Usage, error) {
+	u := c.o.Now().UTC()
+	day, month := dayStart(u), monthStart(u)
+	out := Usage{DayCap: c.o.DailyRuns, MonthCap: c.o.MonthlyUSD}
+	var err error
+	if out.DayRuns, err = c.o.Store.LedgerRunsSince(day); err != nil {
+		return Usage{}, err
+	}
+	if out.DayUSD, err = c.o.Store.LedgerUSDSince(day); err != nil {
+		return Usage{}, err
+	}
+	if out.MonthRuns, err = c.o.Store.LedgerRunsSince(month); err != nil {
+		return Usage{}, err
+	}
+	if out.MonthUSD, err = c.o.Store.LedgerUSDSince(month); err != nil {
+		return Usage{}, err
+	}
+	return out, nil
 }
 
 // Run is an accepted question, claimed once.

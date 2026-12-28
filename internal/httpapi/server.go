@@ -393,6 +393,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		aiWrite := func(h http.HandlerFunc) http.Handler { return Chain(h, authMW, CSRF(cfg.PublicOrigins), s.aiGuard) }
 		mux.Handle("GET /n/{slug}/ai/health", aiRead(s.aiHandler(aiHealth)))
 		mux.Handle("GET /n/{slug}/ai/runs", aiRead(s.aiHandler(aiRuns)))
+		mux.Handle("GET /n/{slug}/ai/usage", aiRead(s.aiHandler(aiUsage)))
 		mux.Handle("POST /n/{slug}/ai/chat", aiWrite(s.aiHandler(aiChat)))
 		mux.Handle("GET /n/{slug}/ai/chat/{run}/stream", aiRead(s.aiHandler(aiStream)))
 		mux.Handle("POST /n/{slug}/ai/chat/{run}/save", aiWrite(s.aiHandler(aiSave)))

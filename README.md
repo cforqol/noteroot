@@ -537,8 +537,16 @@ webhook hints) and, since #241, serves the chat backend: `POST /chat`,
 `done` or `error`) and `GET /runs`. The sidebar Assistant panel (#242) is
 hidden until the sidecar answers. **Save to note** (#243) writes an answer as a
 note under `ai/` (create-only, tagged `ai-unreviewed`, with provenance
-frontmatter); the panel previews it first and falls back to a download if the
-write fails. noteroot behaves exactly as before when it is absent.
+frontmatter); the panel previews it first, with a **Confidence** label
+(`grounded`, `partial` or `speculative`) that the sidecar computes itself from
+how the answer cites the retrieved notes, never from the model, and falls back
+to a download if the write fails. A **Review queue** in the panel lists the
+notes still tagged `ai-unreviewed`; **Mark reviewed** removes the tag and the
+`source: ai` line and sets `reviewed:` to today's date (#244). The note is
+indexed only after it is moved out of `ai/`: the indexer skips everything under
+`ai/`, reviewed or not. The panel also shows a cost line (runs and
+USD today, USD this month) read from `GET /n/{slug}/ai/usage`. noteroot behaves
+exactly as before when the sidecar is absent.
 
 Run it:
 

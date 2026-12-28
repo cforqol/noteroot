@@ -109,6 +109,13 @@ writes the checkboxes; delete the sheet after the review.
    10 minutes. The fake embedder result (3.8 to 4.7 s) only measures noteroot's
    own overhead.
 
+## Open owner items
+
+- **Provider-backed run of 20 answers (Phase 4 exit):** with a generation
+  provider configured, run the harness over at least 20 answered questions and
+  confirm citation coverage >= 0.9. Record the result in design section 19.
+  Open: it needs the owner's provider and consent decision.
+
 ## After the run
 
 Delete the copy of the vault and the `ai-<slug>.db` you used; both hold note text.

@@ -233,10 +233,28 @@ notebook breaker check, and `423` for a locked notebook as on every
 |---|---|---|
 | `GET` | `/n/{slug}/ai/health` | `/health` |
 | `GET` | `/n/{slug}/ai/runs?limit=` | `/runs` (only `limit`, up to four digits, is forwarded) |
+| `GET` | `/n/{slug}/ai/usage` | `/usage` (no query is forwarded) |
 | `POST` | `/n/{slug}/ai/chat` | `/chat` |
 | `GET` | `/n/{slug}/ai/chat/{run}/stream` | `/chat/{run}/stream` (SSE) |
 | `POST` | `/n/{slug}/ai/chat/{run}/save` | `/chat/{run}/save` |
 | `POST` | `/n/{slug}/ai/index/reconcile` | `/index/reconcile` |
+
+`GET /n/{slug}/ai/usage` reads the ledger for the current UTC day and month
+(the same boundaries the caps count from) and answers `200`:
+
+```json
+{"day_runs": 3, "day_cap": 200, "day_usd": 0.0412,
+ "month_runs": 41, "month_usd": 0.87, "month_cap": 15}
+```
+
+`day_runs` and `month_runs` count distinct runs, including one that is still
+running (its worst case is held until it settles); `day_usd` and `month_usd` sum
+the ledger. `day_cap` (runs) and `month_cap` (USD) are the configured limits,
+`0` meaning no cap. A failing ledger is `500` with the same message as `runs`;
+a notebook without a chat backend is `503`. Like `runs`, it is refused with
+`423` when the notebook is locked and with `403` `ai_encrypted_unsupported` for
+an encrypted notebook. It needs the same session as the other routes but has no
+rate limit of its own (only `chat` and `index/reconcile` are limited).
 
 The list is fixed; `/hook` and anything else is not routed. `{run}` is
 `[A-Za-z0-9_-]{1,64}` and the upstream path is built from the template, not

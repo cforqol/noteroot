@@ -3838,6 +3838,12 @@ function refreshAiPanel() {
       getSlug: () => slug,
       getAnchor: () => ({ path: current || "", heading: "" }),
       openNoteAt: (path) => openNote(path, null),
+      reviewApi: {
+        listTags: (s) => notesApi.listTags(s),
+        getSource: (s, p) => notesApi.getSource(s, p, undefined, { preferLocal: false }),
+        saveNote: (s, p, text, opts) => notesApi.saveNote(s, p, text, opts),
+        mayHaveLocalDraft: (s, p) => notesApi.mayHaveLocalDraft(s, p),
+      },
     });
   }
   if (!$("ai-toggle").dataset.bound) {

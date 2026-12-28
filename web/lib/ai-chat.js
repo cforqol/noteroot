@@ -194,3 +194,46 @@ export const citationTarget = (c) => ({ path: str(c?.path), from: num(c?.from), 
 
 // Model output is shown as text only (textContent), never HTML.
 export const plainText = (s) => (typeof s === 'string' ? s : '');
+
+const USAGE_FIELDS = [
+  ['dayRuns', 'day_runs'], ['dayCap', 'day_cap'], ['dayUsd', 'day_usd'],
+  ['monthRuns', 'month_runs'], ['monthUsd', 'month_usd'], ['monthCap', 'month_cap'],
+];
+
+// Resolves { usage: {dayRuns, dayCap, dayUsd, monthRuns, monthUsd, monthCap} } or
+// { error }; never throws. Every number must be finite and >= 0.
+export async function fetchUsage(slug, fetchFn = globalThis.fetch) {
+  let r;
+  try {
+    r = await fetchFn(`${base(slug)}/usage`, { headers: { Accept: 'application/json' } });
+  } catch {
+    return { error: 'network' };
+  }
+  let body = null;
+  try { body = await r.json(); } catch { /* not JSON */ }
+  if (!r.ok) return { error: `http_${r.status}` };
+  const usage = {};
+  for (const [k, wire] of USAGE_FIELDS) {
+    const v = body?.[wire];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return { error: 'bad_response' };
+    usage[k] = v;
+  }
+  return { usage };
+}
+
+const usd = (n) => `$${n.toFixed(2)}`;
+
+// e.g. "Today: 3 runs of 200, $0.12. This month: $1.40 of $15.00"; a cap of 0 means none.
+export function usageLine(u) {
+  const runs = `${u.dayRuns} ${u.dayRuns === 1 ? 'run' : 'runs'}`;
+  const today = `Today: ${runs}${u.dayCap > 0 ? ` of ${u.dayCap}` : ''}, ${usd(u.dayUsd)}.`;
+  const month = `This month: ${usd(u.monthUsd)}${u.monthCap > 0 ? ` of ${usd(u.monthCap)}` : ''}`;
+  return `${today} ${month}`;
+}
+
+// A note path from the stream is untrusted: only a plain relative path may be opened.
+const hasControl = (p) => [...p].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+export function safeNotePath(p) {
+  return typeof p === 'string' && p.length > 0 && p.length <= 1024
+    && !p.startsWith('/') && !p.includes('..') && !p.includes(String.fromCharCode(92)) && !hasControl(p);
+}

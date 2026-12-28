@@ -775,3 +775,85 @@ func TestStream_aCitedNoteLockedAfterTheAnswerLeavesNoTextAtRest(t *testing.T) {
 		}
 	}
 }
+
+func near(a, b float64) bool { d := a - b; return d < 1e-9 && d > -1e-9 }
+
+func TestUsage_totalsMatchTheLedgerAcrossDayAndMonthBoundaries(t *testing.T) {
+	g := newRig(t, func(o *Options) { o.DailyRuns, o.MonthlyUSD = 50, 20 })
+	// now is 2026-12-15 10:00 UTC
+	at := func(d, h, m, s int, month time.Month) int64 {
+		return time.Date(2026, month, d, h, m, s, 0, time.UTC).Unix()
+	}
+	for _, l := range []store.Ledger{
+		{RunID: "last-month", At: at(30, 23, 59, 59, time.November), USD: 0.5},
+		{RunID: "month-start", At: at(1, 0, 0, 0, time.December), USD: 1},
+		{RunID: "yesterday", At: at(14, 23, 59, 59, time.December), USD: 0.25},
+		{RunID: "midnight", At: at(15, 0, 0, 0, time.December), USD: 0.125},
+		{RunID: "settled", At: at(15, 9, 0, 0, time.December), USD: 2},
+	} {
+		if err := g.st.AddLedger(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the reservation of 2 becomes the real cost
+	if err := g.st.SettleLedger(store.Ledger{RunID: "settled", At: at(15, 18, 0, 0, time.December), USD: 0.0625}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := g.c.Usage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Usage{DayRuns: 2, DayCap: 50, DayUSD: 0.1875, MonthRuns: 4, MonthUSD: 1.4375, MonthCap: 20}
+	if u.DayRuns != want.DayRuns || u.DayCap != want.DayCap || !near(u.DayUSD, want.DayUSD) ||
+		u.MonthRuns != want.MonthRuns || !near(u.MonthUSD, want.MonthUSD) || u.MonthCap != want.MonthCap {
+		t.Errorf("usage = %+v, want %+v", u, want)
+	}
+	// the next day, the day counters restart and the month stays
+	g.now = g.now.Add(24 * time.Hour)
+	u, err = g.c.Usage()
+	if err != nil || u.DayRuns != 0 || u.DayUSD != 0 || u.MonthRuns != 4 || !near(u.MonthUSD, 1.4375) {
+		t.Errorf("next day = %+v %v", u, err)
+	}
+	// the next month, everything restarts
+	g.now = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	u, err = g.c.Usage()
+	if err != nil || u.MonthRuns != 0 || u.MonthUSD != 0 || u.DayRuns != 0 {
+		t.Errorf("next month = %+v %v", u, err)
+	}
+}
+
+func TestUsage_zeroCapsAndAnEmptyLedger(t *testing.T) {
+	g := newRig(t, func(o *Options) { o.DailyRuns, o.MonthlyUSD = 0, 0 })
+	u, err := g.c.Usage()
+	if err != nil || u != (Usage{}) {
+		t.Errorf("usage = %+v %v, want zeros (no cap)", u, err)
+	}
+}
+
+func TestUsage_countsARunThatWasJustAccepted(t *testing.T) {
+	g := newRig(t, nil)
+	if _, err := g.c.Start(Input{Question: "raft"}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := g.c.Usage()
+	if err != nil || u.DayRuns != 1 || u.MonthRuns != 1 || u.DayCap != 200 || u.MonthCap != 15 {
+		t.Errorf("usage = %+v %v", u, err)
+	}
+}
+
+func TestUsage_jsonFieldNames(t *testing.T) {
+	b, _ := json.Marshal(Usage{})
+	for _, k := range []string{"day_runs", "day_cap", "day_usd", "month_runs", "month_usd", "month_cap"} {
+		if !strings.Contains(string(b), `"`+k+`"`) {
+			t.Errorf("%s missing from %s", k, b)
+		}
+	}
+}
+
+func TestUsage_storeErrorIsReturned(t *testing.T) {
+	g := newRig(t, nil)
+	_ = g.st.Close()
+	if _, err := g.c.Usage(); err == nil {
+		t.Error("a closed store must fail Usage")
+	}
+}
