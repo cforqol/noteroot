@@ -534,8 +534,9 @@ notebooks through the noteroot API for the grounded assistant
 It builds the index (chunking, local embeddings, `ai-<slug>.db`, reconcile sweep,
 webhook hints) and, since #241, serves the chat backend: `POST /chat`,
 `GET /chat/{run_id}/stream` (SSE `retrieval`, `token`, `citation`, `usage`,
-`done` or `error`) and `GET /runs`. The panel (#242) and write-back (#243) come
-later. noteroot behaves exactly as before when it is absent.
+`done` or `error`) and `GET /runs`. The sidebar Assistant panel (#242) is
+hidden until the sidecar answers; write-back (#243) comes later. noteroot
+behaves exactly as before when it is absent.
 
 Run it:
 

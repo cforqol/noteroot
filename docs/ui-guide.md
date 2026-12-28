@@ -208,6 +208,23 @@ The code is in `web/lib/duplicates.js` (`similarityLabel`, `renderReport`,
 `showDuplicates` in `web/app.js`. Tests: `web/__tests__/unit/duplicates.test.js`
 and `web/__tests__/integration/duplicates-report.test.js`.
 
+## AI assistant panel
+
+With the optional AI sidecar running (`NOTEROOT_AI_URL`), the sidebar shows an
+**Assistant** section; without it nothing is shown. Type a question and press
+**Ask**. The notes the answer is grounded on appear first as source cards
+(`path:lines`), then the answer streams in as plain text, followed by
+citation buttons. Clicking a source or citation opens that note. **Stop**
+ends a running answer. A "lexical only" badge means semantic search was
+unavailable; a banner explains a locked notebook, a missing provider or a
+reached limit. The current note is sent as the anchor of the question.
+
+The panel is cleared (running answer stopped, question, sources and
+citations removed) when you switch notebook and whenever a notebook, folder or
+note is locked. Answers and questions are never cached offline or stored in
+the browser. At most 12 sources and 20 citations are shown; a path that is not
+a plain relative note path is shown as text, not as a button.
+
 ## Trash
 
 A **Trash** section sits in the sidebar alongside Daily Notes and Tags —

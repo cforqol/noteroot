@@ -130,6 +130,7 @@ import { recordingSupported, voiceNoteName, voiceNoteBody, voiceLabel } from '/l
 import { createKeyManager, LockedError, MIN_LENGTH as PASSPHRASE_MIN } from '/lib/passphrase-lock.js';
 import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
+import { createAiPanel } from '/lib/ai-panel.js';
 import { createInstaller } from '/lib/install.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
@@ -581,6 +582,10 @@ async function confirmLocalDiscard(scopeSlug, path, action) {
 // The service worker's read cache of server responses (notes, tree, pictures)
 // is this browser's plaintext of the notes: sign-out and Discard remove it. The
 // static app cache stays.
+let aiPanel = null;
+// An answer belongs to the notebook and lock state it was asked in.
+const resetAiPanel = () => aiPanel?.reset();
+
 async function deleteOfflineCache() {
   try {
     await deleteOfflineCaches();
@@ -591,6 +596,7 @@ async function deleteOfflineCache() {
 
 // Remove the local copies of a scope (null slug: everything).
 async function dropLocalCopies(scopeSlug, path = "") {
+  resetAiPanel(); // every lock path and sign-out clears the offline store here
   await syncEngine.stop(); // a replay in progress ends before the records go
   // The "checked, not protected" marker goes with the copies (#158): after a
   // lock, encryption, delete or sign-out it must be proven again online.
@@ -3766,6 +3772,7 @@ async function loadTree(s) {
   $("split-pane").hidden = true;
   $("splitbtn").setAttribute("aria-pressed", "false");
   cancelCacheJob(); // a running cache-all belongs to the notebook being left
+  resetAiPanel();
   slug = s;
   applyOfflineUI(); // the offline notice depends on the notebook
   setLastNotebook(s); // #115: reopen this notebook on the next visit
@@ -3820,6 +3827,31 @@ async function loadTree(s) {
   // be asked for its names.
   lockKnown.then(() => { refreshCollections(); refreshComments(); });
   refreshDailyNotes();
+  refreshAiPanel();
+}
+
+// The assistant panel stays hidden until the sidecar answers its health check.
+function refreshAiPanel() {
+  if (!aiPanel) {
+    aiPanel = createAiPanel({
+      container: $("ai-body"),
+      getSlug: () => slug,
+      getAnchor: () => ({ path: current || "", heading: "" }),
+      openNoteAt: (path) => openNote(path, null),
+    });
+  }
+  if (!$("ai-toggle").dataset.bound) {
+    $("ai-toggle").dataset.bound = "1";
+    $("ai-toggle").addEventListener("click", () => {
+      const open = $("ai-body").hidden;
+      $("ai-body").hidden = !open;
+      $("ai-toggle").setAttribute("aria-expanded", String(open));
+      $("ai-caret").textContent = open ? "▾" : "▸";
+    });
+  }
+  aiPanel.refresh().then(() => {
+    $("ai-section").hidden = $("ai-body").firstElementChild?.hidden !== false;
+  });
 }
 
 async function api(path) {
@@ -6844,6 +6876,7 @@ async function actionRelock(path, kind) {
   if (!(await confirmLocalDiscard(slug, path, "Locking keeps this out of the browser's offline storage."))) return;
   try {
     await notesApi.relock(slug, path, kind);
+    resetAiPanel();
     pdfPane.close({ forget: false }); // a locked scope must not stay on screen
     excludeScope(slug, path, "lock");
     await dropLocalCopies(slug, path);
@@ -7644,6 +7677,7 @@ async function lockNotebook() {
 
 async function relockNotebook() {
   if (!slug) return;
+  resetAiPanel();
   await actionRelock("", "notebook");
   await refreshNotebookLock();
 }
