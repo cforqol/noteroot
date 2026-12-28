@@ -274,7 +274,7 @@ not Traefik:
 
 ## A page that stays blank or half loaded in one browser
 
-Since 0.8.0 the page repairs a broken service worker or cache by itself (see `lib/boot-guard.js`). If a browser still shows console errors for many `/lib/*.js` files (Firefox: `NS_ERROR_CORRUPTED_CONTENT`), open `https://your-host/?nr-reset=1` once: it unregisters the site's service workers, clears the cached app files and offline copies and returns to the page, keeping drafts and unsynced edits. Older versions need this link, since a worker serving a stale page has no guard in it.
+Since 0.8.0 the page repairs a broken service worker or cache by itself (see `lib/boot-guard.js`). If a browser still shows console errors for many `/lib/*.js` files (Firefox: `NS_ERROR_CORRUPTED_CONTENT`), open `https://your-host/?nr-reset=1` once: it unregisters the site's service workers, clears the cached app files and offline copies and returns to the page, keeping drafts and unsynced edits. While the browser is offline it clears only the app files and keeps the sealed offline copies (a link from another site can carry the parameter). Older versions need this link, since a worker serving a stale page has no guard in it.
 
 ## Rules of thumb
 

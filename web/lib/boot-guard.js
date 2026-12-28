@@ -76,7 +76,9 @@
 
     async function manualReset() {
       repairing = true;
-      await wipe(true);
+      // Offline, the sealed offline copies cannot be fetched again: keep them
+      // (a link from another site can carry the reset parameter).
+      await wipe(env.nav.onLine !== false);
       const rest = env.location.search.replace(/^\?/, '').split('&').filter((p) => p && p.split('=')[0] !== RESET_PARAM).join('&');
       env.location.replace(env.location.pathname + (rest ? `?${rest}` : '') + (env.location.hash || ''));
     }

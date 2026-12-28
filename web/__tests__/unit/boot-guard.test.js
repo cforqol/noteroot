@@ -184,6 +184,14 @@ test('?nr-reset=1 repairs at once and returns to the page without the parameter'
   expect(r.env.location.reload).not.toHaveBeenCalled();
 });
 
+test('?nr-reset=1 while offline keeps the sealed offline copies', async () => {
+  const r = rig({ search: '?nr-reset=1', online: false });
+  r.g.start();
+  await r.settle();
+  expect(r.deleted).toEqual(['noteroot-static-v16-x']);
+  expect(r.env.location.replace).toHaveBeenCalled();
+});
+
 test('a browser without service workers or Cache Storage still reloads, and storage failures do not throw', async () => {
   const r = rig();
   r.env.nav.serviceWorker = undefined;

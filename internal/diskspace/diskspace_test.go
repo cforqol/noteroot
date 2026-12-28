@@ -99,7 +99,13 @@ func TestProbe_measuresARealDirectoryAndAMissingOneThroughItsParent(t *testing.T
 		t.Fatalf("%+v %v", u, err)
 	}
 	m, err := Probe(filepath.Join(dir, "no", "such", "dir"))
-	if err != nil || m != u {
+	// Free space moves while other processes write: same device, near the same size.
+	const drift = 64 << 20
+	diff := m.FreeBytes - u.FreeBytes
+	if u.FreeBytes > m.FreeBytes {
+		diff = u.FreeBytes - m.FreeBytes
+	}
+	if err != nil || m.Device != u.Device || diff > drift {
 		t.Fatalf("missing dir: %+v %v (parent %+v)", m, err, u)
 	}
 }
