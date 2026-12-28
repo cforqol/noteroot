@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v17-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v18-${PLUGIN_VERSION}`;
 // v2 (#357): entries are sealed with the device key; the v1 cache held plain
 // bodies and is deleted on activate.
 const OFFLINE_CACHE = "noteroot-offline-v2";
@@ -335,6 +335,10 @@ self.addEventListener("fetch", (event) => {
   // same stale answer to every later ping forever, defeating the
   // entire point of a liveness probe.
   if (url.pathname === "/healthz") return;
+
+  // The boot guard repairs a broken worker, so the worker never serves or
+  // caches it: it always comes from the network.
+  if (url.pathname === "/lib/boot-guard.js") return;
 
   if (isOfflineCacheable(url.pathname)) {
     event.respondWith(networkFirstOffline(request));

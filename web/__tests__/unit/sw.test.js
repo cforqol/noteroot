@@ -115,7 +115,9 @@ describe('precache list', () => {
 
   test('covers the page shell, manifest and every icon the manifest or HTML names', () => {
     const icons = manifest.icons.map((i) => i.src);
-    const linked = [...indexHtml.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map((m) => m[1]);
+    // The boot guard is deliberately never served or cached by the worker, so a broken
+    // worker cannot serve a stale guard (it is simply absent offline, which is harmless).
+    const linked = [...indexHtml.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map((m) => m[1]).filter((u) => u !== '/lib/boot-guard.js');
     for (const u of ['/', '/manifest.json', '/style.css', '/app.js', ...icons, ...linked]) {
       expect(STATIC_ASSETS).toContain(u);
     }

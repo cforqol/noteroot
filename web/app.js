@@ -9910,6 +9910,10 @@ fetchIntegrationStatus()
   .then((integ) => checkIntegrations(integ))
   .catch((e) => console.warn("[integrations] status check failed", e));
 
+// Every import loaded and the module ran this far: tell the boot guard (lib/boot-guard.js)
+// that the page started, so it does not repair the worker and caches.
+globalThis.NoterootBootGuard?.booted?.();
+
 // --- PWA service worker registration ---
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {

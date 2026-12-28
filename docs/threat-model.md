@@ -718,6 +718,10 @@ Residuals of the #359 security review (Low, accepted): emptying a sealed noteboo
 
 During a scoped move (#360) only writes about a notebook in scope are paused; writes that name no notebook (creating a notebook, the sidebar and S3 probe endpoints, the Karakeep and Slink handlers) stay open, as they touch none of the notebooks being copied. A move of every notebook with no per-notebook modes is the whole-server move and pauses every write as before.
 
+## Boot guard (self-repair of the service worker)
+
+`lib/boot-guard.js` is a classic script that the service worker never serves or caches. After a load failure of an app script, or 20 seconds without `booted()`, or on `?nr-reset=1`, it unregisters the origin's service workers, deletes caches named `noteroot-static-*` (on `?nr-reset=1` also `noteroot-offline-*`) and reloads (at most 2 attempts per 10 minutes, counted in sessionStorage, then a plain text note). It never touches IndexedDB, localStorage or cookies, so drafts, the outbox and the device key stay. Offline it does nothing. Worst case for an attacker who can make a script fail to load: the app files are downloaded again; the sealed offline note copies survive an automatic repair (they cannot be rebuilt while the server is unreachable) and are cleared only by the manual `?nr-reset=1`, which refetches them while online. There is no loss of unsynced work and no new network request.
+
 ## Comments on selected text (#363)
 
 A comment is an ordinary note (`DIR/_comments/ID.md`) linked by a wikilink, so it
