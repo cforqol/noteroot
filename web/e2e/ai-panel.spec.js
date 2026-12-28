@@ -56,7 +56,7 @@ function startFake() {
         res.write(sse('retrieval', { degraded: false, chunks: [{ path: 'a.md', line_start: 1, line_end: 3 }] }));
         setTimeout(() => {
           res.write(sse('token', { text: 'Zebrafish live in a.md.' }));
-          res.write(sse('citation', { path: 'a.md', from: 1, to: 3 }));
+          res.write(sse('citation', { path: 'a.md', from: 4, to: 6 }));
           if (!hold) { res.write(sse('done', {})); res.end(); }
         }, 400);
         return undefined;
@@ -146,9 +146,11 @@ test('sources appear before the first token; a citation opens the note', async (
   await expect(page.locator('.ai-sources button')).toHaveText('a.md:1-3');
   await expect(page.locator('.ai-answer')).toHaveText('');
   await expect(page.locator('.ai-answer')).toContainText('Zebrafish live');
-  await expect(page.locator('.ai-citations button')).toHaveText('a.md:1-3');
+  await expect(page.locator('.ai-citations button')).toHaveText('a.md:4-6');
   await page.click('.ai-citations button');
   await expect(page.locator('#note')).toContainText('zebrafish lives here');
+  // #379: the cited lines are highlighted in the read view.
+  await expect(page.locator('#note .cite-hit').first()).toBeVisible();
 });
 
 test('save to note: preview, name clash banner, then saved with Open', async ({ page }) => {

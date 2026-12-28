@@ -58,3 +58,4 @@
 2026-12-28T21:02:00Z closed #243 save AI answer to ai/ note, security APPROVED, QA PASS; residuals SEC-1.2/1.3/1.4 accepted (threat model)
 2026-12-28T22:11:17Z closed #244 confidence cross-check, review queue, Mark reviewed, cost UI; ai/ stays in user search (Q4 decided); accepted Lows in threat model
 2026-12-28T22:40:00Z closed #378 packaging: sidecar ships as second binary in the same image, never started by default; security APPROVED, QA PASS after docs fix
+2026-12-28T22:59:10Z closed #379 citation click scrolls to and highlights cited lines in the read view; edit view deferred to #380 (0.9.0); security APPROVED, QA PASS

@@ -9,6 +9,7 @@ import {
   setEditorPreference,
 } from '/lib/vim-mode.js';
 import { fetchPanels, renderPanelChips } from '/lib/panels.js';
+import { scrollToLines } from '/lib/line-scroll.js';
 import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
 import { createSwUpdater } from '/lib/sw-update.js';
 import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins, stopUiPlugin } from '/lib/ui-plugins.js';
@@ -2406,7 +2407,7 @@ function setView(next) {
   if (next !== "trash" && trashedOpen) { trashedOpen = null; syncTrashActive(); }
 }
 
-async function openNote(path, btn) {
+async function openNote(path, btn, cited = null) {
   if (!slug) return;
   autoscroll?.stop("note");
   // Picking the note you are editing keeps you in the editor.
@@ -2450,6 +2451,8 @@ async function openNote(path, btn) {
     renderRead(n);
     setView("read");
     if (isPhone()) setDrawer(false);
+    // A citation of the assistant opens the note at its lines (#379).
+    if (cited) scrollToLines($("note"), src.text, cited.from, cited.to);
     setStatus("Read", { text: src.text });
     lastNote.ready = ensureFrontmatter(path, n, src, seq);
     // Reading the note just (re-)cached it for offline use (sw.js);
@@ -3837,7 +3840,7 @@ function refreshAiPanel() {
       container: $("ai-body"),
       getSlug: () => slug,
       getAnchor: () => ({ path: current || "", heading: "" }),
-      openNoteAt: (path) => openNote(path, null),
+      openNoteAt: (path, from, to) => openNote(path, null, Number.isInteger(from) && Number.isInteger(to) ? { from, to } : null),
       reviewApi: {
         listTags: (s) => notesApi.listTags(s),
         getSource: (s, p) => notesApi.getSource(s, p, undefined, { preferLocal: false }),

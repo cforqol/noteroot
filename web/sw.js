@@ -55,6 +55,7 @@ const STATIC_ASSETS = [
   "/lib/ai-chat.js",
   "/lib/ai-panel.js",
   "/lib/ai-review.js",
+  "/lib/line-scroll.js",
   "/lib/attach.js",
   "/lib/auth.js",
   "/lib/collections.js",

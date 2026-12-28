@@ -1729,6 +1729,7 @@ a.wikilink.comment { color: inherit; background: var(--accent-soft); border-radi
 .ai-save-alert, .ai-save-done { flex: 1 1 100%; margin: 2px 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: var(--radius); }
 .ai-section[hidden], .ai-panel[hidden], .ai-panel [hidden] { display: none !important; }
 .ai-usage { margin: 4px 0; font-size: 0.85em; opacity: 0.8; }
+.cite-hit { background: color-mix(in srgb, var(--accent, #4c8bf5) 22%, transparent); border-radius: 3px; transition: background 0.4s; }
 .ai-review-toggle { margin: 4px 0; }
 .ai-review-list { list-style: none; margin: 4px 0; padding: 0; }
 .ai-review-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 2px 0; }

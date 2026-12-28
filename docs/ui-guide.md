@@ -214,8 +214,9 @@ With the optional AI sidecar running (`NOTEROOT_AI_URL`), the sidebar shows an
 **Assistant** section; without it nothing is shown. Type a question and press
 **Ask**. The notes the answer is grounded on appear first as source cards
 (`path:lines`), then the answer streams in as plain text, followed by
-citation buttons. Clicking a source or citation opens that note. **Stop**
-ends a running answer. A "lexical only" badge means semantic search was
+citation buttons. Clicking a source or citation opens that note in the read
+view, scrolls to the cited lines and highlights them for 4 s (class
+`cite-hit`, #379). **Stop** ends a running answer. A "lexical only" badge means semantic search was
 unavailable; a banner explains a locked notebook, a missing provider or a
 reached limit. The current note is sent as the anchor of the question.
 
@@ -224,6 +225,22 @@ citations removed) when you switch notebook and whenever a notebook, folder or
 note is locked. Answers and questions are never cached offline or stored in
 the browser. At most 12 sources and 20 citations are shown; a path that is not
 a plain relative note path is shown as text, not as a button.
+
+#### Jump to cited lines
+
+A citation or source card names 1-based lines of the whole file. The server
+tags rendered paragraphs, headings and list items with `data-sl="first-last"`
+(0-based lines of the body, frontmatter excluded); `web/lib/line-scroll.js`
+subtracts the frontmatter's line count, finds the tagged blocks that overlap the
+cited lines (an outer block that only contains another hit is skipped), scrolls
+the first one to the centre and adds `cite-hit` to all of them for 4 s.
+Limits:
+
+- Code blocks and tables carry no `data-sl`, so a citation inside one opens the
+  note but does not scroll or highlight.
+- No scroll when the note is shown as a local draft, or when it is already open
+  in the editor (the click keeps you in the editor). Jumping in the edit view is
+  follow-up #380 (milestone 0.9.0).
 
 ### Save to note
 

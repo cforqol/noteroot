@@ -535,7 +535,9 @@ It builds the index (chunking, local embeddings, `ai-<slug>.db`, reconcile sweep
 webhook hints) and, since #241, serves the chat backend: `POST /chat`,
 `GET /chat/{run_id}/stream` (SSE `retrieval`, `token`, `citation`, `usage`,
 `done` or `error`) and `GET /runs`. The sidebar Assistant panel (#242) is
-hidden until the sidecar answers. **Save to note** (#243) writes an answer as a
+hidden until the sidecar answers. Clicking a source or citation opens the note
+in the read view and highlights the cited lines for 4 s (#379; not in code
+blocks or tables, a local draft or the editor, see #380). **Save to note** (#243) writes an answer as a
 note under `ai/` (create-only, tagged `ai-unreviewed`, with provenance
 frontmatter); the panel previews it first, with a **Confidence** label
 (`grounded`, `partial` or `speculative`) that the sidecar computes itself from
