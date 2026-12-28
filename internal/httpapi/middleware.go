@@ -62,6 +62,7 @@ func securityHeadersMW(connectSrc, extraImageSources string, next http.Handler) 
 		"script-src 'self' 'wasm-unsafe-eval'; " +
 		"style-src 'self'; " +
 		"img-src " + imgSrc + "; " +
+		"manifest-src 'self'; " +
 		"media-src 'self' blob:; " +
 		"connect-src " + connectSrc + "; " +
 		"font-src 'self'; " +

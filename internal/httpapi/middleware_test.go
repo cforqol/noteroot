@@ -295,6 +295,17 @@ func TestSecurityHeaders_allowsSameOriginFramingOnly(t *testing.T) {
 	}
 }
 
+// The web app manifest is fetched with credentials; default-src 'none' alone
+// blocks it, so the policy names it.
+func TestSecurityHeaders_allowsTheSameOriginManifest(t *testing.T) {
+	h := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "manifest-src 'self';") {
+		t.Errorf("CSP = %q, want manifest-src 'self'", csp)
+	}
+}
+
 // capture returns a logger writing JSON lines into the returned buffer.
 //
 // Writes take capturedLogMu so a test can read or reset the buffer
