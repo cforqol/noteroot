@@ -622,14 +622,22 @@ Ship nothing past phase 2 without it:
 
 - **Gold set:** 50 questions with known answer paths, written by the user
   against their own vault. Not synthetic.
-- **Retrieval:** recall@5 and MRR. Gate: recall@5 >= 0.8 `TODO(calibrate)`
-  before phase 3.
+- **Retrieval:** recall@5 and MRR. **Calibration (#242):** the 0.8 above was a
+  guess, so there is no absolute recall gate. The first real run on the 50
+  questions is stored as the baseline (`-write-baseline`), its recall@5 is
+  recorded in `docs/ai-eval.md`, and the phase 3 gate is set from that number.
+  Until a baseline exists only the regression and coverage gates apply.
 - **Grounding:** share of answer paragraphs with at least one valid citation,
   gate >= 0.9.
 - **Faithfulness:** 20-answer manual spot check, binary "supported by the cited
   note".
 - **Regression:** the gold set reruns on every prompt or model change; a drop of
   more than 5 points of recall blocks the change.
+- **Harness (#242):** `cmd/noteroot-ai-eval` (package `internal/ai/eval`) asks a
+  running sidecar over HTTP, prints recall@5, MRR and citation coverage, exits 1
+  when recall@5 falls more than 5 points below `-baseline` or coverage is below
+  0.9, and writes the 20-answer review sheet with `-review-sheet`. The gold set,
+  baseline and sheet stay outside the repository. See `docs/ai-eval.md`.
 
 ### Rollout
 

@@ -568,7 +568,9 @@ Run it:
    ```
 4. `go build -o noteroot-ai ./cmd/noteroot-ai && AI_PROXY_SECRET=... AI_TOKEN_WORK=... ./noteroot-ai -config ai.toml`
    Measuring recall and the 10k-chunk build time with a real embedder is a
-   manual procedure: see `docs/ai-eval.md`.
+   manual procedure: see `docs/ai-eval.md`. `cmd/noteroot-ai-eval` runs your
+   private gold set against the running sidecar and gates recall@5 and citation
+   coverage (#242, same document).
 5. Optional webhook for lower latency: an integration with events `note.write`,
    `note.delete`, `note.rename`, `note.restore` pointing at the sidecar's
    `/hook`, with the same secret as `AI_HOOK_WORK`. Without it the 5 minute

@@ -21,3 +21,8 @@ web/test-results/
 web/playwright-report/
 node_modules/
 package-lock.json
+
+# AI evaluation: private gold set, baselines and review sheets (docs/ai-eval.md)
+gold-set*.json
+gold-set*.jsonl
+eval-baseline*.json

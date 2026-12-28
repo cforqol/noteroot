@@ -1929,3 +1929,15 @@ with `If-None-Match`, chunks the fetched bytes, embeds only chunks whose hash is
 new, and replaces a file's rows in one transaction. When the embedder dies the
 sweep pauses and retries with exponential backoff, then resumes. Webhook events
 only queue a re-read of one path (debounced, one job per path).
+
+### Evaluation harness (#242)
+
+`cmd/noteroot-ai-eval` is a third small binary; `internal/ai/eval` has the logic.
+It is a client of a running sidecar (`POST /chat`, SSE stream, shared-secret
+header), so it measures the real retriever, prompt and provider and shares no
+wiring with `cmd/noteroot-ai`. A gold-set loader (JSON lines, validated), a
+runner behind an `Asker` interface (tests inject fakes), recall@5, MRR, citation
+coverage, a seeded 20-answer sampler and a baseline file make up the package.
+Exit 1 when recall@5 falls more than 5 points below the baseline or coverage is
+below 0.9. No new dependency, no cgo. Gold set, baseline and review sheet are
+private files outside the repository; see `docs/ai-eval.md`.
