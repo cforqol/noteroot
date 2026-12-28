@@ -5985,6 +5985,7 @@ async function actionNewScratch(dir = contextDir()) {
   $("lockstate").textContent = "Scratchpad: not saved yet";
   setBanner("");
   openTextareaEditor(SCRATCH_START);
+  if (isPhone()) setDrawer(false); // the new note is the focus now: get the sidebar out of the way
   const ta = $("editbody");
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);

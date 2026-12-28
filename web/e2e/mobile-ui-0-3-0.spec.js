@@ -238,3 +238,16 @@ test.describe('#298 touch device on a wide viewport', () => {
     await expectMobileSizes(page);
   });
 });
+
+test('mobile: pressing New note in the sidebar closes the sidebar; on a desktop it stays', async ({ page }) => {
+  await openApp(page, MOBILE);
+  await openDrawer(page);
+  await page.click('#new-note');
+  await expect(page.locator('#editbody')).toBeVisible();
+  await expect.poll(() => isTreeOpen(page)).toBe(false);
+
+  await openApp(page, DESKTOP);
+  await page.click('#new-note');
+  await expect(page.locator('#editbody')).toBeVisible();
+  expect((await box(page, '#sidebar')).x).toBeGreaterThanOrEqual(0); // still on screen
+});
