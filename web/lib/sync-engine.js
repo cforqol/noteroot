@@ -111,6 +111,10 @@ const UPLOAD_REASONS = { 413: 'too-large', 415: 'type', 507: 'quota', 422: 'chec
 export const ATTACHMENT_RESOLVED_EVENT = 'nr:attachment-resolved';
 /** Fired on the engine's target when an edit was merged into a newer remote text (#316). */
 export const NOTE_MERGED_EVENT = 'nr:note-merged';
+// Fired on the engine's target when the server applied a queued edit as sent: `{slug, path, sha}`.
+// An editor still open on that note takes `sha` as the version it saves on top of (#393); without
+// it, its next save carries the old `If-Match` and is refused as a change made elsewhere.
+export const NOTE_SYNCED_EVENT = 'nr:note-synced';
 
 const COUNT_KEYS = ['total', 'pending', 'inflight', 'conflict', 'failed', 'paused'];
 
@@ -579,10 +583,12 @@ export function createSyncEngine({
     }
     const created = op.type === 'create';
     const sha = res?.sha || await shaOfSent(op, content, run);
-    return !!(await store.completeUpdate(op.seq, {
+    const done = !!(await store.completeUpdate(op.seq, {
       sha, sentContent: content, ...(replaces === undefined ? {} : { replaces }),
       ...(created ? { id: res?.id, withId: withServerId(op.path, res?.id) } : {}),
     }));
+    if (done && sha && !created) target.dispatchEvent(new CustomEvent(NOTE_SYNCED_EVENT, { detail: { slug: op.slug, path: op.path, sha } }));
+    return done;
   }
 
   /**

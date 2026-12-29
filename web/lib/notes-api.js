@@ -8,7 +8,7 @@
  * `currentSha`.
  */
 
-import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
+import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled, OFFLINE_CACHE_HEADER, OFFLINE_CACHE_HEADER_VALUE } from './offline.js';
 import { observeResponse } from './offline-policy.js';
 import {
   queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft, getLocalCopy, rememberTree, readLocalTree, holdsDeviceImage, notifyImageHeld,
@@ -355,7 +355,10 @@ export async function getSource(slug, path, f = globalThis.fetch, { preferLocal 
   const header = (name) => r.headers?.get?.(name) || '';
   const sha = header('ETag').replace(/^W\//, '').replace(/"/g, '') || null;
   const modified = Date.parse(header('Last-Modified')) || null;
-  return { text: await r.text(), sha, modified };
+  const text = await r.text();
+  // The service worker answers from its offline copy when its own fetch failed: old text, old sha.
+  if (header(OFFLINE_CACHE_HEADER) === OFFLINE_CACHE_HEADER_VALUE) return { text, sha, modified, cached: true };
+  return { text, sha, modified };
 }
 
 // Headers of a note save, shared by the online path and the replay of a
@@ -1050,6 +1053,14 @@ export function getNoteAt(slug, path, hash, f) {
   q.set('path', path);
   q.set('hash', hash);
   return request('GET', `/n/${enc(slug)}/note/at?${q}`, {}, f);
+}
+
+/**
+ * Ask the server to commit what is pending now, so History shows a save made
+ * by the user (Done, a restored version) at once instead of after the window.
+ */
+export function flushGit(slug, f) {
+  return request('POST', `/n/${enc(slug)}/git/flush`, { headers: JSON_TYPE }, f);
 }
 
 /** Get diff between two commits for a note. */

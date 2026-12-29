@@ -601,11 +601,24 @@ restart is skipped if the buffer can't be read or a newer write came. Known
 limit: the restart resets Vim's mode, cursor and undo history, and keys typed
 during Vim's boot are lost.
 
+In the plain editor an autosave or save never writes the header stamp
+(`updated`, `id`, `created`) into the text box (#389): the file gets it, the
+box keeps the header it had, so Undo and Redo only ever step through what was
+typed (one Undo after an autosave removes the typed text, caret and scroll stay).
+The next save stamps the header again from the note's known values. Changes to
+the body that a save makes (table alignment, trailing spaces, a synced title)
+are still written into the box. A note opened without a header keeps showing
+none until it is reopened.
+
 ## Note history
 
 **History** in the note bar opens the History window: the commits of the open
 note, newest first, with the change each one made. A change shows up after the
-next git flush, about 60 s after the save.
+next git flush. Restore this version and Done ask the server to flush at once,
+so those changes show up right away; other saves (autosave, bulk operations)
+still wait for the batching window of about 60 s. A commit's subject names the
+action and path (`noteroot: write h.md`), with the user name before the action
+when the notebook has sign-in.
 
 - **Restore this version** puts the old text back by saving it as a **new**
   revision. History is append-only: the version you replaced stays in the list,

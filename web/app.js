@@ -42,6 +42,8 @@ import {
   yamlString,
 } from '/lib/frontmatter.js';
 import { formatPipeTables } from '/lib/tables.js';
+import { planBufferSync } from '/lib/header-sync.js';
+import { loadTextareaText } from '/lib/textarea-load.js';
 import { coalesceFrame } from '/lib/frame.js';
 import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
 import { installBlockedImageMarker } from '/lib/blocked-images.js';
@@ -101,7 +103,8 @@ import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { startSessionSync } from '/lib/session-sync.js';
-import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT } from '/lib/sync-engine.js';
+import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT, NOTE_SYNCED_EVENT, REPLAY_FINISHED_EVENT } from '/lib/sync-engine.js';
+import { acceptSyncedSha, adoptedBaseAfterRefusal, whenEventOrTimeout } from '/lib/replay-follow.js';
 import { createConflictApi } from '/lib/conflicts.js';
 import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
 import { createSyncPanel } from '/lib/sync-panel.js';
@@ -3569,6 +3572,7 @@ $("history-restore")?.addEventListener("click", async () => {
     ]);
     if (text === src.text) { toast("That is already the current version."); return; }
     await notesApi.saveNote(slug, path, text, { baseSha: src.sha, queueOffline: false });
+    await commitNow();
     toast(`Restored ${c.shortHash} as a new revision.`);
     closeHistoryWindow();
     if (current === path) await openNote(path);
@@ -4134,7 +4138,7 @@ async function refreshViewStatus() {
 
 // --- editor session (plain text + Vim) ---
 
-let editing = null; // {path, mode, editor, baseSha, lastSaved, dirty, noteId, created, updated, saveTimer, lockTimer}
+let editing = null; // {path, mode, editor, baseSha, lastSaved, lastSavedRaw, dirty, noteId, created, updated, saveTimer, lockTimer}
 let tabId = null;
 let currentEditorMode = null; // 'vim' | 'textarea'
 let saveChain = Promise.resolve();
@@ -4177,13 +4181,13 @@ async function writePad() {
 }
 
 async function writePadNow() {
-  const { path, baseSha, lastSaved } = editing;
+  const { path, baseSha } = editing;
   const content = editing.mode === "vim" && editing.editor
     ? editing.editor.content
     : $("editbody").value;
   // Nothing unsaved (a page hide after a save): a pad would come back as an
   // unsynced local copy on the next start (#342).
-  if (content === lastSaved) {
+  if (isSavedText(editing, content)) {
     clearPad(path);
     return;
   }
@@ -4199,6 +4203,18 @@ async function writePadNow() {
   // Sealed with the device key since #357, which takes a moment: a clear in
   // between wins (the store drops the write).
   await padStore.write(padKey(path), { baseSha, content });
+}
+
+// Saved text as the editor shows it: the plain editor keeps its old header
+// (the restamp is not written into the textarea, #389), so the buffer equals
+// what was sent, or the raw text that was sent before the header was stamped.
+function isSavedText(ed, content) {
+  return content === ed.lastSaved || (typeof ed.lastSavedRaw === "string" && content === ed.lastSavedRaw);
+}
+
+function markSaved(ed, sent, raw = sent) {
+  ed.lastSaved = sent;
+  ed.lastSavedRaw = raw;
 }
 
 function clearPad(path) {
@@ -4394,7 +4410,7 @@ function openTextareaEditor(content, { draft = true } = {}) {
   updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
   applyEditorPrefs();
   if (draft) offerDraft(content, (text) => {
-    $("editbody").value = text;
+    loadTextareaText($("editbody"), text);
     updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
   });
   updateEditorStatus();
@@ -4491,7 +4507,7 @@ async function switchEditorMode() {
       if (editing !== ed) return;
       ed.editor?.focus();
     }
-    if (content !== ed.lastSaved) markDirty();
+    if (!isSavedText(ed, content)) markDirty();
   } finally {
     switchingEditor = false;
     syncModeSwitch();
@@ -4571,7 +4587,7 @@ async function flushEditor(checkRename = false) {
     await writePad();
     return false;
   }
-  if (content === editing.lastSaved) {
+  if (isSavedText(editing, content)) {
     clearPad(editing.path);
     return true;
   }
@@ -4801,12 +4817,15 @@ async function renameOpenNote(ed, renamePath) {
   toast(`Renamed to “${ed.path}”.`);
 }
 
+// Longest a refused save waits for a running replay before it is shown as a conflict (#393).
+const REPLAY_WAIT_MS = 15000;
+
 async function saveNoteContent(content, manual, checkRename = manual) {
   const ed = editing;
   if (!ed) return false;
   if (ed.scratch) return Boolean(await saveScratch(content));
   clearTimeout(ed.saveTimer);
-  if (content === ed.lastSaved) {
+  if (isSavedText(ed, content)) {
     if (manual) setSaveState("No changes.", "");
     return true;
   }
@@ -4839,15 +4858,34 @@ async function saveNoteContent(content, manual, checkRename = manual) {
     const trimmed = trimTrailingSpaces(sent);
     if (trimmed.changed) { sent = trimmed.content; fixed = true; }
   }
-  if (fixed) await applyFixedContent(ed, sent);
+  const raw = fixed ? await applyFixedContent(ed, sent) : sent;
+  let usedBase = ed.baseSha;
   try {
-    const res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: ed.baseSha });
+    let res;
+    try {
+      res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: usedBase });
+    } catch (e) {
+      if (e.status !== 412) throw e;
+      // Typed while a queued edit of this note was being replayed (#393): the refusal is that
+      // replay's doing. Retry once on the version it produced; another writer's never is.
+      const adopted = await adoptedBaseAfterRefusal({
+        sentBase: usedBase,
+        getBase: () => (editing === ed ? ed.baseSha : null),
+        getAdopted: () => ed.syncedSha,
+        isReplaying: () => syncEngine.isReplaying(),
+        whenReplayEnds: () => whenEventOrTimeout(window, REPLAY_FINISHED_EVENT, REPLAY_WAIT_MS),
+      });
+      if (!adopted) throw e;
+      console.info("[sync] a save refused during a replay is retried on the replayed version");
+      usedBase = adopted;
+      res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: usedBase });
+    }
     if (editing !== ed) return true;
     if (res.queued) {
       // Kept on this device and queued (#151): not a failure and not a
       // conflict. baseSha stays what the edit started from, so the queued
       // update and any further offline save keep guarding the same version.
-      ed.lastSaved = sent;
+      markSaved(ed, sent, raw);
       ed.dirty = false;
       clearPad(ed.path);
       setSaveState(SAVED_OFFLINE_TEXT, "queued");
@@ -4857,12 +4895,15 @@ async function saveNoteContent(content, manual, checkRename = manual) {
     }
     ed.baseSha = res.sha;
     ed.noteId = res.id || norm.id || ed.noteId;
-    ed.lastSaved = sent;
+    markSaved(ed, sent, raw);
     const meta = readFrontmatter(sent);
     ed.created = meta.created || ed.created;
     ed.updated = meta.updated || ed.updated;
     ed.dirty = false;
     clearPad(ed.path);
+    // A conflict banner left from a refusal this replayed version explains goes away; one
+    // from a save on any other base is the user's to resolve.
+    if (ed.conflictShown && usedBase === ed.syncedSha) { setBanner(""); ed.conflictShown = false; }
     setSaveState("Saved.", "ok");
     updateEditorStatus();
     setTimeout(() => refreshPluginPanels(slug), 900);
@@ -4873,7 +4914,7 @@ async function saveNoteContent(content, manual, checkRename = manual) {
   } catch (e) {
     if (e.status === 412) {
       setSaveState("Changed elsewhere", "error");
-      conflictBanner(sent);
+      conflictBanner(sent, raw);
     } else {
       setSaveState(`Save failed: ${e.message}`, "error");
       await writePad();
@@ -4884,8 +4925,11 @@ async function saveNoteContent(content, manual, checkRename = manual) {
   }
 }
 
-// Put the header fix into the live buffer without moving the caret, so
-// the editor and the file agree and the next save keeps the id.
+// Put the save's fixes into the live buffer without moving the caret, so
+// the editor and the file agree. Returns the buffer text the save stands for
+// (what `lastSavedRaw` holds). The plain editor never gets the header stamp
+// itself (see lib/header-sync.js): the next save derives it again from
+// ed.noteId / created / updated, and the native undo stack stays the user's.
 async function applyFixedContent(ed, sent) {
   if (ed.mode === "vim" && ed.editor) {
     try {
@@ -4897,19 +4941,20 @@ async function applyFixedContent(ed, sent) {
       // is reopened — worth knowing why if that's reported as a bug.
       console.warn("[vim] could not sync the fixed header into the live buffer", e);
     }
-    return;
+    return sent;
   }
   const ta = $("editbody");
-  const range = changedRange(ta.value, sent);
+  const { range, raw } = planBufferSync(ta.value, sent);
   if (range) {
     replaceKeepingUndo(ta, range);
     updateEditorStatus();
   }
+  return raw;
 }
 
-// setRangeText wipes the textarea's undo stack, and every save restamps the
-// header, so autosave left Undo/Redo with nothing to undo. An execCommand
-// edit is a normal edit and stays undoable; the caret is put back by hand.
+// setRangeText wipes the textarea's undo stack, so a body fix (table
+// alignment, trailing spaces, a synced title) goes in through execCommand: a
+// normal edit that stays undoable. The caret is put back by hand.
 let programmaticEdit = false;
 function replaceKeepingUndo(ta, { start, end, text }) {
   const selStart = ta.selectionStart;
@@ -4936,7 +4981,8 @@ function replaceKeepingUndo(ta, { start, end, text }) {
   ta.scrollTop = top;
 }
 
-function conflictBanner(mine) {
+function conflictBanner(mine, raw = mine) {
+  if (editing) editing.conflictShown = true;
   setBanner(`<div class="warn">Changed on the server.` +
     ` <button class="btn" id="cfreload">Reload (lose mine)</button>` +
     ` <button class="btn" id="cfforce">Keep mine</button></div>`);
@@ -4947,18 +4993,26 @@ function conflictBanner(mine) {
     try {
       const src = await notesApi.getSource(slug, ed.path, undefined, { preferLocal: false });
       if (editing !== ed) return;
+      // A kept or service-worker copy is the text from before the conflict: loading it would show
+      // old text at the old version and drop the banner. Only the server's own answer counts.
+      if (src.cached || src.local) {
+        console.warn("[conflict] Reload got a saved copy, not the server's text; nothing changed");
+        setSaveState("Reload failed: the server cannot be reached", "error");
+        return;
+      }
       await notesApi.discardLocalDraft(slug, ed.path);
       ed.baseSha = src.sha;
-      ed.lastSaved = src.text;
+      markSaved(ed, src.text);
       const meta = readFrontmatter(src.text);
       ed.noteId = meta.id || ed.noteId;
       ed.created = meta.created || ed.created;
       ed.updated = meta.updated || ed.updated;
       ed.dirty = false;
       if (ed.mode === "vim" && ed.editor) await ed.editor.replace(src.text);
-      else { $("editbody").value = src.text; updateLineGutter($("editbody"), $("editgutter"), $("editmirror")); updateEditorStatus(); }
+      else { loadTextareaText($("editbody"), src.text); updateLineGutter($("editbody"), $("editgutter"), $("editmirror")); updateEditorStatus(); }
       clearPad(ed.path);
       setBanner("");
+      ed.conflictShown = false;
       setSaveState("", "");
     } catch (e) {
       setSaveState(`Reload failed: ${e.message}`, "error");
@@ -4973,10 +5027,11 @@ function conflictBanner(mine) {
       if (editing !== ed) return;
       ed.baseSha = res.sha;
       ed.noteId = res.id || ed.noteId;
-      ed.lastSaved = mine;
+      markSaved(ed, mine, raw);
       ed.dirty = false;
       clearPad(ed.path);
       setBanner("");
+      ed.conflictShown = false;
       setSaveState("Saved.", "ok");
       scheduleTags();
     } catch (e) {
@@ -5344,6 +5399,20 @@ async function queueOfflineImage(file) {
   }
 }
 
+// A queued edit of the open note reached the server (#393): the editor saves on top of that
+// version now. Left at the version the offline edit started from, the next autosave would be
+// refused as "Changed elsewhere" and what was typed after the reconnect would never be sent.
+window.addEventListener(NOTE_SYNCED_EVENT, (e) => {
+  const { slug: where, path } = e.detail || {};
+  const sha = acceptSyncedSha(e.detail?.sha);
+  const ed = editing;
+  if (!ed || ed.scratch || where !== slug || path !== ed.path || !sha) return;
+  ed.baseSha = sha;
+  ed.syncedSha = sha;
+  if (lastNote && lastNote.path === path) lastNote.sha = sha;
+  console.info("[sync] the open note follows its replayed version");
+});
+
 // The upload of a queued image finished: its placeholders became real links in the stored
 // copies; the open editor follows so the next autosave cannot bring the placeholder back.
 window.addEventListener(ATTACHMENT_RESOLVED_EVENT, async (e) => {
@@ -5351,6 +5420,7 @@ window.addEventListener(ATTACHMENT_RESOLVED_EVENT, async (e) => {
   const ed = editing;
   if (!ed || where !== slug) return;
   if (typeof ed.lastSaved === "string") ed.lastSaved = resolveTokens(ed.lastSaved, slug, [sha]);
+  if (typeof ed.lastSavedRaw === "string") ed.lastSavedRaw = resolveTokens(ed.lastSavedRaw, slug, [sha]);
   try {
     await followResolved({ mode: ed.mode, textarea: $("editbody"), editor: ed.editor, slug, sha });
   } catch (err) {
@@ -5829,6 +5899,20 @@ $("edit-pastebtn")?.addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
+/**
+ * Ask the server to commit the pending save now, so History shows it at once
+ * instead of after the autocommit window (#390). Best effort: the save is
+ * already safe, the commit follows within the window if this fails.
+ */
+async function commitNow() {
+  if (!slug) return;
+  try {
+    await notesApi.flushGit(slug);
+  } catch (e) {
+    console.warn("[git-flush]", e);
+  }
+}
+
 /** Save the open editor and return to the rendered note. */
 async function saveAndCloseEditor() {
   // Path is read after the flush, not before: a confirmed rename
@@ -5844,6 +5928,7 @@ async function saveAndCloseEditor() {
   scratchSavedPath = null;
   const path = saved || (editing && editing.path);
   await closeEditor();
+  void commitNow(); // not awaited: Done must not wait for git
   if (path && slug) await openNote(path, null);
 }
 

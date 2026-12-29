@@ -405,8 +405,11 @@ func TestGitAutocommit_endToEnd(t *testing.T) {
 		t.Fatalf("git log: %v\n%s", err, out)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) != 1 || !strings.HasPrefix(lines[0], "noteroot: unknown write gone.md") {
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "noteroot: write gone.md [+1 more]") {
 		t.Fatalf("log = %q, want one coalesced commit", out)
+	}
+	if strings.Contains(lines[0], "unknown") {
+		t.Fatalf("subject names a made-up actor: %q", lines[0])
 	}
 }
 

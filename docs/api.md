@@ -567,7 +567,17 @@ ERROR an index failure; paths, titles and quotes are never logged.
 ## Note history (browser API)
 
 Three read routes show the git history of one note. A note's commits appear after
-the next git flush, about 60 s after a write.
+the next git flush, about 60 s after a write unless the client asks for it
+sooner with `POST /n/{slug}/git/flush` (below). Commit subjects read
+`noteroot: [<actor>] <action> <path>` (actions write, create, move, delete,
+restore, import); the actor is omitted when there is no sign-in.
+
+`POST /n/{slug}/git/flush` (CSRF-checked, same auth as other writes) commits
+what is pending now and answers `204`; `404` for an unknown notebook. It only
+brings a coming commit forward: a clean tree makes no commit, bulk operations
+keep batching, and a repository held back while its history is restored from
+the store stays held. A git failure is logged and the marks stay queued.
+The web client calls it after Restore this version and after Done.
 
 - `GET note/history?path=&limit=&before=` lists the commits of the note, newest
   first. `before=<hash>` pages toward **older** commits: it returns the commits

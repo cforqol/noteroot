@@ -260,6 +260,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/note/history", nbAuth(s.noteHistory))
 	mux.Handle("GET /n/{slug}/note/diff", nbAuth(s.noteDiff))
 	mux.Handle("GET /n/{slug}/note/at", nbAuth(s.noteAt))
+	mux.Handle("POST /n/{slug}/git/flush", nbMutating(s.gitFlush))
 	mux.Handle("GET /n/{slug}/tags", nbAuth(s.listTags))
 	mux.Handle("GET /n/{slug}/duplicates", nbAuth(s.listDuplicates))
 	mux.Handle("GET /n/{slug}/comments", nbAuth(s.listComments))
@@ -718,6 +719,30 @@ func (s *Server) markGitDirty(nb *notebooks.Notebook, op git.Op) {
 		s.git[nb.Manifest.Slug] = f
 	}
 	f.MarkDirty(op)
+}
+
+// gitFlush handles POST /n/{slug}/git/flush: commit what is pending now
+// instead of at the end of the window. The editor calls it after a user
+// save (Done, a restored version) so History shows the change at once. It
+// only brings forward a commit that was coming anyway: bulk operations still
+// batch, the gate still holds a repository waiting for its history, and a
+// clean tree makes no commit. Always 204 for a known notebook; a git failure
+// is logged and the marks stay queued for the next window.
+func (s *Server) gitFlush(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	if _, ok := s.reg.Get(slug); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return
+	}
+	s.gitMu.Lock()
+	f := s.git[slug]
+	s.gitMu.Unlock()
+	if f != nil {
+		if err := f.Flush(); err != nil {
+			s.log.WarnContext(r.Context(), "git flush on demand failed", "notebook", slug, "err", err)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) flushGit() {

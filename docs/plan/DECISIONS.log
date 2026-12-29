@@ -64,3 +64,8 @@
 2026-12-29T02:58:11Z closed #383 citation click scrolls to and highlights cited lines in the local draft view; frontmatter lines fall back to nearest line; accepted Low: app.js draft+cited wiring untested; security APPROVED, QA PASS
 2026-12-29T03:57:39Z release 0.9.0 tagged on d94e361, PR 384, milestone closed; #361 #42 #237 #365 #366 #347 moved to 0.10.0 (AI provider skipped by owner)
 2026-12-29T08:13:00Z closed #385 release health check 0.9.0, clean; #386 #387 #388 filed+closed for fixes 219ef89 d501813 (GitLab MCP broken, GitHub only)
+2026-12-29T09:10:01Z release 0.10.0 tagged on 810338a (merge commit of 7615bac), PR 391, milestone closed, branch deleted; #42 #237 #347 #361 #365 #366 moved to 0.11.0, #389 #390 filed; GitLab MCP broken, GitHub via gh/git
+2026-12-29T10:40:35Z closed #390 flush route + commit subject, security APPROVED, QA PASS
+2026-12-29T12:19:05Z closed #389 undo after autosave: tracker approach failed QA r1 (2 High), replaced by header-only-diff no-write; security r2 APPROVED, QA r2 PASS; filed offline reconnect probe; #392 health check clean, closed
+2026-12-29T14:06:00Z closed #393 offline replay left editor on the old baseSha (data-loss path): fixed b97999a bd912b9, QA r1 FAIL (Medium) then r2 PASS, security r2 APPROVED; filed Reload header bug
+2026-12-29T17:06:29Z closed #394 conflict Reload; QA r1 FAIL then r2 PASS, security APPROVED; Lows filed

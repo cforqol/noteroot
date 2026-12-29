@@ -251,3 +251,21 @@ func TestFlush_messageWithoutPath(t *testing.T) {
 	}
 	_ = f.Close()
 }
+
+func TestCommitMessage_namesActionAndPathWithoutActor(t *testing.T) {
+	cases := []struct {
+		name string
+		ops  []Op
+		want string
+	}{
+		{"no actor", []Op{{Action: "write", Path: "h.md"}}, "noteroot: write h.md"},
+		{"no actor coalesced", []Op{{Action: "write", Path: "h.md"}, {Action: "write", Path: "i.md"}}, "noteroot: write h.md [+1 more]"},
+		{"actor", []Op{{Action: "restore", Path: "h.md", Actor: "alice"}}, "noteroot: alice restore h.md"},
+		{"no path", []Op{{Action: "import", Actor: "alice"}}, "noteroot: alice import"},
+	}
+	for _, c := range cases {
+		if got := commitMessage(c.ops); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

@@ -191,6 +191,8 @@ async function fakeFetch(url, init = {}) {
     }
     case 'GET /n/nb/note/history':
       return respond(200, { commits: HISTORY_COMMITS, hasMore: false });
+    case 'GET /n/nb/note/at':
+      return respond(200, { text: `restored ${u.searchParams.get('hash')}\n` });
     case 'GET /n/nb/note/diff': {
       const ms = diffDelays.shift() || 0;
       if (ms) await sleep(ms);
@@ -349,6 +351,19 @@ describe('status bar', () => {
     expect($('sb-pos').textContent).toBe('1:1');
     expect($('sb-selected').textContent).toBe('0');
     expect($('sb-size').textContent).toBe('23 B');
+  });
+
+  test('Done saves, then asks the server to commit it at once (#390)', async () => {
+    requests.length = 0;
+    const ta = $('editbody');
+    ta.value = `${ta.value}\nmore`;
+    ta.dispatchEvent(new Event('input'));
+    $('closebtn').click();
+    await until(() => $('editor').hidden, 'editor closed');
+    await until(() => requests.includes('POST /n/nb/git/flush'), 'flush requested');
+    const put = requests.findIndex((r) => r.startsWith('PUT /n/nb/note'));
+    expect(put).toBeGreaterThan(-1);
+    expect(requests.indexOf('POST /n/nb/git/flush')).toBeGreaterThan(put);
   });
 
   test('closing the editor returns to Read mode', async () => {
@@ -2024,6 +2039,20 @@ describe('history window', () => {
 
     $('history-close').click();
     expect($('history-modal').hidden).toBe(true);
+  });
+
+  test('Restore this version asks the server to commit it at once (#390)', async () => {
+    await openHistory();
+    qa('#history-list .history-item')[1].click();
+    await until(() => diffText().includes('showing h2'), 'middle diff');
+    requests.length = 0;
+    $('history-restore').click();
+    await until(() => $('history-modal').hidden, 'window closed after restore');
+    expect(notes.get('welcome.md')).toContain('restored h2');
+    const put = requests.findIndex((r) => r.startsWith('PUT /n/nb/note'));
+    const flush = requests.indexOf('POST /n/nb/git/flush');
+    expect(put).toBeGreaterThan(-1);
+    expect(flush).toBeGreaterThan(put);
   });
 
   test('a slow diff for an older click never overwrites a newer one', async () => {

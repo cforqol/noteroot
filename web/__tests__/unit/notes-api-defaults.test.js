@@ -7,7 +7,7 @@ import {
   setFolderPref, putSidebarHidden, restoreTrashFolder, exportSelection,
   exportNotebookReady, uploadImportArchive, completeImportJob,
   importNotebookResumable, importForeignArchive,
-  lockStatus, unlock, relock, getHistory,
+  lockStatus, unlock, relock, getHistory, flushGit,
 } from '../../lib/notes-api.js';
 import { setOnline } from '../../lib/offline.js';
 
@@ -183,4 +183,11 @@ describe('getHistory', () => {
     await getHistory('nb', 'a.md', { limit: 10, before: 'abc123' }, f);
     expect(f.calls[0].url).toBe('/n/nb/note/history?path=a.md&limit=10&before=abc123');
   });
+});
+
+test('flushGit posts to the notebook flush route and tolerates the empty 204 body', async () => {
+  const f = mockFetch([reply(204, undefined)]);
+  await expect(flushGit('nb x', f)).resolves.toEqual({});
+  expect(f.calls[0].url).toBe('/n/nb%20x/git/flush');
+  expect(f.calls[0].init.method).toBe('POST');
 });
