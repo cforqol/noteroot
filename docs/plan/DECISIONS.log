@@ -66,3 +66,4 @@
 2026-12-29T08:13:00Z closed #385 release health check 0.9.0, clean; #386 #387 #388 filed+closed for fixes 219ef89 d501813 (GitLab MCP broken, GitHub only)
 2026-12-29T09:10:01Z release 0.10.0 tagged on 810338a (merge commit of 7615bac), PR 391, milestone closed, branch deleted; #42 #237 #347 #361 #365 #366 moved to 0.11.0, #389 #390 filed; GitLab MCP broken, GitHub via gh/git
 2026-12-29T10:40:35Z closed #390 flush route + commit subject, security APPROVED, QA PASS
+2026-12-29T12:19:05Z closed #389 undo after autosave: tracker approach failed QA r1 (2 High), replaced by header-only-diff no-write; security r2 APPROVED, QA r2 PASS; filed offline reconnect probe; #392 health check clean, closed
