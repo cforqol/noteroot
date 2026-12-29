@@ -153,6 +153,25 @@ test('sources appear before the first token; a citation opens the note', async (
   await expect(page.locator('#note .cite-hit').first()).toBeVisible();
 });
 
+test('a citation of a note open in the textarea editor selects the cited lines (#380)', async ({ page }) => {
+  await openApp(page, `http://127.0.0.1:${PORT}`);
+  await page.locator('#tree [data-path="a.md"]').click();
+  await expect(page.locator('#note')).toContainText('zebrafish lives here');
+  await page.click('#editbtn');
+  await expect(page.locator('#editbody')).toBeVisible();
+  await page.fill('.ai-form input', 'where do zebrafish live?');
+  await page.click('.ai-form button[type=submit]');
+  await page.click('.ai-citations button');
+  // the citation names file lines 4-6, the editor holds the whole file
+  await expect(page.locator('#editbody')).toBeFocused();
+  const [picked, want] = await page.$eval('#editbody', (t) => [
+    t.value.slice(t.selectionStart, t.selectionEnd),
+    t.value.split('\n').slice(3, 6).join('\n'),
+  ]);
+  expect(want.length).toBeGreaterThan(0);
+  expect(picked).toBe(want);
+});
+
 test('save to note: preview, name clash banner, then saved with Open', async ({ page }) => {
   await openApp(page, `http://127.0.0.1:${PORT}`);
   await page.fill('.ai-form input', 'where do zebrafish live?');

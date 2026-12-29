@@ -506,6 +506,18 @@ export class VimEditor {
     this.vim?.focus();
   }
 
+  /** Put the cursor on 1-based line `n` (a citation of the assistant, #380). False when Vim is not running. */
+  async gotoLine(n) {
+    if (!this.running || !this.vim || !Number.isSafeInteger(n) || n < 1 || n > 10_000_000) return false;
+    try {
+      await this.vim.cmdline(String(n));
+      this.vim.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** End the session: quit Vim and hide the editor. Idempotent. */
   close() {
     if (this.closed) return;

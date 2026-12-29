@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { frontmatterLines, blocksForLines, scrollToLines } from '../../lib/line-scroll.js';
+import { frontmatterLines, blocksForLines, scrollToLines, lineRange, focusTextareaLines, revealBlock, nearestBlock } from '../../lib/line-scroll.js';
 
 const FM = '---\nid: A\ntags: [x]\n---\n';
 const html = (items) => {
@@ -73,8 +73,79 @@ describe('scrollToLines', () => {
     const c = html('<p data-sl="0-0">a</p><p data-sl="2-2">b</p>');
     const win = { setTimeout: jest.fn() };
     scrollToLines(c, 'a\n\nb\n', 1, 1, { win });
-    expect(scrollToLines(c, 'a\n\nb\n', 99, 99, { win })).toBe(0);
+    // past the end: the closest block (the last one) is used
+    expect(scrollToLines(c, 'a\n\nb\n', 99, 99, { win })).toBe(1);
+    expect(c.querySelector('.cite-hit').textContent).toBe('b');
+    expect(scrollToLines(c, 'a\n\nb\n', 0, 1, { win })).toBe(0);
     expect(c.querySelector('.cite-hit')).toBeNull();
     expect(scrollToLines(null, '', 1, 1, { win })).toBe(0);
+  });
+});
+
+describe('lineRange and focusTextareaLines', () => {
+  test('lineRange maps lines to offsets and clamps', () => {
+    const t = 'ab\ncd\nef';
+    expect(lineRange(t, 1, 1)).toEqual({ start: 0, end: 2 });
+    expect(lineRange(t, 2, 3)).toEqual({ start: 3, end: 8 });
+    expect(lineRange(t, 3, 9)).toEqual({ start: 6, end: 8 });
+    expect(lineRange(t, 4, 4)).toBeNull();
+    expect(lineRange(t, 0, 1)).toBeNull();
+    expect(lineRange(t, 2, 1)).toBeNull();
+    expect(lineRange(t, 1.5, 2)).toBeNull();
+  });
+
+  test('selects and scrolls the textarea', () => {
+    const ta = document.createElement('textarea');
+    ta.value = 'ab\ncd\nef\n';
+    ta.focus = jest.fn();
+    expect(focusTextareaLines(ta, 2, 2)).toBe(true);
+    expect(ta.focus).toHaveBeenCalled();
+    expect([ta.selectionStart, ta.selectionEnd]).toEqual([3, 5]);
+    expect(focusTextareaLines(ta, 50, 50)).toBe(false);
+    expect(focusTextareaLines(null, 1, 1)).toBe(false);
+  });
+});
+
+describe('unsafe numbers (#380)', () => {
+  test('1e21, NaN and Infinity never map to lines', () => {
+    for (const n of [1e21, NaN, Infinity]) {
+      expect(lineRange('a\nb', n, n)).toBeNull();
+      expect(nearestBlock(document.createElement('div'), '', n, n)).toBeNull();
+    }
+  });
+  test('revealBlock stops when a click does not unhide', () => {
+    const c = document.createElement('div');
+    c.innerHTML = '<h2 class="folded"><button class="fold-caret">x</button>T</h2><p class="fold-hidden">a</p>';
+    const click = jest.spyOn(c.querySelector('.fold-caret'), 'click');
+    revealBlock(c.querySelector('p'));
+    expect(click.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('folds and nearest block', () => {
+  test('a hit inside a folded section unfolds it', () => {
+    const c = document.createElement('div');
+    c.innerHTML = '<h2 class="folded" data-sl="0-0"><button class="fold-caret">x</button>T</h2><p class="fold-hidden" data-sl="2-2">a</p>';
+    const caret = c.querySelector('.fold-caret');
+    caret.addEventListener('click', () => c.querySelector('p').classList.remove('fold-hidden'));
+    c.querySelectorAll('[data-sl]').forEach((e) => { e.scrollIntoView = jest.fn(); });
+    expect(scrollToLines(c, '# T\n\na\n', 3, 3, { win: {} })).toBe(1);
+    expect(c.querySelector('p').classList.contains('fold-hidden')).toBe(false);
+  });
+
+  test('revealBlock gives up without a caret', () => {
+    const c = document.createElement('div');
+    c.innerHTML = '<p class="fold-hidden">a</p>';
+    revealBlock(c.firstChild);
+    expect(c.firstChild.classList.contains('fold-hidden')).toBe(true);
+  });
+
+  test('a citation into untagged code picks the nearest tagged block', () => {
+    const c = html('<p data-sl="0-0">a</p><p data-sl="9-9">z</p><p data-sl="x">q</p>');
+    expect(nearestBlock(c, '', 5, 5).textContent).toBe('a');
+    expect(nearestBlock(c, '', 10, 10).textContent).toBe('z');
+    expect(nearestBlock(c, '', 8, 9).textContent).toBe('z');
+    expect(nearestBlock(null, '', 1, 1)).toBeNull();
+    expect(nearestBlock(c, '', 0, 1)).toBeNull();
   });
 });

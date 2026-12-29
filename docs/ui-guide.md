@@ -234,13 +234,17 @@ tags rendered paragraphs, headings and list items with `data-sl="first-last"`
 subtracts the frontmatter's line count, finds the tagged blocks that overlap the
 cited lines (an outer block that only contains another hit is skipped), scrolls
 the first one to the centre and adds `cite-hit` to all of them for 4 s.
-Limits:
 
-- Code blocks and tables carry no `data-sl`, so a citation inside one opens the
-  note but does not scroll or highlight.
-- No scroll when the note is shown as a local draft, or when it is already open
-  in the editor (the click keeps you in the editor). Jumping in the edit view is
-  follow-up #380 (milestone 0.9.0).
+- Code blocks and tables carry no `data-sl`: a citation inside one scrolls to
+  and highlights the nearest tagged block instead.
+- A highlighted block inside a collapsed heading unfolds that section.
+- A citation of a note already open in the editor keeps you in the editor
+  (#380). In the textarea editor the cited lines are selected and scrolled into
+  view. In the Vim editor the cursor goes to the first cited line (as `:N`); the
+  number is capped at 10,000,000 and must be a safe integer.
+
+Remaining limit: no scroll when the note is shown as a local draft (follow-up
+#383, milestone 0.9.0).
 
 ### Save to note
 

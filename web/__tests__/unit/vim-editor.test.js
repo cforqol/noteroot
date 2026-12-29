@@ -105,3 +105,26 @@ describe('VimEditor refuses JavaScript requested by Vim', () => {
     expect(notifyEvalFuncError.mock.calls[0][2]).toBe(false);
   });
 });
+
+describe('VimEditor.gotoLine (#380)', () => {
+  test('sends the line as an ex command and focuses', async () => {
+    const ed = makeEditor();
+    ed.ready = true;
+    ed.vim = { cmdline: jest.fn(async () => {}), focus: jest.fn() };
+    expect(await ed.gotoLine(12)).toBe(true);
+    expect(ed.vim.cmdline).toHaveBeenCalledWith('12');
+    expect(ed.vim.focus).toHaveBeenCalled();
+  });
+
+  test('refuses bad lines, a stopped Vim and a rejected command', async () => {
+    const ed = makeEditor();
+    expect(await ed.gotoLine(3)).toBe(false);
+    ed.ready = true;
+    ed.vim = { cmdline: jest.fn(async () => { throw new Error('no'); }), focus: jest.fn() };
+    expect(await ed.gotoLine(0)).toBe(false);
+    expect(await ed.gotoLine('3')).toBe(false);
+    for (const n of [1e21, NaN, Infinity, 10_000_001]) expect(await ed.gotoLine(n)).toBe(false);
+    expect(ed.vim.cmdline).not.toHaveBeenCalled();
+    expect(await ed.gotoLine(3)).toBe(false);
+  });
+});

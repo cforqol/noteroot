@@ -9,7 +9,7 @@ import {
   setEditorPreference,
 } from '/lib/vim-mode.js';
 import { fetchPanels, renderPanelChips } from '/lib/panels.js';
-import { scrollToLines } from '/lib/line-scroll.js';
+import { scrollToLines, focusTextareaLines } from '/lib/line-scroll.js';
 import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
 import { createSwUpdater } from '/lib/sw-update.js';
 import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins, stopUiPlugin } from '/lib/ui-plugins.js';
@@ -2411,7 +2411,14 @@ async function openNote(path, btn, cited = null) {
   if (!slug) return;
   autoscroll?.stop("note");
   // Picking the note you are editing keeps you in the editor.
-  if (editing && editing.path === path) return;
+  if (editing && editing.path === path) {
+    // A citation of the assistant puts the cursor on its lines (#380).
+    if (cited) {
+      if (editing.mode === "vim" && editing.editor) editing.editor.gotoLine(cited.from);
+      else if (editing.mode === "textarea") focusTextareaLines($("editbody"), cited.from, cited.to);
+    }
+    return;
+  }
   if (editing?.scratch && !(await flushEditor(true))) return; // Save cancelled: stay
   // Going anywhere else ends the editing session: save, then close it.
   // A session left running behind the reader still counted as "open
@@ -3840,7 +3847,7 @@ function refreshAiPanel() {
       container: $("ai-body"),
       getSlug: () => slug,
       getAnchor: () => ({ path: current || "", heading: "" }),
-      openNoteAt: (path, from, to) => openNote(path, null, Number.isInteger(from) && Number.isInteger(to) ? { from, to } : null),
+      openNoteAt: (path, from, to) => openNote(path, null, Number.isSafeInteger(from) && Number.isSafeInteger(to) ? { from, to } : null),
       reviewApi: {
         listTags: (s) => notesApi.listTags(s),
         getSource: (s, p) => notesApi.getSource(s, p, undefined, { preferLocal: false }),

@@ -536,8 +536,11 @@ webhook hints) and, since #241, serves the chat backend: `POST /chat`,
 `GET /chat/{run_id}/stream` (SSE `retrieval`, `token`, `citation`, `usage`,
 `done` or `error`) and `GET /runs`. The sidebar Assistant panel (#242) is
 hidden until the sidecar answers. Clicking a source or citation opens the note
-in the read view and highlights the cited lines for 4 s (#379; not in code
-blocks or tables, a local draft or the editor, see #380). **Save to note** (#243) writes an answer as a
+in the read view and highlights the cited lines for 4 s (#379). A citation into a code block or
+table highlights the nearest tagged block, a highlight inside a collapsed
+heading unfolds it, and a citation of a note already open in the editor selects
+the cited lines in the textarea or puts the Vim cursor on the first one (#380);
+remaining limit: a local draft is not scrolled (#383). **Save to note** (#243) writes an answer as a
 note under `ai/` (create-only, tagged `ai-unreviewed`, with provenance
 frontmatter); the panel previews it first, with a **Confidence** label
 (`grounded`, `partial` or `speculative`) that the sidecar computes itself from
