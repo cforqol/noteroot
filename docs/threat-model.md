@@ -718,6 +718,20 @@ Residuals of the #359 security review (Low, accepted): emptying a sealed noteboo
 
 During a scoped move (#360) only writes about a notebook in scope are paused; writes that name no notebook (creating a notebook, the sidebar and S3 probe endpoints, the Karakeep and Slink handlers) stay open, as they touch none of the notebooks being copied. A move of every notebook with no per-notebook modes is the whole-server move and pauses every write as before.
 
+## Note history, diff and versions (#388)
+
+`GET note/history`, `note/diff` and `note/at` read git. Decisions:
+
+- `history` and `diff` call `lockGuardTree` after `lockGuard`, so a path under a
+  closed folder lock is refused like any other read of it.
+- `note/at` reads through `git.ShowFile`, which uses `cat-file` on `<hash>:<path>`
+  and answers only a blob: a folder (a path ending in `/`, or a tree) is refused,
+  because `git show` of a tree lists its entries. Blobs over 8 MiB are refused.
+  The path read is the canonical one the lock decided on.
+- `from` of `diff` may be `<hash>^`; the hash part must still be a full commit
+  hash (`isGitHash`), so no value that starts with `-` reaches git.
+- `diff` and `at` answer `409` for an encrypted notebook.
+
 ## Boot guard (self-repair of the service worker)
 
 `lib/boot-guard.js` is a classic script that the service worker never serves or caches. After a load failure of an app script, or 20 seconds without `booted()`, or on `?nr-reset=1`, it unregisters the origin's service workers, deletes caches named `noteroot-static-*` (on `?nr-reset=1` also `noteroot-offline-*`) and reloads (at most 2 attempts per 10 minutes, counted in sessionStorage, then a plain text note). It never touches IndexedDB, localStorage or cookies, so drafts, the outbox and the device key stay. Offline it does nothing. Worst case for an attacker who can make a script fail to load: the app files are downloaded again; the sealed offline note copies survive an automatic repair (they cannot be rebuilt while the server is unreachable) and are cleared only by the manual `?nr-reset=1` while the browser is online, which refetches them. While the browser is offline the manual reset clears only the app files and keeps the sealed offline copies, so a link from another site that carries the parameter cannot wipe the offline copies of a user with no connection. There is no loss of unsynced work and no new network request.

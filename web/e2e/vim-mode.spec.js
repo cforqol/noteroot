@@ -428,3 +428,40 @@ test.describe('Vim text typed after :w survives the header fix (#287)', () => {
     });
   }
 });
+
+test.describe('Vim Escape after an autosave pause in Insert mode', () => {
+  test('Esc leaves Insert mode and the text is saved afterwards', async ({ page }) => {
+    await fetch(`${BASE}/n/e2enote/note?path=esc.md`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: 'Esc body.\n',
+    });
+    await page.addInitScript(() => localStorage.setItem('nr.autosave', '1000'));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(BASE);
+    await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
+    await page.selectOption('#notebooks', 'e2enote');
+    await page.waitForSelector('.node');
+    await page.click('.node[data-path="esc.md"]');
+    await page.click('#editbtn');
+    await expect(page.locator('#vim-container')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type('Goinsert-one');
+    await page.waitForTimeout(2500); // longer than the autosave delay, still in Insert
+    await page.keyboard.type(' more');
+    await page.keyboard.press('Escape');
+    // Normal mode: "x" deletes a character instead of typing one
+    await page.keyboard.type('x');
+    await expect(page.locator('#savestate')).toContainText('Saved', { timeout: 15000 });
+    await page.waitForTimeout(3500);
+    await expect(page.locator('#vim-loading')).toBeHidden({ timeout: 30000 });
+    await page.locator('#vim-input').focus();
+    await page.keyboard.type(':wq');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#editor')).toBeHidden({ timeout: 15000 });
+    const text = await (await fetch(`${BASE}/n/e2enote/raw?path=esc.md`)).text();
+    expect(text).toContain('insert-one mor');
+    expect(text).not.toContain('insert-one more');
+  });
+});

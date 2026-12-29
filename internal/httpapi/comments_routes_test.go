@@ -23,6 +23,7 @@ var commentChecked = map[string][3]string{
 	"raw":             {"raw", "raw", "commentGuard("},
 	"noteHistory":     {"noteHistory", "noteHistory", "commentGuard("},
 	"noteDiff":        {"noteDiff", "noteDiff", "commentGuard("},
+	"noteAt":          {"noteAt", "noteAt", "commentGuard("},
 	"listComments":    {"listComments", "listComments", "commentHidden("},
 	"search":          {"search", "runSearch", "commentHidden("},
 	"collectionNotes": {"collectionNotes", "runSearch", "commentHidden("},

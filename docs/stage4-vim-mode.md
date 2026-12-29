@@ -379,6 +379,13 @@ Vim's swap file mechanism works within the WASI in-memory filesystem (`/tmp/`). 
 - **Clean exit** → swap deleted by Vim
 - **Crash** → swap persists in WASI FS until iframe reload (then lost)
 
+**Insert mode and dirty marking (#387)**: edits in Vim mark the note dirty (the
+`vim:dirty` hint listens in the capture phase, so it fires in real Vim). Autosave
+reads the Vim buffer synchronously, which would disturb Insert mode, so
+`VimEditor` skips that read while Vim is likely in Insert mode; autosave runs
+after `Esc`. Covered by `web/__tests__/integration/vim-editor.test.js` and the
+Esc-after-pause case in `web/e2e/vim-mode.spec.js`.
+
 **Note**: WASI FS is ephemeral per iframe instance. Swap files do NOT persist across app reloads; draft autosave (above) is the durable recovery mechanism.
 
 Rationale: Vim's swap is for within-session recovery (e.g., undo after a typo). Drafts handle cross-session recovery (browser crash, accidental close).

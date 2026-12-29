@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"noteroot/internal/crypt"
@@ -483,7 +484,7 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
+	if !s.lockGuard(w, r, slug, path) || !s.lockGuardTree(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 
@@ -549,7 +550,8 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing from or to hash"})
 		return
 	}
-	if !isGitHash(from) || !isGitHash(to) {
+	// "<hash>^" names the parent: the history view diffs a commit against it.
+	if !isGitHash(strings.TrimSuffix(from, "^")) || !isGitHash(to) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hash"})
 		return
 	}
@@ -559,7 +561,7 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "diff is not available for encrypted notebooks"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
+	if !s.lockGuard(w, r, slug, path) || !s.lockGuardTree(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 
@@ -586,6 +588,44 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		"from": fromInfo,
 		"to":   toInfo,
 	})
+}
+
+// noteAt handles GET note/at?path=...&hash=<hash>: the text of the note as of
+// one commit. The History view restores a version by saving this text as a
+// new revision, so no history entry is ever replaced.
+func (s *Server) noteAt(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	nb, ok := s.reg.Get(slug)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such notebook"})
+		return
+	}
+	path := r.URL.Query().Get("path")
+	hash := r.URL.Query().Get("hash")
+	if path == "" || !isGitHash(hash) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path or invalid hash"})
+		return
+	}
+	if nb.Manifest.Encrypted() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "versions are not available for encrypted notebooks"})
+		return
+	}
+	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
+		return
+	}
+	// The locks were checked on the canonical path: read that very path.
+	canon, err := canonPath(path)
+	if err != nil {
+		writeInvalidPath(w)
+		return
+	}
+	text, err := git.ShowFile(r.Context(), nb.Layout.Vault(), canon, hash)
+	if err != nil {
+		s.log.Warn("note version failed", "notebook", slug, "path", s.logPath(nb, path), "err", err)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "version unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": text, "hash": hash})
 }
 
 // isGitHash reports whether s is a valid full-length git commit hash

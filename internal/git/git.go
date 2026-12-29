@@ -263,7 +263,10 @@ type Commit struct {
 func LogFile(ctx context.Context, dir, path string, limit int, before string) ([]Commit, bool, error) {
 	args := []string{"log", "--oneline", "--follow", fmt.Sprintf("-%d", limit), "--pretty=format:%H|%h|%ct|%an|%s|%p"}
 	if before != "" {
-		args = append(args, before+"..")
+		// Older than `before`: its parent and everything behind it (`before..`
+		// would list the newer commits). A root commit has no parent; git then
+		// reports a bad revision, handled below as "no more".
+		args = append(args, before+"^")
 	}
 	args = append(args, "--", path)
 
@@ -428,10 +431,43 @@ func DiffFile(ctx context.Context, dir, path, from, to string) (string, error) {
 	args := []string{"diff", from, to, "--", path}
 	ctx, cancel := bounded(ctx, 10*time.Second)
 	defer cancel()
+	// The first commit of a repository has no parent to diff against.
+	if strings.HasSuffix(from, "^") {
+		if err := command(ctx, dir, "rev-parse", "--verify", "--quiet", from).Run(); err != nil {
+			args = []string{"show", "--pretty=format:", to, "--", path}
+		}
+	}
 	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git diff: %w\n%s", err, out)
+	}
+	return string(out), nil
+}
+
+// maxShowBytes caps a version read, like vault.MaxReadBytes for a live note.
+const maxShowBytes = 8 << 20
+
+// ShowFile returns the content of path as committed at hash. It only reads:
+// restoring an old version is a new save, never a change to history. Only a
+// file (blob) is answered: `git show` of a folder would list its entries.
+func ShowFile(ctx context.Context, dir, path, hash string) (string, error) {
+	ctx, cancel := bounded(ctx, 10*time.Second)
+	defer cancel()
+	if path == "" || strings.HasSuffix(path, "/") {
+		return "", fmt.Errorf("git show: not a file")
+	}
+	spec := hash + ":" + path
+	size, err := command(ctx, dir, "cat-file", "-s", spec).Output()
+	if err != nil {
+		return "", fmt.Errorf("git show: no such version")
+	}
+	if n, perr := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64); perr != nil || n > maxShowBytes {
+		return "", fmt.Errorf("git show: version too large")
+	}
+	out, err := command(ctx, dir, "cat-file", "blob", spec).Output()
+	if err != nil {
+		return "", fmt.Errorf("git show: not a file")
 	}
 	return string(out), nil
 }

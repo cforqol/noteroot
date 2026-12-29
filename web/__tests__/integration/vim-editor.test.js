@@ -469,6 +469,32 @@ describe('replace, insert, focus, close', () => {
     expect(ed.quitIntent).toBe(false);
   });
 
+  test('insertLikely follows the keys that enter and leave Insert mode', async () => {
+    const ed = editor();
+    await ed.open('a.md', 'old');
+    expect(ed.insertLikely).toBe(false);
+    key('j');
+    expect(ed.insertLikely).toBe(false);
+    key('i');
+    expect(ed.insertLikely).toBe(true);
+    typeKeys('hello');
+    expect(ed.insertLikely).toBe(true);
+    key('Escape');
+    expect(ed.insertLikely).toBe(false);
+    key('c');
+    expect(ed.insertLikely).toBe(true);
+    key('c', { ctrlKey: true });
+    expect(ed.insertLikely).toBe(false);
+    typeKeys(':startinsert');
+    key('Enter');
+    expect(ed.insertLikely).toBe(true);
+    key('[', { ctrlKey: true });
+    expect(ed.insertLikely).toBe(false);
+    typeKeys(':s/a/i/');
+    key('Enter');
+    expect(ed.insertLikely).toBe(false);
+  });
+
   test('ZZ is a quit too', async () => {
     const ed = editor();
     await ed.open('a.md', 'old');
