@@ -70,8 +70,9 @@ async function openEditor(page, name) {
   await page.locator(`#tree [data-path="${name}.md"]`).click();
   await page.locator('#editbtn').click();
   const ta = page.locator('#editbody');
+  await expect(ta).not.toHaveValue('');
   await ta.click();
-  await page.waitForTimeout(1200); // an opening header fix may PUT once
+  await page.waitForLoadState('networkidle'); // an opening header fix may PUT once: let it land
   return ta;
 }
 
@@ -131,4 +132,22 @@ test('Reload on a note without a header block: a following save adds exactly one
   expect(delimiters(file), file).toBe(2);
   expect(file.match(/^id: /gm)).toHaveLength(1);
   expect(file).toContain('THEIRS');
+});
+
+test('Reload while the server cannot be reached keeps the editor and the banner', async ({ page, context }) => {
+  await put('d.md', SEED);
+  await boot(page);
+  const ta = await openEditor(page, 'd');
+  await page.keyboard.press('Control+End');
+  await put('d.md', THEIRS);
+  await page.keyboard.insertText('MINE');
+  await expect(page.locator('#savestate')).toContainText('Changed elsewhere', { timeout: 8000 });
+  const mine = await ta.inputValue();
+  await context.setOffline(true);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+  await page.locator('#cfreload').click();
+  await expect(page.locator('#savestate')).toContainText('Reload failed');
+  await expect(page.locator('#cfreload')).toBeVisible();
+  await expect(ta).toHaveValue(mine);
+  await context.setOffline(false);
 });

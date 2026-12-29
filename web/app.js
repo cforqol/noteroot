@@ -4993,6 +4993,13 @@ function conflictBanner(mine, raw = mine) {
     try {
       const src = await notesApi.getSource(slug, ed.path, undefined, { preferLocal: false });
       if (editing !== ed) return;
+      // A kept or service-worker copy is the text from before the conflict: loading it would show
+      // old text at the old version and drop the banner. Only the server's own answer counts.
+      if (src.cached || src.local) {
+        console.warn("[conflict] Reload got a saved copy, not the server's text; nothing changed");
+        setSaveState("Reload failed: the server cannot be reached", "error");
+        return;
+      }
       await notesApi.discardLocalDraft(slug, ed.path);
       ed.baseSha = src.sha;
       markSaved(ed, src.text);

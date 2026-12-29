@@ -249,6 +249,12 @@ describe('getSource / getRaw', () => {
     expect(f.mock.calls[0][0]).toBe('/n/nb/raw?path=a%20b.md');
   });
 
+  test('an answer the service worker served from its offline copy is marked cached (#394)', async () => {
+    const tagged = raw({ headers: { get: (n) => ({ ETag: '"old"', 'X-Noteroot-Served-From': 'offline-cache' })[n] } });
+    expect(await getSource('nb', 'a.md', tagged)).toMatchObject({ text: 'body text', sha: 'old', cached: true });
+    expect(await getSource('nb', 'a.md', raw())).not.toHaveProperty('cached');
+  });
+
   test('missing or unusable headers yield nulls, not errors', async () => {
     const f = jest.fn(async () => ({ ok: true, status: 200, text: async () => 'x', clone() { return this; } }));
     expect(await getSource('nb', 'a.md', f)).toEqual({ text: 'x', sha: null, modified: null });
