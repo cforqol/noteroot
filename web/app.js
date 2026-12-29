@@ -102,7 +102,8 @@ import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { startSessionSync } from '/lib/session-sync.js';
-import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT, NOTE_SYNCED_EVENT } from '/lib/sync-engine.js';
+import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT, NOTE_SYNCED_EVENT, REPLAY_FINISHED_EVENT } from '/lib/sync-engine.js';
+import { acceptSyncedSha, adoptedBaseAfterRefusal, whenEventOrTimeout } from '/lib/replay-follow.js';
 import { createConflictApi } from '/lib/conflicts.js';
 import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
 import { createSyncPanel } from '/lib/sync-panel.js';
@@ -4815,6 +4816,9 @@ async function renameOpenNote(ed, renamePath) {
   toast(`Renamed to “${ed.path}”.`);
 }
 
+// Longest a refused save waits for a running replay before it is shown as a conflict (#393).
+const REPLAY_WAIT_MS = 15000;
+
 async function saveNoteContent(content, manual, checkRename = manual) {
   const ed = editing;
   if (!ed) return false;
@@ -4854,8 +4858,27 @@ async function saveNoteContent(content, manual, checkRename = manual) {
     if (trimmed.changed) { sent = trimmed.content; fixed = true; }
   }
   const raw = fixed ? await applyFixedContent(ed, sent) : sent;
+  let usedBase = ed.baseSha;
   try {
-    const res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: ed.baseSha });
+    let res;
+    try {
+      res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: usedBase });
+    } catch (e) {
+      if (e.status !== 412) throw e;
+      // Typed while a queued edit of this note was being replayed (#393): the refusal is that
+      // replay's doing. Retry once on the version it produced; another writer's never is.
+      const adopted = await adoptedBaseAfterRefusal({
+        sentBase: usedBase,
+        getBase: () => (editing === ed ? ed.baseSha : null),
+        getAdopted: () => ed.syncedSha,
+        isReplaying: () => syncEngine.isReplaying(),
+        whenReplayEnds: () => whenEventOrTimeout(window, REPLAY_FINISHED_EVENT, REPLAY_WAIT_MS),
+      });
+      if (!adopted) throw e;
+      console.info("[sync] a save refused during a replay is retried on the replayed version");
+      usedBase = adopted;
+      res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: usedBase });
+    }
     if (editing !== ed) return true;
     if (res.queued) {
       // Kept on this device and queued (#151): not a failure and not a
@@ -4877,6 +4900,9 @@ async function saveNoteContent(content, manual, checkRename = manual) {
     ed.updated = meta.updated || ed.updated;
     ed.dirty = false;
     clearPad(ed.path);
+    // A conflict banner left from a refusal this replayed version explains goes away; one
+    // from a save on any other base is the user's to resolve.
+    if (ed.conflictShown && usedBase === ed.syncedSha) { setBanner(""); ed.conflictShown = false; }
     setSaveState("Saved.", "ok");
     updateEditorStatus();
     setTimeout(() => refreshPluginPanels(slug), 900);
@@ -4955,6 +4981,7 @@ function replaceKeepingUndo(ta, { start, end, text }) {
 }
 
 function conflictBanner(mine, raw = mine) {
+  if (editing) editing.conflictShown = true;
   setBanner(`<div class="warn">Changed on the server.` +
     ` <button class="btn" id="cfreload">Reload (lose mine)</button>` +
     ` <button class="btn" id="cfforce">Keep mine</button></div>`);
@@ -4977,6 +5004,7 @@ function conflictBanner(mine, raw = mine) {
       else { $("editbody").value = src.text; updateLineGutter($("editbody"), $("editgutter"), $("editmirror")); updateEditorStatus(); }
       clearPad(ed.path);
       setBanner("");
+      ed.conflictShown = false;
       setSaveState("", "");
     } catch (e) {
       setSaveState(`Reload failed: ${e.message}`, "error");
@@ -4995,6 +5023,7 @@ function conflictBanner(mine, raw = mine) {
       ed.dirty = false;
       clearPad(ed.path);
       setBanner("");
+      ed.conflictShown = false;
       setSaveState("Saved.", "ok");
       scheduleTags();
     } catch (e) {
@@ -5366,10 +5395,12 @@ async function queueOfflineImage(file) {
 // version now. Left at the version the offline edit started from, the next autosave would be
 // refused as "Changed elsewhere" and what was typed after the reconnect would never be sent.
 window.addEventListener(NOTE_SYNCED_EVENT, (e) => {
-  const { slug: where, path, sha } = e.detail || {};
+  const { slug: where, path } = e.detail || {};
+  const sha = acceptSyncedSha(e.detail?.sha);
   const ed = editing;
   if (!ed || ed.scratch || where !== slug || path !== ed.path || !sha) return;
   ed.baseSha = sha;
+  ed.syncedSha = sha;
   if (lastNote && lastNote.path === path) lastNote.sha = sha;
   console.info("[sync] the open note follows its replayed version");
 });

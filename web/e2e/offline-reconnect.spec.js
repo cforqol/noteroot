@@ -50,7 +50,7 @@ test.beforeAll(async () => {
       } catch { /* not ready */ }
     }, 200);
   });
-  for (const n of ['a', 'b']) await put(`${n}.md`, SEED);
+  for (const n of ['a', 'b', 'c', 'd']) await put(`${n}.md`, SEED);
 });
 
 test.afterAll(async () => {
@@ -108,3 +108,50 @@ for (const gap of ['after the replay is done', 'right at reconnect']) {
     await expect(page.locator('#banner')).toBeHidden();
   });
 }
+
+test('typing while the replay PUT is in flight: no Changed elsewhere, banner hidden, every character reaches the file', async ({ page, context }) => {
+  const ta = await openEditor(page, 'c');
+  await goOffline(context, page);
+  await page.keyboard.insertText('OFF');
+  await expect(page.locator('#savestate')).toContainText('Saved on this device', { timeout: 8000 });
+
+  // The server applies the replayed PUT at once, but its answer reaches the page 3 s later.
+  let held = false;
+  await page.route(`**\u002Fn\u002F${SLUG}\u002Fnote**`, async (route) => {
+    if (route.request().method() !== 'PUT' || held) return route.continue();
+    held = true;
+    const res = await route.fetch();
+    await new Promise((r) => setTimeout(r, 3000));
+    await route.fulfill({ response: res });
+  });
+  await goOnline(context, page);
+  await expect.poll(() => fileText('c'), { timeout: 10000 }).toContain('OFF');
+  await page.keyboard.insertText('X'); // the replay answer is still on its way
+  await page.keyboard.insertText('Y');
+  await expect(ta).toHaveValue(/OFFXY$/);
+
+  const seen = new Set();
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline) {
+    seen.add(await page.locator('#savestate').innerText());
+    await page.waitForTimeout(150);
+  }
+  expect([...seen].join('|')).not.toContain('Changed elsewhere');
+  await expect(page.locator('#banner')).toBeHidden();
+  await expect.poll(() => fileText('c'), { timeout: 15000 }).toMatch(/OFFXY\n?$/);
+  await expect(page.locator('#savestate')).toContainText('Saved.');
+});
+
+test('a real conflict (another writer) still shows the banner and writes nothing of ours', async ({ page }) => {
+  const ta = await openEditor(page, 'd');
+  await put('d.md', SEED.replace('body', 'THEIRS'));
+  await page.keyboard.insertText('MINE');
+  await expect(ta).toHaveValue(/MINE$/);
+  await expect(page.locator('#savestate')).toContainText('Changed elsewhere', { timeout: 8000 });
+  await expect(page.locator('#banner')).toBeVisible();
+  await expect(page.locator('#cfreload')).toBeVisible();
+  await expect(page.locator('#cfforce')).toBeVisible();
+  const file = await fileText('d');
+  expect(file).toContain('THEIRS');
+  expect(file).not.toContain('MINE');
+});
