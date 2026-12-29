@@ -42,7 +42,7 @@ import {
   yamlString,
 } from '/lib/frontmatter.js';
 import { formatPipeTables } from '/lib/tables.js';
-import { createRestampUndo } from '/lib/restamp-undo.js';
+import { planBufferSync } from '/lib/header-sync.js';
 import { coalesceFrame } from '/lib/frame.js';
 import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
 import { installBlockedImageMarker } from '/lib/blocked-images.js';
@@ -4136,7 +4136,7 @@ async function refreshViewStatus() {
 
 // --- editor session (plain text + Vim) ---
 
-let editing = null; // {path, mode, editor, baseSha, lastSaved, dirty, noteId, created, updated, saveTimer, lockTimer}
+let editing = null; // {path, mode, editor, baseSha, lastSaved, lastSavedRaw, dirty, noteId, created, updated, saveTimer, lockTimer}
 let tabId = null;
 let currentEditorMode = null; // 'vim' | 'textarea'
 let saveChain = Promise.resolve();
@@ -4179,13 +4179,13 @@ async function writePad() {
 }
 
 async function writePadNow() {
-  const { path, baseSha, lastSaved } = editing;
+  const { path, baseSha } = editing;
   const content = editing.mode === "vim" && editing.editor
     ? editing.editor.content
     : $("editbody").value;
   // Nothing unsaved (a page hide after a save): a pad would come back as an
   // unsynced local copy on the next start (#342).
-  if (content === lastSaved) {
+  if (isSavedText(editing, content)) {
     clearPad(path);
     return;
   }
@@ -4201,6 +4201,18 @@ async function writePadNow() {
   // Sealed with the device key since #357, which takes a moment: a clear in
   // between wins (the store drops the write).
   await padStore.write(padKey(path), { baseSha, content });
+}
+
+// Saved text as the editor shows it: the plain editor keeps its old header
+// (the restamp is not written into the textarea, #389), so the buffer equals
+// what was sent, or the raw text that was sent before the header was stamped.
+function isSavedText(ed, content) {
+  return content === ed.lastSaved || (typeof ed.lastSavedRaw === "string" && content === ed.lastSavedRaw);
+}
+
+function markSaved(ed, sent, raw = sent) {
+  ed.lastSaved = sent;
+  ed.lastSavedRaw = raw;
 }
 
 function clearPad(path) {
@@ -4386,12 +4398,11 @@ async function openVimEditor(content, { draft = true } = {}) {
 }
 
 function openTextareaEditor(content, { draft = true } = {}) {
-  restampUndo.reset();
   $("editormode").textContent = "plain text";
   $("editbody").hidden = false;
   $("editbody").value = content;
-  $("editbody").oninput = (ev) => {
-    if (!programmaticEdit) { restampUndo.onInput(ev?.inputType, $("editbody")); markDirty(); }
+  $("editbody").oninput = () => {
+    if (!programmaticEdit) markDirty();
     updateUndoRedoButtons();
   };
   updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
@@ -4417,11 +4428,11 @@ function setupUndoRedoButtons() {
   $("tablebtn").hidden = false;
   undoBtn.onclick = () => {
     const ta = $("editbody");
-    if (ta) { ta.focus(); restampUndo.undo(ta); updateUndoRedoButtons(); }
+    if (ta) { ta.focus(); document.execCommand("undo"); updateUndoRedoButtons(); }
   };
   redoBtn.onclick = () => {
     const ta = $("editbody");
-    if (ta) { ta.focus(); restampUndo.redo(ta); updateUndoRedoButtons(); }
+    if (ta) { ta.focus(); document.execCommand("redo"); updateUndoRedoButtons(); }
   };
 }
 
@@ -4494,7 +4505,7 @@ async function switchEditorMode() {
       if (editing !== ed) return;
       ed.editor?.focus();
     }
-    if (content !== ed.lastSaved) markDirty();
+    if (!isSavedText(ed, content)) markDirty();
   } finally {
     switchingEditor = false;
     syncModeSwitch();
@@ -4574,7 +4585,7 @@ async function flushEditor(checkRename = false) {
     await writePad();
     return false;
   }
-  if (content === editing.lastSaved) {
+  if (isSavedText(editing, content)) {
     clearPad(editing.path);
     return true;
   }
@@ -4809,7 +4820,7 @@ async function saveNoteContent(content, manual, checkRename = manual) {
   if (!ed) return false;
   if (ed.scratch) return Boolean(await saveScratch(content));
   clearTimeout(ed.saveTimer);
-  if (content === ed.lastSaved) {
+  if (isSavedText(ed, content)) {
     if (manual) setSaveState("No changes.", "");
     return true;
   }
@@ -4842,7 +4853,7 @@ async function saveNoteContent(content, manual, checkRename = manual) {
     const trimmed = trimTrailingSpaces(sent);
     if (trimmed.changed) { sent = trimmed.content; fixed = true; }
   }
-  if (fixed) await applyFixedContent(ed, sent);
+  const raw = fixed ? await applyFixedContent(ed, sent) : sent;
   try {
     const res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: ed.baseSha });
     if (editing !== ed) return true;
@@ -4850,7 +4861,7 @@ async function saveNoteContent(content, manual, checkRename = manual) {
       // Kept on this device and queued (#151): not a failure and not a
       // conflict. baseSha stays what the edit started from, so the queued
       // update and any further offline save keep guarding the same version.
-      ed.lastSaved = sent;
+      markSaved(ed, sent, raw);
       ed.dirty = false;
       clearPad(ed.path);
       setSaveState(SAVED_OFFLINE_TEXT, "queued");
@@ -4860,7 +4871,7 @@ async function saveNoteContent(content, manual, checkRename = manual) {
     }
     ed.baseSha = res.sha;
     ed.noteId = res.id || norm.id || ed.noteId;
-    ed.lastSaved = sent;
+    markSaved(ed, sent, raw);
     const meta = readFrontmatter(sent);
     ed.created = meta.created || ed.created;
     ed.updated = meta.updated || ed.updated;
@@ -4876,7 +4887,7 @@ async function saveNoteContent(content, manual, checkRename = manual) {
   } catch (e) {
     if (e.status === 412) {
       setSaveState("Changed elsewhere", "error");
-      conflictBanner(sent);
+      conflictBanner(sent, raw);
     } else {
       setSaveState(`Save failed: ${e.message}`, "error");
       await writePad();
@@ -4887,8 +4898,11 @@ async function saveNoteContent(content, manual, checkRename = manual) {
   }
 }
 
-// Put the header fix into the live buffer without moving the caret, so
-// the editor and the file agree and the next save keeps the id.
+// Put the save's fixes into the live buffer without moving the caret, so
+// the editor and the file agree. Returns the buffer text the save stands for
+// (what `lastSavedRaw` holds). The plain editor never gets the header stamp
+// itself (see lib/header-sync.js): the next save derives it again from
+// ed.noteId / created / updated, and the native undo stack stays the user's.
 async function applyFixedContent(ed, sent) {
   if (ed.mode === "vim" && ed.editor) {
     try {
@@ -4900,25 +4914,22 @@ async function applyFixedContent(ed, sent) {
       // is reopened — worth knowing why if that's reported as a bug.
       console.warn("[vim] could not sync the fixed header into the live buffer", e);
     }
-    return;
+    return sent;
   }
   const ta = $("editbody");
-  const range = changedRange(ta.value, sent);
+  const { range, raw } = planBufferSync(ta.value, sent);
   if (range) {
     replaceKeepingUndo(ta, range);
     updateEditorStatus();
   }
+  return raw;
 }
 
-// setRangeText wipes the textarea's undo stack, and every save restamps the
-// header, so autosave left Undo/Redo with nothing to undo. An execCommand
-// edit is a normal edit and stays undoable; the caret is put back by hand.
-// The restamp is its own native undo step; restampUndo folds it into the
-// user's edit so one Undo removes the typed text (#389).
+// setRangeText wipes the textarea's undo stack, so a body fix (table
+// alignment, trailing spaces, a synced title) goes in through execCommand: a
+// normal edit that stays undoable. The caret is put back by hand.
 let programmaticEdit = false;
-const restampUndo = createRestampUndo();
 function replaceKeepingUndo(ta, { start, end, text }) {
-  const valueBefore = ta.value;
   const selStart = ta.selectionStart;
   const selEnd = ta.selectionEnd;
   const top = ta.scrollTop;
@@ -4939,12 +4950,11 @@ function replaceKeepingUndo(ta, { start, end, text }) {
     ta.setRangeText(text, start, end, "preserve");
     return;
   }
-  restampUndo.noteRestamp(valueBefore, ta.value);
   ta.setSelectionRange(shift(selStart), shift(selEnd));
   ta.scrollTop = top;
 }
 
-function conflictBanner(mine) {
+function conflictBanner(mine, raw = mine) {
   setBanner(`<div class="warn">Changed on the server.` +
     ` <button class="btn" id="cfreload">Reload (lose mine)</button>` +
     ` <button class="btn" id="cfforce">Keep mine</button></div>`);
@@ -4957,7 +4967,7 @@ function conflictBanner(mine) {
       if (editing !== ed) return;
       await notesApi.discardLocalDraft(slug, ed.path);
       ed.baseSha = src.sha;
-      ed.lastSaved = src.text;
+      markSaved(ed, src.text);
       const meta = readFrontmatter(src.text);
       ed.noteId = meta.id || ed.noteId;
       ed.created = meta.created || ed.created;
@@ -4981,7 +4991,7 @@ function conflictBanner(mine) {
       if (editing !== ed) return;
       ed.baseSha = res.sha;
       ed.noteId = res.id || ed.noteId;
-      ed.lastSaved = mine;
+      markSaved(ed, mine, raw);
       ed.dirty = false;
       clearPad(ed.path);
       setBanner("");
@@ -5011,7 +5021,6 @@ function closeEditorNow() {
   // only knows about the (now-replaced) `editing` object's own handler.
   if (ed.vimClipboardHandler) $("vim-input")?.removeEventListener("keydown", ed.vimClipboardHandler, { capture: true });
   editing = null;
-  restampUndo.reset(); // no note text outlives the editor (#389)
   currentEditorMode = null;
   syncModeSwitch();
   // Back to whatever the pane was showing before: a note if one is still
@@ -5360,6 +5369,7 @@ window.addEventListener(ATTACHMENT_RESOLVED_EVENT, async (e) => {
   const ed = editing;
   if (!ed || where !== slug) return;
   if (typeof ed.lastSaved === "string") ed.lastSaved = resolveTokens(ed.lastSaved, slug, [sha]);
+  if (typeof ed.lastSavedRaw === "string") ed.lastSavedRaw = resolveTokens(ed.lastSavedRaw, slug, [sha]);
   try {
     await followResolved({ mode: ed.mode, textarea: $("editbody"), editor: ed.editor, slug, sha });
   } catch (err) {
@@ -5935,7 +5945,7 @@ window.addEventListener("keydown", (e) => {
     if (editing && editing.mode === "textarea") {
       e.preventDefault();
       const ta = $("editbody");
-      if (ta) { ta.focus(); restampUndo.undo(ta); updateUndoRedoButtons(); }
+      if (ta) { ta.focus(); document.execCommand("undo"); updateUndoRedoButtons(); }
     }
     return;
   }
@@ -5943,7 +5953,7 @@ window.addEventListener("keydown", (e) => {
     if (editing && editing.mode === "textarea") {
       e.preventDefault();
       const ta = $("editbody");
-      if (ta) { ta.focus(); restampUndo.redo(ta); updateUndoRedoButtons(); }
+      if (ta) { ta.focus(); document.execCommand("redo"); updateUndoRedoButtons(); }
     }
     return;
   }

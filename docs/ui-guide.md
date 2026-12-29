@@ -601,6 +601,15 @@ restart is skipped if the buffer can't be read or a newer write came. Known
 limit: the restart resets Vim's mode, cursor and undo history, and keys typed
 during Vim's boot are lost.
 
+In the plain editor an autosave or save never writes the header stamp
+(`updated`, `id`, `created`) into the text box (#389): the file gets it, the
+box keeps the header it had, so Undo and Redo only ever step through what was
+typed (one Undo after an autosave removes the typed text, caret and scroll stay).
+The next save stamps the header again from the note's known values. Changes to
+the body that a save makes (table alignment, trailing spaces, a synced title)
+are still written into the box. A note opened without a header keeps showing
+none until it is reopened.
+
 ## Note history
 
 **History** in the note bar opens the History window: the commits of the open
