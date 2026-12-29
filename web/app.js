@@ -5371,7 +5371,7 @@ window.addEventListener(NOTE_SYNCED_EVENT, (e) => {
   if (!ed || ed.scratch || where !== slug || path !== ed.path || !sha) return;
   ed.baseSha = sha;
   if (lastNote && lastNote.path === path) lastNote.sha = sha;
-  console.info("[sync] the open note follows its replayed version", { path });
+  console.info("[sync] the open note follows its replayed version");
 });
 
 // The upload of a queued image finished: its placeholders became real links in the stored
