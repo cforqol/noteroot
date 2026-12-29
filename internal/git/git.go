@@ -221,11 +221,13 @@ func (f *Flusher) Close() error {
 
 func commitMessage(ops []Op) string {
 	first := ops[0]
-	actor := first.Actor
-	if actor == "" {
-		actor = "unknown"
+	// Without an identity (auth mode none) the subject names no actor
+	// rather than a made-up one.
+	msg := "noteroot:"
+	if first.Actor != "" {
+		msg += " " + first.Actor
 	}
-	msg := fmt.Sprintf("noteroot: %s %s", actor, first.Action)
+	msg += " " + first.Action
 	if first.Path != "" {
 		msg += " " + first.Path
 	}

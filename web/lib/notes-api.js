@@ -1052,6 +1052,14 @@ export function getNoteAt(slug, path, hash, f) {
   return request('GET', `/n/${enc(slug)}/note/at?${q}`, {}, f);
 }
 
+/**
+ * Ask the server to commit what is pending now, so History shows a save made
+ * by the user (Done, a restored version) at once instead of after the window.
+ */
+export function flushGit(slug, f) {
+  return request('POST', `/n/${enc(slug)}/git/flush`, { headers: JSON_TYPE }, f);
+}
+
 /** Get diff between two commits for a note. */
 export function getDiff(slug, path, from, to, f) {
   const q = new URLSearchParams();

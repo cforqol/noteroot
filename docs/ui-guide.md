@@ -605,7 +605,11 @@ during Vim's boot are lost.
 
 **History** in the note bar opens the History window: the commits of the open
 note, newest first, with the change each one made. A change shows up after the
-next git flush, about 60 s after the save.
+next git flush. Restore this version and Done ask the server to flush at once,
+so those changes show up right away; other saves (autosave, bulk operations)
+still wait for the batching window of about 60 s. A commit's subject names the
+action and path (`noteroot: write h.md`), with the user name before the action
+when the notebook has sign-in.
 
 - **Restore this version** puts the old text back by saving it as a **new**
   revision. History is append-only: the version you replaced stays in the list,

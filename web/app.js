@@ -3569,6 +3569,7 @@ $("history-restore")?.addEventListener("click", async () => {
     ]);
     if (text === src.text) { toast("That is already the current version."); return; }
     await notesApi.saveNote(slug, path, text, { baseSha: src.sha, queueOffline: false });
+    await commitNow();
     toast(`Restored ${c.shortHash} as a new revision.`);
     closeHistoryWindow();
     if (current === path) await openNote(path);
@@ -5829,6 +5830,20 @@ $("edit-pastebtn")?.addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
+/**
+ * Ask the server to commit the pending save now, so History shows it at once
+ * instead of after the autocommit window (#390). Best effort: the save is
+ * already safe, the commit follows within the window if this fails.
+ */
+async function commitNow() {
+  if (!slug) return;
+  try {
+    await notesApi.flushGit(slug);
+  } catch (e) {
+    console.warn("[git-flush]", e);
+  }
+}
+
 /** Save the open editor and return to the rendered note. */
 async function saveAndCloseEditor() {
   // Path is read after the flush, not before: a confirmed rename
@@ -5844,6 +5859,7 @@ async function saveAndCloseEditor() {
   scratchSavedPath = null;
   const path = saved || (editing && editing.path);
   await closeEditor();
+  void commitNow(); // not awaited: Done must not wait for git
   if (path && slug) await openNote(path, null);
 }
 
