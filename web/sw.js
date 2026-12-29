@@ -108,6 +108,7 @@ const STATIC_ASSETS = [
   "/lib/prefs.js",
   "/lib/recorder-ui.js",
   "/lib/recorder.js",
+  "/lib/restamp-undo.js",
   "/lib/scratchpad.js",
   "/lib/services.js",
   "/lib/sidebar-nav.js",

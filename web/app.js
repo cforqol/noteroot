@@ -42,6 +42,7 @@ import {
   yamlString,
 } from '/lib/frontmatter.js';
 import { formatPipeTables } from '/lib/tables.js';
+import { createRestampUndo } from '/lib/restamp-undo.js';
 import { coalesceFrame } from '/lib/frame.js';
 import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
 import { installBlockedImageMarker } from '/lib/blocked-images.js';
@@ -4388,8 +4389,8 @@ function openTextareaEditor(content, { draft = true } = {}) {
   $("editormode").textContent = "plain text";
   $("editbody").hidden = false;
   $("editbody").value = content;
-  $("editbody").oninput = () => {
-    if (!programmaticEdit) markDirty();
+  $("editbody").oninput = (ev) => {
+    if (!programmaticEdit) { restampUndo.onInput(ev?.inputType, $("editbody")); markDirty(); }
     updateUndoRedoButtons();
   };
   updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
@@ -4415,11 +4416,11 @@ function setupUndoRedoButtons() {
   $("tablebtn").hidden = false;
   undoBtn.onclick = () => {
     const ta = $("editbody");
-    if (ta) { ta.focus(); document.execCommand("undo"); updateUndoRedoButtons(); }
+    if (ta) { ta.focus(); restampUndo.undo(ta); updateUndoRedoButtons(); }
   };
   redoBtn.onclick = () => {
     const ta = $("editbody");
-    if (ta) { ta.focus(); document.execCommand("redo"); updateUndoRedoButtons(); }
+    if (ta) { ta.focus(); restampUndo.redo(ta); updateUndoRedoButtons(); }
   };
 }
 
@@ -4911,8 +4912,12 @@ async function applyFixedContent(ed, sent) {
 // setRangeText wipes the textarea's undo stack, and every save restamps the
 // header, so autosave left Undo/Redo with nothing to undo. An execCommand
 // edit is a normal edit and stays undoable; the caret is put back by hand.
+// The restamp is its own native undo step; restampUndo folds it into the
+// user's edit so one Undo removes the typed text (#389).
 let programmaticEdit = false;
+const restampUndo = createRestampUndo();
 function replaceKeepingUndo(ta, { start, end, text }) {
+  const valueBefore = ta.value;
   const selStart = ta.selectionStart;
   const selEnd = ta.selectionEnd;
   const top = ta.scrollTop;
@@ -4933,6 +4938,7 @@ function replaceKeepingUndo(ta, { start, end, text }) {
     ta.setRangeText(text, start, end, "preserve");
     return;
   }
+  restampUndo.noteRestamp(valueBefore, ta.value);
   ta.setSelectionRange(shift(selStart), shift(selEnd));
   ta.scrollTop = top;
 }
@@ -5927,7 +5933,7 @@ window.addEventListener("keydown", (e) => {
     if (editing && editing.mode === "textarea") {
       e.preventDefault();
       const ta = $("editbody");
-      if (ta) { ta.focus(); document.execCommand("undo"); updateUndoRedoButtons(); }
+      if (ta) { ta.focus(); restampUndo.undo(ta); updateUndoRedoButtons(); }
     }
     return;
   }
@@ -5935,7 +5941,7 @@ window.addEventListener("keydown", (e) => {
     if (editing && editing.mode === "textarea") {
       e.preventDefault();
       const ta = $("editbody");
-      if (ta) { ta.focus(); document.execCommand("redo"); updateUndoRedoButtons(); }
+      if (ta) { ta.focus(); restampUndo.redo(ta); updateUndoRedoButtons(); }
     }
     return;
   }
