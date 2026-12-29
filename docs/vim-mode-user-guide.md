@@ -73,7 +73,8 @@ If Vim crashes 3 times consecutively, it's automatically disabled:
 ## Limitations
 
 - **Small Feature Set**: Current build uses vim.wasm 'small' features (no syntax highlighting, limited plugins)
-- **Draft Autosave**: Only saves on `:w` command (not real-time like textarea)
+- **Draft Autosave**: Only saves on `:w` command (not real-time like textarea); the timed autosave is described under "Autosave pauses in Insert mode"
+- **Autosave pauses in Insert mode**: while Vim is in Insert mode the editor does not read the buffer for autosave; it runs after you press `Esc`. Edits made in Vim mark the note as changed, so autosave runs after `Esc` without a `:w`
 - **Attach menu**: File uploads and links go through the 📎 Attach menu in the toolbar — the insert lands in the Vim buffer once Vim is ready; save with `:w` (or Save/Done) to store it on the server
 - **Table tools**: the toolbar's ▦ Table menu has only **Edit table…** in Vim (no cursor access, so you always pick the table). Applying replaces the buffer and restarts Vim on the note, which resets the cursor and undo history
 - **Toolbar Copy/Paste**: Copy takes the whole buffer; Paste inserts the clipboard at the Vim insert point: images are uploaded and embedded, rich HTML becomes Markdown, plain text goes in as it is (#286)

@@ -601,6 +601,20 @@ restart is skipped if the buffer can't be read or a newer write came. Known
 limit: the restart resets Vim's mode, cursor and undo history, and keys typed
 during Vim's boot are lost.
 
+## Note history
+
+**History** in the note bar opens the History window: the commits of the open
+note, newest first, with the change each one made. A change shows up after the
+next git flush, about 60 s after the save.
+
+- **Restore this version** puts the old text back by saving it as a **new**
+  revision. History is append-only: the version you replaced stays in the list,
+  so a restore can itself be undone by restoring the earlier entry.
+- A restore is refused while the note is open in the editor ("Close the editor
+  on this note first"); close the editor, then restore.
+- A note or folder behind a closed content lock has no history until it is
+  opened.
+
 ## Edit toolbar: Copy, Paste and Table
 
 - **Copy** copies the selection, or the whole note when nothing is selected,

@@ -532,7 +532,7 @@ of comment notes returned. A value outside the range answers `400`
   the index's backlinks, has behind an unopened lock; so no name of a locked note
   is listed. Every route that answers with the text or title of one requested
   path applies the same rule and answers `404` like a missing note: `GET note`,
-  `GET raw`, `GET note/history`, `GET note/diff`, `GET note/export`,
+  `GET raw`, `GET note/history`, `GET note/diff`, `GET note/at`, `GET note/export`,
   `GET note/export/archive` and `GET trash/note` (a trashed comment is hidden
   while any content lock of the notebook is closed, because the links into the
   trash are gone). Routes that list notes leave a hidden comment out: search and
@@ -563,6 +563,32 @@ Accepted` with `Retry-After: 1` and `{"building": true, "indexed": ..,
 `423` `{"error":"notebook is locked","code":"encryption_locked"}`; an unknown
 notebook `404`. Logging: DEBUG records the slug and a count, WARN a bad limit,
 ERROR an index failure; paths, titles and quotes are never logged.
+
+## Note history (browser API)
+
+Three read routes show the git history of one note. A note's commits appear after
+the next git flush, about 60 s after a write.
+
+- `GET note/history?path=&limit=&before=` lists the commits of the note, newest
+  first. `before=<hash>` pages toward **older** commits: it returns the commits
+  behind that one (its parent and earlier), not the newer ones.
+- `GET note/diff?path=&from=&to=` returns the diff between two commits. `from`
+  may be `<hash>^` (the parent of that commit); for the first commit of a
+  repository, which has no parent, the diff shows the whole file as added.
+- `GET note/at?path=&hash=` returns `{"text": "...", "hash": "..."}`: the text of
+  the note as of that commit. The History window uses it to restore a version:
+  the client saves that text with an ordinary `PUT note`, a **new** revision, so
+  history is append-only and nothing is rewritten. The route reads one file blob
+  only (never a folder listing) and refuses a version over 8 MiB. `400` for a
+  missing path or a hash that is not a full commit hash, `404
+  {"error":"version unavailable"}` when the path is not a file at that commit
+  (or the version is too large), `409` for an encrypted notebook.
+
+`diff` and `at` answer `409` for an encrypted notebook. All three apply the
+content locks like `GET note`: a note behind a closed lock is refused and a
+hidden comment answers `404` (see "Notebook comments" above). `history` and
+`diff` also refuse a path under a closed **folder** lock; `at` reads only the
+single file path named in the request.
 
 ## Collections (saved searches)
 
@@ -831,7 +857,7 @@ While an encrypted notebook is **locked**, and while a conversion
 `/hooks/{slug}/{name}`. A locked notebook's reads, including the tree, answer
 `423 {"code":"encryption_locked"}`; the content lock also answers 423 but
 without that `code`, so clients should branch on it. Search answers 423 while
-locked, `GET .../note/diff` answers 409 for an encrypted notebook, and
+locked, `GET .../note/diff` and `GET .../note/at` answer 409 for an encrypted notebook, and
 reference scans and export abort when locked instead of returning empty
 results. Attachment and thumbnail GETs answer `423` with code
 `encryption_locked`; a manual `POST .../backup` of a locked notebook answers
