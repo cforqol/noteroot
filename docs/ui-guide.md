@@ -243,8 +243,10 @@ the first one to the centre and adds `cite-hit` to all of them for 4 s.
   view. In the Vim editor the cursor goes to the first cited line (as `:N`); the
   number is capped at 10,000,000 and must be a safe integer.
 
-Remaining limit: no scroll when the note is shown as a local draft (follow-up
-#383, milestone 0.9.0).
+- A note shown as a local draft (an unsynced local edit, displayed as source)
+  scrolls and highlights too (#383): `sourceLinesHtml` tags each body line with
+  `data-sl`. Frontmatter lines are not highlighted; a citation into them falls
+  back to the nearest line.
 
 ### Save to note
 

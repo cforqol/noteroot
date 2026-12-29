@@ -59,6 +59,19 @@ export function scrollToLines(container, text, from, to, { win = globalThis } = 
   return hits.length;
 }
 
+/**
+ * The source of a note as lines for the local-draft view (#383): each body line
+ * is a span with the same data-sl the server gives rendered blocks (0-based body
+ * line), so scrollToLines finds it. Frontmatter lines stay untagged. `escape`
+ * must HTML-escape; the text and the newlines come back unchanged.
+ */
+export function sourceLinesHtml(text, escape) {
+  const off = frontmatterLines(text);
+  return String(text).split('\n').map((line, i) => (
+    i < off ? escape(line) : `<span data-sl="${i - off}-${i - off}">${escape(line)}</span>`
+  )).join('\n');
+}
+
 /** Offsets [start, end) of 1-based lines from..to of `text`, clamped to the end; null if from is past it. */
 export function lineRange(text, from, to) {
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) return null;

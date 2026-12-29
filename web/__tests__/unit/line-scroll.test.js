@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { frontmatterLines, blocksForLines, scrollToLines, lineRange, focusTextareaLines, revealBlock, nearestBlock } from '../../lib/line-scroll.js';
+import { frontmatterLines, blocksForLines, scrollToLines, lineRange, focusTextareaLines, revealBlock, nearestBlock, sourceLinesHtml } from '../../lib/line-scroll.js';
 
 const FM = '---\nid: A\ntags: [x]\n---\n';
 const html = (items) => {
@@ -103,6 +103,31 @@ describe('lineRange and focusTextareaLines', () => {
     expect([ta.selectionStart, ta.selectionEnd]).toEqual([3, 5]);
     expect(focusTextareaLines(ta, 50, 50)).toBe(false);
     expect(focusTextareaLines(null, 1, 1)).toBe(false);
+  });
+});
+
+describe('sourceLinesHtml (#383)', () => {
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  test('tags body lines with their 0-based body line and keeps the text', () => {
+    const text = `${FM}# T\n\n<b>&\n`;
+    const html = sourceLinesHtml(text, esc);
+    const d = document.createElement('pre');
+    d.innerHTML = html;
+    expect(d.textContent).toBe(text);
+    const tagged = [...d.querySelectorAll('[data-sl]')].map((e) => e.getAttribute('data-sl'));
+    expect(tagged).toEqual(['0-0', '1-1', '2-2', '3-3']);
+  });
+  test('a cited file line scrolls to its source line in the draft view', () => {
+    const text = `${FM}# T\n\nbody\n`;
+    const c = document.createElement('div');
+    c.innerHTML = `<pre>${sourceLinesHtml(text, esc)}</pre>`;
+    c.querySelectorAll('[data-sl]').forEach((e) => { e.scrollIntoView = jest.fn(); });
+    expect(scrollToLines(c, text, 7, 7, { win: {} })).toBe(1);
+    expect(c.querySelector('.cite-hit').textContent).toBe('body');
+  });
+  test('no frontmatter: every line is tagged; empty text is empty', () => {
+    expect(sourceLinesHtml('a\nb', esc)).toBe('<span data-sl="0-0">a</span>\n<span data-sl="1-1">b</span>');
+    expect(sourceLinesHtml('', esc)).toBe('<span data-sl="0-0"></span>');
   });
 });
 

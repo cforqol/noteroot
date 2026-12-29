@@ -9,7 +9,7 @@ import {
   setEditorPreference,
 } from '/lib/vim-mode.js';
 import { fetchPanels, renderPanelChips } from '/lib/panels.js';
-import { scrollToLines, focusTextareaLines } from '/lib/line-scroll.js';
+import { scrollToLines, focusTextareaLines, sourceLinesHtml } from '/lib/line-scroll.js';
 import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
 import { createSwUpdater } from '/lib/sw-update.js';
 import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins, stopUiPlugin } from '/lib/ui-plugins.js';
@@ -2446,7 +2446,7 @@ async function openNote(path, btn, cited = null) {
     const draft = notesApi.mayHaveLocalDraft(slug, path) ? await notesApi.getLocalDraft(slug, path) : null;
     if (seq !== openSeq) return;
     if (draft) {
-      showLocalDraft(path, draft);
+      showLocalDraft(path, draft, cited);
       return;
     }
     const [n, src] = await fetched;
@@ -2509,13 +2509,13 @@ async function openNote(path, btn, cited = null) {
  * as source in a labelled preformatted view; the formatted view returns
  * once the edit has synced.
  */
-function showLocalDraft(path, draft) {
+function showLocalDraft(path, draft, cited = null) {
   const fm = readFrontmatter(draft.content);
   const n = {
     path,
     id: fm.id || "",
     title: fm.title || baseName(path),
-    html: `<pre class="local-source">${esc(draft.content)}</pre>`,
+    html: `<pre class="local-source">${sourceLinesHtml(draft.content, esc)}</pre>`,
     unsynced: draft.dirty !== false,
     offlineCopy: draft.dirty === false,
   };
@@ -2524,6 +2524,7 @@ function showLocalDraft(path, draft) {
   renderRead(n);
   setView("read");
   if (isPhone()) setDrawer(false);
+  if (cited) scrollToLines($("note"), draft.content, cited.from, cited.to);
   setStatus("Read", { text: draft.content });
   applyOfflineUI();
 }
