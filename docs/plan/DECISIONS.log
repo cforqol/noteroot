@@ -69,3 +69,4 @@
 2026-12-29T12:19:05Z closed #389 undo after autosave: tracker approach failed QA r1 (2 High), replaced by header-only-diff no-write; security r2 APPROVED, QA r2 PASS; filed offline reconnect probe; #392 health check clean, closed
 2026-12-29T14:06:00Z closed #393 offline replay left editor on the old baseSha (data-loss path): fixed b97999a bd912b9, QA r1 FAIL (Medium) then r2 PASS, security r2 APPROVED; filed Reload header bug
 2026-12-29T17:06:29Z closed #394 conflict Reload; QA r1 FAIL then r2 PASS, security APPROVED; Lows filed
+2026-12-29T17:29:06Z released 0.11.0 (PR #397 merge 692edd3, tag 0.11.0 on both remotes, GitHub release, milestone closed; #42 #237 #347 #361 #365 #366 #395 #396 moved to 0.12.0); started 0.12.0
