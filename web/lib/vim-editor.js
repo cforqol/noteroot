@@ -168,7 +168,7 @@ export class VimEditor {
     this.file = vimFilePath(path);
     this.content = content;
     if (this.container) this.container.hidden = false;
-    this.input?.addEventListener('keydown', this.onKey);
+    this.input?.addEventListener('keydown', this.onKey, { capture: true });
     // Capture phase, registered before vim.wasm attaches its own handler
     // (in onVimInit during boot), so a bare modifier is swallowed first.
     this.input?.addEventListener('keydown', this.onModifierOnly, { capture: true });
@@ -549,7 +549,7 @@ export class VimEditor {
     if (this.closed) return;
     this.closed = true;
     this.cancelDeferred();
-    this.input?.removeEventListener('keydown', this.onKey);
+    this.input?.removeEventListener('keydown', this.onKey, { capture: true });
     this.input?.removeEventListener('keydown', this.onModifierOnly, { capture: true });
     this.input?.removeEventListener('keydown', this.onKeyCapture, { capture: true });
     this.unwatchSize();
