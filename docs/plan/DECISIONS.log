@@ -62,3 +62,4 @@
 2026-12-28T23:31:07Z release 0.8.0 tagged on 4240bb0, PR 381, milestone closed, branch deleted
 2026-12-29T02:30:14Z closed #380 citation click selects cited lines in the textarea editor or puts the Vim cursor on the first one, code/table and folded-heading highlights; security APPROVED, QA PASS; local draft view split off to #383 (0.9.0)
 2026-12-29T02:58:11Z closed #383 citation click scrolls to and highlights cited lines in the local draft view; frontmatter lines fall back to nearest line; accepted Low: app.js draft+cited wiring untested; security APPROVED, QA PASS
+2026-12-29T03:57:39Z release 0.9.0 tagged on d94e361, PR 384, milestone closed; #361 #42 #237 #365 #366 #347 moved to 0.10.0 (AI provider skipped by owner)
