@@ -78,6 +78,7 @@ const STATIC_ASSETS = [
   "/lib/frame.js",
   "/lib/frontmatter.js",
   "/lib/header-sync.js",
+  "/lib/textarea-load.js",
   "/lib/replay-follow.js",
   "/lib/help.js",
   "/lib/highlight-ui.js",

@@ -43,6 +43,7 @@ import {
 } from '/lib/frontmatter.js';
 import { formatPipeTables } from '/lib/tables.js';
 import { planBufferSync } from '/lib/header-sync.js';
+import { loadTextareaText } from '/lib/textarea-load.js';
 import { coalesceFrame } from '/lib/frame.js';
 import { installGlobalErrorLogging, serverReporter } from '/lib/error-log.js';
 import { installBlockedImageMarker } from '/lib/blocked-images.js';
@@ -4409,7 +4410,7 @@ function openTextareaEditor(content, { draft = true } = {}) {
   updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
   applyEditorPrefs();
   if (draft) offerDraft(content, (text) => {
-    $("editbody").value = text;
+    loadTextareaText($("editbody"), text);
     updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
   });
   updateEditorStatus();
@@ -5001,7 +5002,7 @@ function conflictBanner(mine, raw = mine) {
       ed.updated = meta.updated || ed.updated;
       ed.dirty = false;
       if (ed.mode === "vim" && ed.editor) await ed.editor.replace(src.text);
-      else { $("editbody").value = src.text; updateLineGutter($("editbody"), $("editgutter"), $("editmirror")); updateEditorStatus(); }
+      else { loadTextareaText($("editbody"), src.text); updateLineGutter($("editbody"), $("editgutter"), $("editmirror")); updateEditorStatus(); }
       clearPad(ed.path);
       setBanner("");
       ed.conflictShown = false;
