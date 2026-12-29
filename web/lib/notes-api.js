@@ -1044,6 +1044,14 @@ export function getHistory(slug, path, { limit = 50, before = '' } = {}, f) {
   return request('GET', `/n/${enc(slug)}/note/history?${q}`, {}, f);
 }
 
+/** The text of a note as of one commit. */
+export function getNoteAt(slug, path, hash, f) {
+  const q = new URLSearchParams();
+  q.set('path', path);
+  q.set('hash', hash);
+  return request('GET', `/n/${enc(slug)}/note/at?${q}`, {}, f);
+}
+
 /** Get diff between two commits for a note. */
 export function getDiff(slug, path, from, to, f) {
   const q = new URLSearchParams();

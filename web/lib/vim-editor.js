@@ -61,6 +61,10 @@ export function vimFilePath(notePath) {
 export const VIMRC_PATH = '/tmp/noteroot.vimrc';
 
 // Ex commands that write and quit: :wq :x :xit :exit :wqa :wqall :xa :xall, with an optional !.
+// Normal/Visual-mode keys that start Insert or Replace mode (also after an operator: cw, ciw).
+const INSERT_KEYS = new Set(['i', 'I', 'a', 'A', 'o', 'O', 's', 'S', 'c', 'C', 'R']);
+const START_INSERT_COMMAND = /^:\s*(start(insert|replace|greplace)|norm)/;
+
 const QUIT_COMMAND = /^:\s*(wq|x|xit|exit|wqa|wqall|xa|xall)!?\s*$/;
 
 /**
@@ -117,6 +121,10 @@ export class VimEditor {
     this.lastKey = '';
     this.wrote = false; // a write (`:w`, `:wq`) since the last keystroke
     this.quitIntent = false; // the last Enter ended a quit command
+    // Vim may be in Insert/Replace mode (a key that enters it was typed since
+    // the last Esc). An Ex command pushed into Vim then (autosave's buffer
+    // read) disturbs the mode: Esc stops leaving it and typing lags.
+    this.insertLikely = false;
     this.written = ''; // what Vim started with or last wrote: the buffer if nothing was typed since
     this.deferred = null; // fixed content waiting for a typing pause (#287)
     this.deferTimer = 0;
@@ -175,6 +183,7 @@ export class VimEditor {
 
   async boot(content) {
     this.setLoading(true);
+    this.insertLikely = false;
     const vim = new this.VimWasm({ canvas: this.canvas, input: this.input, workerScriptPath: this.workerScriptPath });
     this.vim = vim;
     this.ready = false;
@@ -368,6 +377,7 @@ export class VimEditor {
     this.wrote = false;
     this.quitIntent = false;
     const key = e?.key ?? '';
+    this.trackInsert(e, key);
     if (e?.ctrlKey || e?.metaKey || e?.altKey) { this.cmd = null; this.lastKey = ''; return; }
     if (key === 'Enter') {
       this.quitIntent = this.cmd !== null && QUIT_COMMAND.test(this.cmd);
@@ -384,6 +394,22 @@ export class VimEditor {
     // ZZ in normal mode
     if (key === 'Z' && this.lastKey === 'Z' && this.cmd === null) this.quitIntent = true;
     this.lastKey = key;
+  }
+
+  /**
+   * Best guess whether Vim is in Insert/Replace mode. Errs toward true: a
+   * false positive only delays an autosave until the next Esc.
+   */
+  trackInsert(e, key) {
+    if (key === 'Escape' || (e?.ctrlKey && (key === '[' || key === 'c'))) {
+      this.insertLikely = false;
+    } else if (e?.ctrlKey || e?.metaKey || e?.altKey) {
+      // other chords never enter Insert
+    } else if (key === 'Enter') {
+      if (this.cmd !== null && START_INSERT_COMMAND.test(this.cmd)) this.insertLikely = true;
+    } else if (this.cmd === null && INSERT_KEYS.has(key)) {
+      this.insertLikely = true;
+    }
   }
 
   /** Replace the whole buffer (draft restore, conflict reload) by restarting Vim on it. */

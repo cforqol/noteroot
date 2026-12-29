@@ -263,7 +263,10 @@ type Commit struct {
 func LogFile(ctx context.Context, dir, path string, limit int, before string) ([]Commit, bool, error) {
 	args := []string{"log", "--oneline", "--follow", fmt.Sprintf("-%d", limit), "--pretty=format:%H|%h|%ct|%an|%s|%p"}
 	if before != "" {
-		args = append(args, before+"..")
+		// Older than `before`: its parent and everything behind it (`before..`
+		// would list the newer commits). A root commit has no parent; git then
+		// reports a bad revision, handled below as "no more".
+		args = append(args, before+"^")
 	}
 	args = append(args, "--", path)
 
@@ -428,10 +431,28 @@ func DiffFile(ctx context.Context, dir, path, from, to string) (string, error) {
 	args := []string{"diff", from, to, "--", path}
 	ctx, cancel := bounded(ctx, 10*time.Second)
 	defer cancel()
+	// The first commit of a repository has no parent to diff against.
+	if strings.HasSuffix(from, "^") {
+		if err := command(ctx, dir, "rev-parse", "--verify", "--quiet", from).Run(); err != nil {
+			args = []string{"show", "--pretty=format:", to, "--", path}
+		}
+	}
 	cmd := command(ctx, dir, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git diff: %w\n%s", err, out)
+	}
+	return string(out), nil
+}
+
+// ShowFile returns the content of path as committed at hash. It only reads:
+// restoring an old version is a new save, never a change to history.
+func ShowFile(ctx context.Context, dir, path, hash string) (string, error) {
+	ctx, cancel := bounded(ctx, 10*time.Second)
+	defer cancel()
+	out, err := command(ctx, dir, "show", hash+":"+path).Output()
+	if err != nil {
+		return "", fmt.Errorf("git show: %w", err)
 	}
 	return string(out), nil
 }

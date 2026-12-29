@@ -3552,6 +3552,31 @@ $("history-older")?.addEventListener("click", () => {
   if (historyState.index < historyState.commits.length - 1) selectHistoryCommit(historyState.index + 1);
 });
 $("history-load-more")?.addEventListener("click", loadHistoryCommits);
+// Restoring saves the old text as a NEW revision: history only ever grows,
+// so every version, including the one just replaced, stays reachable.
+$("history-restore")?.addEventListener("click", async () => {
+  const c = historyState.commits[historyState.index];
+  const path = historyState.path;
+  if (!c || !path) return;
+  if (editing && editing.path === path) {
+    toast("Close the editor on this note first, then restore.", true);
+    return;
+  }
+  try {
+    const [{ text }, src] = await Promise.all([
+      notesApi.getNoteAt(slug, path, c.hash),
+      notesApi.getSource(slug, path, undefined, { preferLocal: false }),
+    ]);
+    if (text === src.text) { toast("That is already the current version."); return; }
+    await notesApi.saveNote(slug, path, text, { baseSha: src.sha, queueOffline: false });
+    toast(`Restored ${c.shortHash} as a new revision.`);
+    closeHistoryWindow();
+    if (current === path) await openNote(path);
+  } catch (e) {
+    toast(`Restore failed: ${e.message}`, true);
+    console.error("[history-restore]", e);
+  }
+});
 
 for (const elId of ["note", "readpane", "split-note"]) {
   $(elId)?.addEventListener("click", (e) => {
@@ -4362,7 +4387,10 @@ function openTextareaEditor(content, { draft = true } = {}) {
   $("editormode").textContent = "plain text";
   $("editbody").hidden = false;
   $("editbody").value = content;
-  $("editbody").oninput = () => { markDirty(); updateUndoRedoButtons(); };
+  $("editbody").oninput = () => {
+    if (!programmaticEdit) markDirty();
+    updateUndoRedoButtons();
+  };
   updateLineGutter($("editbody"), $("editgutter"), $("editmirror"));
   applyEditorPrefs();
   if (draft) offerDraft(content, (text) => {
@@ -4492,7 +4520,12 @@ function markDirty() {
   editing.dirty = true;
   clearTimeout(editing.saveTimer);
   const ms = Number(getSetting("autosave"));
-  if (ms > 0 && !editing.scratch) editing.saveTimer = setTimeout(() => { flushEditor(); }, ms);
+  if (ms > 0 && !editing.scratch) editing.saveTimer = setTimeout(() => {
+    // Reading the buffer runs a command in Vim; in Insert mode that breaks
+    // Esc and lags typing. Esc is a keystroke too: it re-arms this timer.
+    if (editing?.mode === "vim" && editing.editor?.insertLikely) return;
+    flushEditor();
+  }, ms);
   clearTimeout(padTimer);
   padTimer = setTimeout(writePad, 500);
   setSaveState("Editing…", "dirty");
@@ -4869,9 +4902,38 @@ async function applyFixedContent(ed, sent) {
   const ta = $("editbody");
   const range = changedRange(ta.value, sent);
   if (range) {
-    ta.setRangeText(range.text, range.start, range.end, "preserve");
+    replaceKeepingUndo(ta, range);
     updateEditorStatus();
   }
+}
+
+// setRangeText wipes the textarea's undo stack, and every save restamps the
+// header, so autosave left Undo/Redo with nothing to undo. An execCommand
+// edit is a normal edit and stays undoable; the caret is put back by hand.
+let programmaticEdit = false;
+function replaceKeepingUndo(ta, { start, end, text }) {
+  const selStart = ta.selectionStart;
+  const selEnd = ta.selectionEnd;
+  const top = ta.scrollTop;
+  const shift = (p) => (p <= start ? p : p >= end ? p + text.length - (end - start) : start + text.length);
+  let done = false;
+  if (document.activeElement === ta) {
+    programmaticEdit = true; // its input event is not a user edit
+    try {
+      ta.setSelectionRange(start, end);
+      done = text ? document.execCommand("insertText", false, text) : document.execCommand("delete");
+    } catch {
+      done = false;
+    } finally {
+      programmaticEdit = false;
+    }
+  }
+  if (!done) {
+    ta.setRangeText(text, start, end, "preserve");
+    return;
+  }
+  ta.setSelectionRange(shift(selStart), shift(selEnd));
+  ta.scrollTop = top;
 }
 
 function conflictBanner(mine) {

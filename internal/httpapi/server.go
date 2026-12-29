@@ -259,6 +259,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	mux.Handle("GET /n/{slug}/raw", nbAuth(s.raw))
 	mux.Handle("GET /n/{slug}/note/history", nbAuth(s.noteHistory))
 	mux.Handle("GET /n/{slug}/note/diff", nbAuth(s.noteDiff))
+	mux.Handle("GET /n/{slug}/note/at", nbAuth(s.noteAt))
 	mux.Handle("GET /n/{slug}/tags", nbAuth(s.listTags))
 	mux.Handle("GET /n/{slug}/duplicates", nbAuth(s.listDuplicates))
 	mux.Handle("GET /n/{slug}/comments", nbAuth(s.listComments))
