@@ -47,6 +47,12 @@ export function createRestampUndo(exec = (cmd) => document.execCommand(cmd)) {
   };
 
   return {
+    // Forget the remembered note text (editor closed or switched): the
+    // tracker must not keep the text of a note, encrypted or not, alive.
+    reset() {
+      restamp = null;
+      redoStamp = null;
+    },
     noteRestamp(before, after) {
       restamp = before === after ? null : { before, after };
       redoStamp = null;

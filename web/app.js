@@ -4386,6 +4386,7 @@ async function openVimEditor(content, { draft = true } = {}) {
 }
 
 function openTextareaEditor(content, { draft = true } = {}) {
+  restampUndo.reset();
   $("editormode").textContent = "plain text";
   $("editbody").hidden = false;
   $("editbody").value = content;
@@ -5010,6 +5011,7 @@ function closeEditorNow() {
   // only knows about the (now-replaced) `editing` object's own handler.
   if (ed.vimClipboardHandler) $("vim-input")?.removeEventListener("keydown", ed.vimClipboardHandler, { capture: true });
   editing = null;
+  restampUndo.reset(); // no note text outlives the editor (#389)
   currentEditorMode = null;
   syncModeSwitch();
   // Back to whatever the pane was showing before: a note if one is still

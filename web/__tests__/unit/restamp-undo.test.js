@@ -122,4 +122,14 @@ describe('createRestampUndo', () => {
     expect(e.ta.value).toBe('t');
     expect(e.exec).toHaveBeenCalledTimes(2);
   });
+
+  test('reset drops the remembered text so nothing lingers after the editor closes', () => {
+    const { e, r } = afterAutosave();
+    r.reset();
+    // A later undo that happens to land on the old pre-restamp text must not
+    // be treated as a restamp undo, and no second native undo runs.
+    e.exec.mockClear();
+    e.ctrlZ();
+    expect(e.exec).not.toHaveBeenCalled();
+  });
 });
