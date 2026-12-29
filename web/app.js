@@ -102,7 +102,7 @@ import { searchLocal, renderLocalResults } from '/lib/local-search.js';
 import { localCacheSize, clearLocalCache, describeClearOutcome } from '/lib/offline-cache.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { startSessionSync } from '/lib/session-sync.js';
-import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT } from '/lib/sync-engine.js';
+import { createSyncEngine, ATTACHMENT_RESOLVED_EVENT, NOTE_SYNCED_EVENT } from '/lib/sync-engine.js';
 import { createConflictApi } from '/lib/conflicts.js';
 import { statusModel, bindStatusIndicator, offlineNotice } from '/lib/sync-status.js';
 import { createSyncPanel } from '/lib/sync-panel.js';
@@ -5361,6 +5361,18 @@ async function queueOfflineImage(file) {
     toast(e.message, true);
   }
 }
+
+// A queued edit of the open note reached the server (#393): the editor saves on top of that
+// version now. Left at the version the offline edit started from, the next autosave would be
+// refused as "Changed elsewhere" and what was typed after the reconnect would never be sent.
+window.addEventListener(NOTE_SYNCED_EVENT, (e) => {
+  const { slug: where, path, sha } = e.detail || {};
+  const ed = editing;
+  if (!ed || ed.scratch || where !== slug || path !== ed.path || !sha) return;
+  ed.baseSha = sha;
+  if (lastNote && lastNote.path === path) lastNote.sha = sha;
+  console.info("[sync] the open note follows its replayed version", { path });
+});
 
 // The upload of a queued image finished: its placeholders became real links in the stored
 // copies; the open editor follows so the next autosave cannot bring the placeholder back.

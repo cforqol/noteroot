@@ -7,7 +7,7 @@
 import { jest } from '@jest/globals';
 import {
   createSyncEngine, backoffDelay, parseRetryAfter, classifyFailure, countOps,
-  BACKOFF_BASE_MS, BACKOFF_CAP_MS, RETRY_AFTER_MAX_MS, REPLAY_FINISHED_EVENT, NOTE_MERGED_EVENT,
+  BACKOFF_BASE_MS, BACKOFF_CAP_MS, RETRY_AFTER_MAX_MS, REPLAY_FINISHED_EVENT, NOTE_MERGED_EVENT, NOTE_SYNCED_EVENT,
 } from '../../lib/sync-engine.js';
 import { LOCK_NAME } from '../../lib/sync-lock.js';
 import { OUTBOX_CHANGED_EVENT } from '../../lib/offline-writes.js';
@@ -2521,6 +2521,40 @@ describe('a three-way merge before a conflict copy (#316)', () => {
     ctx.target.addEventListener(NOTE_MERGED_EVENT, () => seen.push(1));
     await ctx.engine.start();
     expect(ctx.engine.getState().counts.total).toBe(0);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('a replayed edit tells the open editor the new version (#393)', () => {
+  const synced = (ctx) => {
+    const seen = [];
+    ctx.target.addEventListener(NOTE_SYNCED_EVENT, (e) => seen.push(e.detail));
+    return seen;
+  };
+
+  test('after the server applied an update, the event carries slug, path and the new sha', async () => {
+    const ctx = setup({ ops: [op('a.md')], send: async () => ({ sha: 'new-sha' }) });
+    const seen = synced(ctx);
+    await ctx.engine.start();
+    expect(seen).toEqual([{ slug: 'nb', path: 'a.md', sha: 'new-sha' }]);
+  });
+
+  test('an update that was refused (412 conflict copy) announces no version', async () => {
+    const ctx = setup({ ops: [op('a.md')], send: async () => { throw httpError(412); } });
+    const seen = synced(ctx);
+    await ctx.engine.start();
+    expect(seen).toEqual([]);
+  });
+
+  test('a merged edit announces no version: the server holds more than the editor shows', async () => {
+    const ctx = setup({
+      ops: [op('a.md', { baseContent: 'one\ntwo\nthree' })],
+      notes: { 'nb/a.md': { content: 'ONE\ntwo\nthree', baseSha: 's0', dirty: true } },
+      send: (() => { let n = 0; return async () => { n += 1; if (n === 1) throw httpError(412); return { sha: 'm' }; }; })(),
+      fetchRemote: async () => ({ text: 'one\ntwo\nTHREE', sha: 'r' }),
+    });
+    const seen = synced(ctx);
+    await ctx.engine.start();
     expect(seen).toEqual([]);
   });
 });
