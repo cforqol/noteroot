@@ -484,7 +484,7 @@ func (s *Server) noteHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
+	if !s.lockGuard(w, r, slug, path) || !s.lockGuardTree(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 
@@ -561,7 +561,7 @@ func (s *Server) noteDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "diff is not available for encrypted notebooks"})
 		return
 	}
-	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
+	if !s.lockGuard(w, r, slug, path) || !s.lockGuardTree(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
 
@@ -613,7 +613,13 @@ func (s *Server) noteAt(w http.ResponseWriter, r *http.Request) {
 	if !s.lockGuard(w, r, slug, path) || !s.commentGuard(w, r, slug, s.vaultForRead(r.Context(), nb), path) {
 		return
 	}
-	text, err := git.ShowFile(r.Context(), nb.Layout.Vault(), path, hash)
+	// The locks were checked on the canonical path: read that very path.
+	canon, err := canonPath(path)
+	if err != nil {
+		writeInvalidPath(w)
+		return
+	}
+	text, err := git.ShowFile(r.Context(), nb.Layout.Vault(), canon, hash)
 	if err != nil {
 		s.log.Warn("note version failed", "notebook", slug, "path", s.logPath(nb, path), "err", err)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "version unavailable"})

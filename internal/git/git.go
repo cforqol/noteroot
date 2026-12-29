@@ -445,14 +445,29 @@ func DiffFile(ctx context.Context, dir, path, from, to string) (string, error) {
 	return string(out), nil
 }
 
+// maxShowBytes caps a version read, like vault.MaxReadBytes for a live note.
+const maxShowBytes = 8 << 20
+
 // ShowFile returns the content of path as committed at hash. It only reads:
-// restoring an old version is a new save, never a change to history.
+// restoring an old version is a new save, never a change to history. Only a
+// file (blob) is answered: `git show` of a folder would list its entries.
 func ShowFile(ctx context.Context, dir, path, hash string) (string, error) {
 	ctx, cancel := bounded(ctx, 10*time.Second)
 	defer cancel()
-	out, err := command(ctx, dir, "show", hash+":"+path).Output()
+	if path == "" || strings.HasSuffix(path, "/") {
+		return "", fmt.Errorf("git show: not a file")
+	}
+	spec := hash + ":" + path
+	size, err := command(ctx, dir, "cat-file", "-s", spec).Output()
 	if err != nil {
-		return "", fmt.Errorf("git show: %w", err)
+		return "", fmt.Errorf("git show: no such version")
+	}
+	if n, perr := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64); perr != nil || n > maxShowBytes {
+		return "", fmt.Errorf("git show: version too large")
+	}
+	out, err := command(ctx, dir, "cat-file", "blob", spec).Output()
+	if err != nil {
+		return "", fmt.Errorf("git show: not a file")
 	}
 	return string(out), nil
 }

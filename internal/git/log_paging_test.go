@@ -80,3 +80,28 @@ func TestShowFileReadsAnOldVersionWithoutTouchingHistory(t *testing.T) {
 		t.Fatal("HEAD moved")
 	}
 }
+
+func TestShowFileRefusesWhatIsNotABlob(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) string {
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-q")
+	_ = os.MkdirAll(filepath.Join(dir, "d"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "d", "x.md"), []byte("x\n"), 0o644)
+	run("add", "-A")
+	run("commit", "-q", "-m", "c")
+	h := run("rev-parse", "HEAD")
+	for _, p := range []string{"d", "d/", ".", ""} {
+		if out, err := ShowFile(context.Background(), dir, p, h); err == nil {
+			t.Errorf("ShowFile(%q) = %q, want an error (a tree listing leaks names)", p, out)
+		}
+	}
+}
