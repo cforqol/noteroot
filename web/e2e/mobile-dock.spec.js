@@ -94,7 +94,7 @@ test('phone sidebar: the tree owns the sheet and the sections sit on the dock', 
   await expect(page.locator('#sidebar .dock')).toBeVisible();
   const dock = await page.locator('#sidebar .dock').boundingBox();
   expect(Math.round(dock.y + dock.height)).toBe(Math.round(sidebar.y + sidebar.height));
-  expect(dock.height).toBeGreaterThanOrEqual(56);
+  expect(dock.height).toBeLessThanOrEqual(46); // 57 before #400
   await expect(tab(page, '#sidebar', 'notes')).toHaveAttribute('aria-selected', 'true');
   await expect(tab(page, '#sidebar', 'trash')).toBeVisible();
   await shot(page, 'sidebar-notes');

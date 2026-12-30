@@ -181,20 +181,20 @@ const THREE = ['notebooks', 'new-more', 'multi-download-more'];
 
 async function expectMobileSizes(page) {
   const { token, out } = await arrows(page);
-  expect(token).toBe('44px');
+  expect(token).toBe('40px');
   for (const id of THREE) {
-    expect(out[id].h, id).toBeGreaterThanOrEqual(44);
-    expect(out[id].w, id).toBeGreaterThanOrEqual(44);
+    expect(out[id].h, id).toBeGreaterThanOrEqual(40);
+    expect(out[id].w, id).toBeGreaterThanOrEqual(40);
     expect(out[id].minH, id).toBe(token);
   }
   // split-main buttons follow the token too, so each pair stays aligned
-  for (const id of ['new-note', 'multi-download']) expect(out[id].h, id).toBeGreaterThanOrEqual(44);
+  for (const id of ['new-note', 'multi-download']) expect(out[id].h, id).toBeGreaterThanOrEqual(40);
   expect(out['new-more'].font).toBe(out['multi-download-more'].font);
   expect(out['new-more'].w).toBe(out['multi-download-more'].w);
   expectAligned(out);
 }
 
-test('#298 mobile: dropdown arrows are >=44x44, share the size token and stay aligned', async ({ page }) => {
+test('#298 mobile: dropdown arrows are >=40x40, share the size token and stay aligned', async ({ page }) => {
   await openApp(page, MOBILE);
   await openDrawer(page);
   await expectMobileSizes(page);
@@ -230,7 +230,7 @@ test('#298 the three controls follow the size token (no hard-coded size)', async
 test.describe('#298 touch device on a wide viewport', () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
-  test('(pointer: coarse) gives 44x44 targets above 720px', async ({ page }) => {
+  test('(pointer: coarse) gives 40x40 targets above 720px', async ({ page }) => {
     await page.goto(BASE);
     await page.waitForFunction(() => document.getElementById('notebooks')?.options.length > 0);
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
