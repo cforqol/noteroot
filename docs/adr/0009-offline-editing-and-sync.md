@@ -555,7 +555,7 @@ Decisions as built (`web/lib/offline-writes.js`, `notes-api.js`, `app.js`):
   has synced.
 - An online save of a note that has queued updates supersedes them (the queued
   update would only conflict with what the server holds now); the copy becomes
-  clean at the new sha. "Reload (lose mine)" discards the local edit.
+  clean at the new sha. "Reload (lose mine)" discards the local edit; the textarea's undo history goes with it (#395), so Ctrl+Z cannot bring it back.
 - Protection: `assertOfflineEligible` runs before queueing. A notebook must also
   be *known plain*: an online check (`verifyNotebook`: notebook list lock state
   plus `encryptionStatus`) leaves a marker of notebook slugs in localStorage;

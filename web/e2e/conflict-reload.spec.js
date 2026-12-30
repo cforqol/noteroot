@@ -151,3 +151,29 @@ test('Reload while the server cannot be reached keeps the editor and the banner'
   await expect(ta).toHaveValue(mine);
   await context.setOffline(false);
 });
+
+test('after Reload, undo and redo cannot bring the discarded text back (#395)', async ({ page }) => {
+  await put('e.md', SEED);
+  await boot(page);
+  const ta = await openEditor(page, 'e');
+  await page.keyboard.press('Control+End');
+  await put('e.md', THEIRS);
+  await page.keyboard.insertText('MINE');
+  await expect(page.locator('#savestate')).toContainText('Changed elsewhere', { timeout: 8000 });
+  await page.locator('#cfreload').click();
+  await expect(page.locator('#banner')).toBeHidden();
+  const loaded = await ta.inputValue();
+  expect(loaded).toContain('THEIRS line two');
+
+  await page.keyboard.press('Control+z');
+  await expect(ta).toHaveValue(loaded);
+  await page.keyboard.press('Control+Shift+z');
+  await expect(ta).toHaveValue(loaded);
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await expect(ta).toHaveValue(loaded);
+
+  // Nothing was dirtied, so nothing autosaves the discarded text.
+  await page.waitForTimeout(1500);
+  expect(await fileText('e')).not.toContain('MINE');
+});
