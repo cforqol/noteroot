@@ -159,7 +159,6 @@ header.topbar .topbar-hidden { display: none !important; }
 header.topbar :is(.btn, #q) { box-sizing: border-box; min-height: 28px; }
 header.topbar :is(#q, #notebooks) { box-sizing: border-box; padding-top: 2px; padding-bottom: 2px; }
 header.topbar #q { height: 28px; }
-header.topbar #q { height: 28px; }
 header.topbar .sync-status { min-height: 24px; }
 
 /* Settings > Top bar item list (#167) */
@@ -1213,7 +1212,6 @@ body.offline .online-dot { background: var(--danger); }
   header.topbar { gap: 4px; padding: 4px 6px; }
   header.topbar :is(.btn, #q) { min-height: 32px; }
   header.topbar #q { height: 32px; }
-  header.topbar #q { height: 32px; }
   .brand, .topbar-sep { display: none; }
   #notebooks { max-width: 90px; min-width: 0; }
   #q { width: auto; flex: 1; min-width: 0; }
@@ -1780,3 +1778,6 @@ body[data-phone] :is(header.topbar, .note-bar, .toolbar, .tree-tools, .multi-bar
 body[data-phone] :is(header.topbar, .note-bar, .toolbar, .tree-tools, .multi-bar) :is(.btn, .sync-status)::after {
   content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 40px; transform: translateY(-50%);
 }
+/* The hit area of the 24 px note bar buttons reaches 8 px above them; keep
+   that room inside the bar so the top bar does not cover it (QA-1.1). */
+body[data-phone] .note-bar { padding-top: 8px; }

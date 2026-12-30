@@ -139,6 +139,29 @@ test('phone: every control in the bars is at least 40 px wide and its 40 px heig
   expect(bad).toEqual([]);
 });
 
+test('phone: note bar buttons keep a 40 px hit height with a note open (QA-1.1)', async ({ page }) => {
+  test.skip(MEASURE_ONLY);
+  await openApp(page, MOBILE);
+  await openDrawer(page);
+  await openNote(page);
+  await page.evaluate(() => document.body.classList.remove('tree-open'));
+  const bad = await page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('.note-bar .btn')) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      for (const dy of [-19, 19]) {
+        const hit = document.elementFromPoint(cx, cy + dy);
+        if (!hit || !(hit === el || el.contains(hit))) out.push(`${el.id}: y${dy} hits ${hit && (hit.id || hit.className)}`);
+      }
+    }
+    return out;
+  });
+  expect(bad).toEqual([]);
+});
+
 test('the search popup opens right below the top bar, desktop and phone', async ({ page }) => {
   test.skip(MEASURE_ONLY);
   for (const vp of [DESKTOP, MOBILE]) {
