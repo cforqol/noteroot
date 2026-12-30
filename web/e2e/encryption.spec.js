@@ -196,10 +196,16 @@ test('E3, E4, E14: enable encrypts the files on disk and the password only trave
   expect(filesContaining(nbDir(), ATTACH_MARKER)).toEqual([]);
   // Names are gone too (ADR 0006): no note or folder name is on disk, in
   // the vault, the trash or the resources; only random ids and the manifest.
+  // The one exception is the empty offsite purge marker (#346, #401): the
+  // server's own file name, no note or folder name and no content; it makes
+  // the purge of plaintext offsite backups survive a crash.
+  const PURGE_MARKER = join(nbDir(), '.notebook', 'offsite-purge-plaintext');
   const named = filesUnder(nbDir())
     .filter((p) => !p.split('/').includes('.git'))
+    .filter((p) => p !== PURGE_MARKER)
     .filter((p) => /plain|docs|inner/i.test(p.slice(nbDir().length)));
   expect(named).toEqual([]);
+  if (existsSync(PURGE_MARKER)) expect(statSync(PURGE_MARKER).size).toBe(0);
   expect(existsSync(join(nbDir(), 'vault', 'docs'))).toBe(false);
   // Names are hidden from the start, so there is nothing to offer (#218):
   // no button, no "still visible" warning, and the API refuses.
