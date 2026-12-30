@@ -27,7 +27,7 @@ export const QUICK_START = [
   'Pick a notebook from the list at the top.',
   'Start a note with **+ Note** (or press {N}): it opens a scratchpad that is not a file yet. **Save** it to give it a name and folder (typing `ideas/todo` as the name puts it in a new "ideas" folder). Press {Shift}+{N} to create a named note straight away.',
   'Write in Markdown. **Edit** (or {E}) opens the editor; changes save by themselves when you pause and before you switch notes. {Ctrl/⌘}+{S} saves right away.',
-  'Organize with the **⋯** button or a right-click on any note or folder: **Rename…**, **Move…**, **Delete…**.',
+  'Organize with the **More** (three dots) button or a right-click on any note or folder: **Rename…**, **Move…**, **Delete…**.',
   'Find anything with the search box (press {/}).',
 ];
 
@@ -67,7 +67,7 @@ export const HELP_SECTIONS = [
       'Click a folder to fold it; the number beside it counts every note inside.',
       '**Rename…** changes only the name. **Move…** puts it in another folder, or a new one.',
       'Give a folder an icon and a color with **Icon & color…** (kept in this browser).',
-      'Deleted notes go to the trash (🗑 in the sidebar toolbar) and can be restored to where they were.',
+      'Deleted notes go to the trash (the trash-can button in the sidebar toolbar) and can be restored to where they were.',
     ],
   },
   {
@@ -76,7 +76,7 @@ export const HELP_SECTIONS = [
     items: [
       '**Settings → Data → Export** downloads the whole notebook as a `.tar.gz` archive.',
       '**Import** takes such an archive (you see what will change before anything does) or `.md` files, which go into a folder you pick. You can also drop files onto the sidebar.',
-      'Download a single note as `.md` from its **⋯** menu.',
+      'Download a single note as `.md` from its **More** (three dots) menu.',
       '**Back up now** keeps a full snapshot (history and database) on the server.',
     ],
   },
@@ -93,10 +93,10 @@ export const HELP_SECTIONS = [
     id: 'layout',
     title: 'Layout & privacy',
     items: [
-      'Put the sidebar on the left or right, or hide it with {☰}. On phones it slides in from the side. Ctrl/⌘-click notes to pick several, Shift-click for a range, then Delete in the bar above the list.',
-      '◫ Split view puts a second pane next to the note. Open a note there from its **⋯** menu (**Open in split pane**), edit it in plain text and swap the panes with **⇄**. Split view is desktop-only: it is not available on phones (720 px wide or less).',
-      'While editing, **Copy** and **Paste** in the edit toolbar use the clipboard (Copy takes the selection, or the whole note when nothing is selected; in Vim it copies the whole buffer). **▦ Table** adds or deletes rows and columns of the pipe table under the cursor (plain editor), and **Edit table…** opens a grid for a whole table, in Vim too.',
-      'Show, hide and reorder the Theme and Help buttons in **Settings → Top bar** (drag rows, or Alt+↑/↓ on a focused row; **Reset to default** undoes it). The Calendar and Pomodoro buttons are listed there too while those plugins are enabled. Everything else in the top bar is fixed. Shortcuts of hidden items keep working. On phones all the icons on the right fold into one **⋮ More** menu that lists the ones you have not hidden.',
+      'Put the sidebar on the left or right, or hide it with the sidebar button at the left of the top bar. On phones it slides in from the side. Ctrl/⌘-click notes to pick several, Shift-click for a range, then Delete in the bar above the list.',
+      'Split view puts a second pane next to the note. Open a note there from its **More** (three dots) menu (**Open in split pane**), edit it in plain text and swap the panes with the swap button. Split view is desktop-only: it is not available on phones (720 px wide or less).',
+      'While editing, **Copy** and **Paste** in the edit toolbar use the clipboard (Copy takes the selection, or the whole note when nothing is selected; in Vim it copies the whole buffer). **Table** adds or deletes rows and columns of the pipe table under the cursor (plain editor), and **Edit table…** opens a grid for a whole table, in Vim too.',
+      'Show, hide and reorder the Theme and Help buttons in **Settings → Top bar** (drag rows, or Alt+↑/↓ on a focused row; **Reset to default** undoes it). The Calendar and Pomodoro buttons are listed there too while those plugins are enabled. Everything else in the top bar is fixed. Shortcuts of hidden items keep working. On phones all the icons on the right fold into one **More** menu that lists the ones you have not hidden.',
       'Theme, text size, reading width, the status bar and other preferences are stored in this browser only.',
     ],
   },

@@ -1,6 +1,6 @@
 /**
  * Sidebar "Daily Notes" list. Each entry is a regular note, so it carries
- * what a tree row carries: the offline-cache dot (#119), a ⋯ actions
+ * what a tree row carries: the offline-cache dot (#119), an actions
  * button and the right-click menu (rename, delete, ...). The menu itself
  * is owned by the caller; this only renders rows and reports clicks.
  */

@@ -2215,7 +2215,7 @@ describe('plugin buttons in the top bar layout (#82, #168)', () => {
     cb().checked = true;
     cb().dispatchEvent(new Event('change'));
     $('morebtn').click();
-    expect(labels()).toContain('📅 Calendar');
+    expect(labels()).toContain('Calendar');
     let clicks = 0;
     $('cal-toggle').addEventListener('click', () => { clicks += 1; });
     qa('.ctx-menu .ctx-item').find((b) => b.textContent.endsWith('Calendar')).click();

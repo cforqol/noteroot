@@ -14,6 +14,8 @@
  * notebook opens or settings change.
  */
 
+import { setIcon } from "/lib/icons.js";
+
 const STORAGE_PREFIX = "noteroot_uiplugins_";
 const PREFS_KEY = "noteroot_uipluginprefs";
 
@@ -67,7 +69,7 @@ export function createTopbarButton(item) {
   el.id = item.elementId;
   el.type = "button";
   el.className = "btn small ghost";
-  el.textContent = item.icon;
+  setIcon(el, item.icon);
   el.title = item.label;
   el.setAttribute("aria-label", item.label);
   const bar = document.querySelector("#topbar") || document.querySelector("header") || document.body;

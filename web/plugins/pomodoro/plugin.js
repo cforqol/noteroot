@@ -7,21 +7,22 @@
  * edited in the ⚙ panel and saved to the plugin preference store
  * (localStorage, user-level), so they survive a reload.
  *
- * Hiding the widget (top-bar 🍅) never stops a running countdown — the
+ * Hiding the widget (the top-bar stopwatch) never stops a running countdown — the
  * button then carries a running indicator.  If a phase ends while the
  * widget is hidden and flashing is enabled, a small "Time is up"
  * dialog is shown instead of the flash.  Completed pomodoros in the
  * current session are counted.
  */
+import { setIcon } from "../../lib/icons.js";
 import { getUiPluginPrefs, setUiPluginPrefs } from "../../lib/ui-plugins.js";
 
 export const pomodoroPlugin = {
   id: "pomodoro",
   name: "Pomodoro timer",
-  description: "A floating Pomodoro timer; phase lengths and sound/flash notifications are configurable (⚙) and remembered.",
+  description: "A floating Pomodoro timer; phase lengths and sound/flash notifications are configurable (the gear button) and remembered.",
   kind: "ui",
   contributes: {
-    topbarItem: { id: "pomodoro", elementId: "pomo-toggle", label: "Pomodoro timer", icon: "🍅" },
+    topbarItem: { id: "pomodoro", elementId: "pomo-toggle", label: "Pomodoro timer", icon: "stopwatch" },
     floatingWidget: { id: "pomodoro" },
   },
 
@@ -98,10 +99,10 @@ function mountPomodoro(host) {
 
   const titleEl = document.createElement("span");
   titleEl.className = "pomo-title";
-  titleEl.textContent = "🍅 Pomodoro";
+  titleEl.textContent = "🍅 Pomodoro"; // glyph-ok: widget title text, the tomato is the unit
 
   const settingsBtn = document.createElement("button");
-  settingsBtn.type = "button"; settingsBtn.className = "pomo-gear btn ghost"; settingsBtn.textContent = "⚙";
+  settingsBtn.type = "button"; settingsBtn.className = "pomo-gear btn ghost"; setIcon(settingsBtn, "gear");
   settingsBtn.title = "Timer settings";
   settingsBtn.setAttribute("aria-label", "Timer settings");
   settingsBtn.setAttribute("aria-expanded", "false");
@@ -341,7 +342,7 @@ function mountPomodoro(host) {
 
     const heading = document.createElement("div");
     heading.className = "pomo-dialog-title";
-    heading.textContent = "⏰ Time is up";
+    heading.textContent = "Time is up";
 
     const message = document.createElement("p");
     message.className = "pomo-dialog-msg";
@@ -374,7 +375,7 @@ function mountPomodoro(host) {
     if (remaining <= 0) {
       clearInterval(timer); timer = null; setRunning(false);
       startBtn.textContent = "Start";
-      if (phaseIdx === 0) { completed++; countEl.textContent = `🍅 × ${completed} today`; }
+      if (phaseIdx === 0) { completed++; countEl.textContent = `🍅 × ${completed} today`; } // glyph-ok: count text, the tomato is the unit
       const finishedLabel = phases[phaseIdx].label;
       // Auto-advance first: selectPhase rewrites widget.className and
       // would drop the flash class.

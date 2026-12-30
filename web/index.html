@@ -188,7 +188,7 @@
       <div class="split-head">
         <span id="split-path" class="split-path">Nothing open</span>
         <span class="spacer"></span>
-        <button id="split-swap" class="btn small ghost" title="Swap this note with the main pane" disabled data-fa="right-left"></button>
+        <button id="split-swap" class="btn small ghost" aria-label="Swap this note with the main pane" title="Swap this note with the main pane" disabled data-fa="right-left"></button>
         <button id="split-edit" class="btn small edit-inline" title="Edit this note in the second pane" disabled>Edit</button>
         <button id="split-close" class="btn small icon-btn ghost" aria-label="Close the second pane" title="Close the second pane" data-fa="xmark"></button>
       </div>
@@ -419,11 +419,11 @@
           <h4 class="settings-subheading">Layout</h4>
           <p class="help-text small settings-subtext">Where the sidebar sits and what it shows.</p>
           <div class="setting">
-            <div class="setting-label">Position<small>On phones the sidebar is always a slide-in panel opened with ☰.</small></div>
+            <div class="setting-label">Position<small>On phones the sidebar is always a slide-in panel opened with the sidebar button.</small></div>
             <div class="radio-group">
               <label><input type="radio" name="tree-placement" value="left" checked><span>Left</span></label>
               <label><input type="radio" name="tree-placement" value="right"><span>Right</span></label>
-              <label><input type="radio" name="tree-placement" value="hidden"><span>Hidden (toggle with ☰)</span></label>
+              <label><input type="radio" name="tree-placement" value="hidden"><span>Hidden (toggle with the sidebar button)</span></label>
             </div>
           </div>
           <label class="setting switch">
@@ -769,7 +769,7 @@
               <button id="remove-lock-notebook" class="btn danger" hidden>Remove lock</button>
             </div>
           </div>
-          <p class="help-text small">Folders and notes have their own lock entries: use a folder's or note's ⋯ menu in the sidebar.</p>
+          <p class="help-text small">Folders and notes have their own lock entries: use a folder's or note's More menu in the sidebar.</p>
         </section>
 
         <section class="settings-section" id="set-encryption" aria-labelledby="set-encryption-title">

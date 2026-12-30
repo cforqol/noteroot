@@ -92,9 +92,9 @@ describe('locked notebook', () => {
     expect($('trash-section').hidden).toBe(true);
   });
 
-  test('an inactive but already-locked notebook shows 🔒 in the dropdown without switching to it', () => {
+  test('an inactive but already-locked notebook stamps (locked) in the dropdown without switching to it', () => {
     const opt = [...$('notebooks').options].find((o) => o.value === 'nb2');
-    expect(opt.textContent).toBe('nb2 🔒');
+    expect(opt.textContent).toBe('nb2 (locked)');
   });
 
   test('the empty-state "New note" button stays off while locked', () => {

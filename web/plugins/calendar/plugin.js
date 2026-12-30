@@ -12,7 +12,7 @@ export const calendarPlugin = {
   description: "Shows a floating monthly calendar you can keep open while taking notes.",
   kind: "ui",
   contributes: {
-    topbarItem: { id: "calendar", elementId: "cal-toggle", label: "Calendar", icon: "📅" },
+    topbarItem: { id: "calendar", elementId: "cal-toggle", label: "Calendar", icon: "calendar-days" },
     floatingWidget: { id: "calendar" },
   },
 

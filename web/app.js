@@ -845,7 +845,7 @@ function showBrokenAttachment(img, sha) {
   if (!isOnline()) {
     const note = document.createElement("div");
     note.className = "broken-attachment offline";
-    note.textContent = "🖼️ Not available offline — this image wasn't opened before going offline.";
+    setIcon(note, "image", "Not available offline — this image wasn't opened before going offline.");
     img.replaceWith(note);
     return;
   }
@@ -1327,7 +1327,7 @@ async function loadCollectionView(id, { fresh }) {
   } catch (e) {
     if (seq !== collectionViewSeq || slug !== mine || view !== "results") return;
     if (!fresh) { console.warn(`[collections] refresh failed for "${mine}"`, e); return; }
-    $("note").replaceChildren(emptyState({ icon: "⚠️", title: "Collection failed", body: e.message }));
+    $("note").replaceChildren(emptyState({ icon: "triangle-exclamation", title: "Collection failed", body: e.message }));
   }
 }
 
@@ -2283,7 +2283,7 @@ function emptyState({ icon, title, body, action, actions }) {
   card.className = "empty-state";
   const ic = document.createElement("div");
   ic.className = "empty-icon";
-  ic.textContent = icon;
+  setIcon(ic, icon);
   const h = document.createElement("h2");
   h.textContent = title;
   const p = document.createElement("p");
@@ -2309,7 +2309,7 @@ function actionButton(label, onClick) {
 
 function showNoNotebooks() {
   $("note").replaceChildren(emptyState({
-    icon: "📓",
+    icon: "book",
     title: "Welcome to noteroot",
     body: "Create your first notebook, or import an existing one, to get started.",
     actions: [
@@ -2323,7 +2323,7 @@ function showNoNotebooks() {
 function showNoSelection() {
   const locked = notebookLock.locked && !notebookLock.unlocked;
   $("note").replaceChildren(emptyState({
-    icon: "🗒",
+    icon: "note-sticky",
     title: "Nothing open",
     body: locked ? "Pick a note from the list." : "Pick a note from the list, or start a new one.",
     action: locked ? null : actionButton("New note", () => actionNewScratch()),
@@ -2482,7 +2482,7 @@ async function openNote(path, btn, cited = null) {
     if (isEncryptionLocked(e)) {
       promptEncryptionUnlock().then((ok) => { if (ok) openNote(path, null); });
       $("note").replaceChildren(emptyState({
-        icon: "🔐",
+        icon: "key",
         title: "This notebook is encrypted",
         body: "Enter its password in Settings → Encryption to open it.",
       }));
@@ -2504,7 +2504,7 @@ async function openNote(path, btn, cited = null) {
       }
     }
     $("note").replaceChildren(offlineAware(path) || emptyState({
-      icon: "⚠️",
+      icon: "triangle-exclamation",
       title: "Could not open this note",
       body: e.message,
     }));
@@ -2548,7 +2548,7 @@ function showLocalDraft(path, draft, cited = null) {
 function offlineAware(path) {
   if (isOnline()) return null;
   return emptyState({
-    icon: "📡",
+    icon: "tower-broadcast",
     title: "You're offline",
     body: `“${path}” hasn't been opened before in this browser, so it isn't saved for offline reading.`,
   });
@@ -2567,7 +2567,7 @@ function showLockedState(path) {
     kind = "notebook";
   }
   $("note").replaceChildren(emptyState({
-    icon: "🔒",
+    icon: "lock",
     title: kind === "notebook" ? "This notebook is locked" : kind === "folder" ? "This folder is locked" : "This note is locked",
     body: "Enter the password to read it in this browser. (A content lock hides the note in the app; it does not encrypt the file.)",
     action: (() => {
@@ -2992,9 +2992,9 @@ async function setSplitOpen(on) {
   if (on) {
     if (!splitPath) {
       $("split-note").replaceChildren(emptyState({
-        icon: "◫",
+        icon: "table-columns",
         title: "Nothing in the second pane",
-        body: "Open a note here from the sidebar menu (⋮ → Open in split pane).",
+        body: "Open a note here from the sidebar menu (its More menu, then Open in split pane).",
       }));
     }
     return;
@@ -3048,7 +3048,7 @@ async function openInSplit(path) {
   } catch (e) {
     if (seq !== splitSeq) return;
     $("split-note").replaceChildren(offlineAware(path) || emptyState({
-      icon: "⚠️",
+      icon: "triangle-exclamation",
       title: "Could not open this note",
       body: e.message,
     }));
@@ -3732,8 +3732,8 @@ async function boot() {
 // never collide with a real slug: underscores are illegal there.
 const NOTEBOOK_ACTIONS = [
   { value: "__new__", label: "＋ New notebook…" },
-  { value: "__rename__", label: "✎ Rename notebook…" },
-  { value: "__delete__", label: "🗑 Delete notebook…" },
+  { value: "__rename__", label: "Rename notebook…" },
+  { value: "__delete__", label: "Delete notebook…" },
 ];
 
 function fillNotebookOptions(notebooks) {
@@ -3742,7 +3742,7 @@ function fillNotebookOptions(notebooks) {
   for (const nb of notebooks) {
     const o = document.createElement("option");
     o.value = nb.slug;
-    o.textContent = nb.locked ? `${nb.slug} 🔒` : nb.slug;
+    o.textContent = nb.locked ? `${nb.slug} (locked)` : nb.slug;
     sel.append(o);
   }
   if (notebooks.length) {
@@ -3958,7 +3958,7 @@ async function search(query) {
     const r = await api(`/n/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(text)}&limit=50`);
     if (!r.hits.length) {
       $("note").replaceChildren(emptyState({
-        icon: "🔍",
+        icon: "magnifying-glass",
         title: "No matches",
         body: `Nothing found for “${text}”.`,
       }));
@@ -3977,7 +3977,7 @@ async function search(query) {
       await local();
       return;
     }
-    $("note").replaceChildren(emptyState({ icon: "⚠️", title: "Search failed", body: e.message }));
+    $("note").replaceChildren(emptyState({ icon: "triangle-exclamation", title: "Search failed", body: e.message }));
   }
 }
 
@@ -6744,16 +6744,16 @@ async function actionDownloadNote(node) {
 const DEFAULT_FOLDER_COLOR = "#2563eb";
 
 const FOLDER_ICON_CATEGORIES = {
-  "Files":   ["📁","📂","🗂","📋","📌","📍","🗃","🗄","📦","📫","📬","📭","🏷","🔖","📎","🖇","🔗","🗑"],
-  "Docs":    ["📝","📖","📓","📔","📕","📗","📘","📙","📄","📃","📑","🗒","🗓","📅","📆","📊","📈","📉","🧾","📜","✏️","🖊","🖋","🖌"],
-  "Work":    ["💼","🧰","🛠","🔧","🔨","⚙️","🧱","🔩","🪛","🪚","📐","📏","🗝","🔑","🔒","🔓","🏦","💰","💳","🧮","💡","🎯","🚀","🏆","🥇","🎖","🎓","📢","🔔","📣"],
-  "Tech":    ["💻","🖥","⌨️","🖱","🖨","💾","💿","📀","🧑‍💻","🐍","🦀","☕","🐳","☁️","🌐","🔌","🧩","🪲","🐛","✅","❌","⚠️","🚧","🔍","🔎","🛰","📡","⚡","🤖","🦾"],
-  "Creative":["🎨","🖼","🎭","🎬","🎵","🎼","🎤","🎧","📷","📸","📹","🎮","🕹","🎲","🧸","🎁","🎉","🎈","🎂","🎊","🪩","🎪","🪆","🎠","🎡","🎢"],
-  "Life":    ["🏠","🏡","🏢","🏫","🏥","🏨","🛒","🛁","🪴","🧹","🪑","🛋","🧺","🍳","☕","🍕","🍔","🍎","🍵","🥂","🍫","🍱","🧃","🍶","🫖"],
-  "Fitness": ["⚽","🏀","🎾","🏈","🚴","🏃","🧘","💪","🏋","🥊","🏊","⛷","🧗","🤸","🎿","🏂","🏄","🤽","🧜","⛷"],
-  "Travel":  ["✈️","🚗","🚌","🚂","🚇","🚁","⛵","🚢","🏕","🏖","⛰","🌋","🗺","🧭","🌍","🌎","🌏","🏙","🗽","🗼","🏯","🎑","🏞"],
-  "Nature":  ["🌱","🌲","🌳","🌴","🌵","🌸","🌺","🌻","🌹","🌷","🍀","🍁","🍄","🌿","🌾","🐾","🐱","🐶","🦊","🐻","🐼","🦁","🐯","🦉","🦄","🐝","🦋","🐢","🐟","🐙","🐬","🦈","🌙","☀️","🌈","❄️","🌊","🌤","⛅","🌦"],
-  "Symbols": ["⭐","❤️","🔥","🧠","🗣","💬","❓","❗","✨","🌟","💫","🔮","🧿","🪄","💎","🪙","🎯","♾","🆕","🔝","🔜","🔛","🔚","⚜","🏅","🎗","🚩","🏴","🏳","♻️","☮","✝","☯","🕉","☪","🔱"],
+  "Files":   ["📁","📂","🗂","📋","📌","📍","🗃","🗄","📦","📫","📬","📭","🏷","🔖","📎","🖇","🔗","🗑"], // glyph-ok: user data (folder icon picker pool)
+  "Docs":    ["📝","📖","📓","📔","📕","📗","📘","📙","📄","📃","📑","🗒","🗓","📅","📆","📊","📈","📉","🧾","📜","✏️","🖊","🖋","🖌"], // glyph-ok: user data (folder icon picker pool)
+  "Work":    ["💼","🧰","🛠","🔧","🔨","⚙️","🧱","🔩","🪛","🪚","📐","📏","🗝","🔑","🔒","🔓","🏦","💰","💳","🧮","💡","🎯","🚀","🏆","🥇","🎖","🎓","📢","🔔","📣"], // glyph-ok: user data (folder icon picker pool)
+  "Tech":    ["💻","🖥","⌨️","🖱","🖨","💾","💿","📀","🧑‍💻","🐍","🦀","☕","🐳","☁️","🌐","🔌","🧩","🪲","🐛","✅","❌","⚠️","🚧","🔍","🔎","🛰","📡","⚡","🤖","🦾"], // glyph-ok: user data (folder icon picker pool)
+  "Creative":["🎨","🖼","🎭","🎬","🎵","🎼","🎤","🎧","📷","📸","📹","🎮","🕹","🎲","🧸","🎁","🎉","🎈","🎂","🎊","🪩","🎪","🪆","🎠","🎡","🎢"], // glyph-ok: user data (folder icon picker pool)
+  "Life":    ["🏠","🏡","🏢","🏫","🏥","🏨","🛒","🛁","🪴","🧹","🪑","🛋","🧺","🍳","☕","🍕","🍔","🍎","🍵","🥂","🍫","🍱","🧃","🍶","🫖"], // glyph-ok: user data (folder icon picker pool)
+  "Fitness": ["⚽","🏀","🎾","🏈","🚴","🏃","🧘","💪","🏋","🥊","🏊","⛷","🧗","🤸","🎿","🏂","🏄","🤽","🧜","⛷"], // glyph-ok: user data (folder icon picker pool)
+  "Travel":  ["✈️","🚗","🚌","🚂","🚇","🚁","⛵","🚢","🏕","🏖","⛰","🌋","🗺","🧭","🌍","🌎","🌏","🏙","🗽","🗼","🏯","🎑","🏞"], // glyph-ok: user data (folder icon picker pool)
+  "Nature":  ["🌱","🌲","🌳","🌴","🌵","🌸","🌺","🌻","🌹","🌷","🍀","🍁","🍄","🌿","🌾","🐾","🐱","🐶","🦊","🐻","🐼","🦁","🐯","🦉","🦄","🐝","🦋","🐢","🐟","🐙","🐬","🦈","🌙","☀️","🌈","❄️","🌊","🌤","⛅","🌦"], // glyph-ok: user data (folder icon picker pool)
+  "Symbols": ["⭐","❤️","🔥","🧠","🗣","💬","❓","❗","✨","🌟","💫","🔮","🧿","🪄","💎","🪙","🎯","♾","🆕","🔝","🔜","🔛","🔚","⚜","🏅","🎗","🚩","🏴","🏳","♻️","☮","✝","☯","🕉","☪","🔱"], // glyph-ok: user data (folder icon picker pool)
 };
 const FOLDER_ICONS = Object.values(FOLDER_ICON_CATEGORIES).flat();
 
@@ -7430,13 +7430,13 @@ function syncLockSettings() {
   } else {
     info.textContent = "Locked. Enter the password to open it here.";
   }
-  // Stamp 🔒 on the current notebook's <option> when the notebook is locked.
+  // Stamp "(locked)" on the current notebook's <option> when the notebook is locked.
   const sel = $("notebooks");
   if (sel && slug) {
     for (const opt of sel.options) {
       if (opt.value === slug) {
-        const base = opt.textContent.replace(/\s*🔒$/, "");
-        opt.textContent = (locked && !unlocked) ? base + " 🔒" : base;
+        const base = opt.textContent.replace(/\s*\(locked\)$/, "");
+        opt.textContent = (locked && !unlocked) ? base + " (locked)" : base;
         break;
       }
     }
@@ -7513,13 +7513,13 @@ function syncEncryptionSettings() {
   $("encryption-hide-names").disabled = running || !!(st && st.locked);
   $("encryption-disable").hidden = !(enabled && !st.pending);
   $("encryption-disable").disabled = running || !!(st && st.locked);
-  // Stamp 🔐 on the notebook picker, like the content lock's 🔒.
+  // Stamp "(encrypted)" on the notebook picker, like the content lock's.
   const sel = $("notebooks");
   if (sel && slug) {
     for (const opt of sel.options) {
       if (opt.value === slug) {
-        const base = opt.textContent.replace(/\s*🔐$/, "");
-        opt.textContent = enabled && st.locked ? base + " 🔐" : base;
+        const base = opt.textContent.replace(/\s*\(encrypted\)$/, "");
+        opt.textContent = enabled && st.locked ? base + " (encrypted)" : base;
         break;
       }
     }
@@ -9548,7 +9548,7 @@ window.matchMedia("(max-width: 720px)").addEventListener?.("change", applyPrefer
 boot()
   .then(() => maybeWelcome())
   .catch((e) => {
-    $("note").replaceChildren(emptyState({ icon: "⚠️", title: "Could not start", body: e.message }));
+    $("note").replaceChildren(emptyState({ icon: "triangle-exclamation", title: "Could not start", body: e.message }));
   });
 
 // Expose a couple of helpers for debugging in the console.

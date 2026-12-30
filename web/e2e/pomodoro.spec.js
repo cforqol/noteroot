@@ -65,10 +65,10 @@ async function openApp(page) {
 
 test.describe.configure({ mode: 'serial' });
 
-test('🍅 toggle button appears in the top bar after plugin enable', async ({ page }) => {
+test('toggle button appears in the top bar after plugin enable', async ({ page }) => {
   await openApp(page);
   await expect(page.locator('#pomo-toggle')).toBeVisible();
-  await expect(page.locator('#pomo-toggle')).toHaveText('🍅');
+  await expect(page.locator('#pomo-toggle')).toHaveAttribute('data-fa', 'stopwatch');
 });
 
 test('clicking the toggle shows and hides the widget', async ({ page }) => {
