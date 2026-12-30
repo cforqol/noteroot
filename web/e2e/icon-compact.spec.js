@@ -162,6 +162,31 @@ test('phone: note bar buttons keep a 40 px hit height with a note open (QA-1.1)'
   expect(bad).toEqual([]);
 });
 
+test('phone: edit toolbar buttons keep a 40 px hit height (QA-2.1)', async ({ page }) => {
+  test.skip(MEASURE_ONLY);
+  await openApp(page, MOBILE);
+  await openDrawer(page);
+  await openNote(page);
+  await page.evaluate(() => document.body.classList.remove('tree-open'));
+  await page.evaluate(() => document.getElementById('editbtn').click());
+  await expect(page.locator('#editor')).toBeVisible();
+  const bad = await page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('#editor .toolbar .btn, #editor .toolbar select, .note-bar .btn')) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      for (const dy of [-19, 19]) {
+        const hit = document.elementFromPoint(cx, cy + dy);
+        if (!hit || !(hit === el || el.contains(hit))) out.push(`${el.id || el.className}: y${dy} hits ${hit && (hit.id || hit.className)}`);
+      }
+    }
+    return out;
+  });
+  expect(bad).toEqual([]);
+});
+
 test('the search popup opens right below the top bar, desktop and phone', async ({ page }) => {
   test.skip(MEASURE_ONLY);
   for (const vp of [DESKTOP, MOBILE]) {

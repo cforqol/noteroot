@@ -1781,3 +1781,6 @@ body[data-phone] :is(header.topbar, .note-bar, .toolbar, .tree-tools, .multi-bar
 /* The hit area of the 24 px note bar buttons reaches 8 px above them; keep
    that room inside the bar so the top bar does not cover it (QA-1.1). */
 body[data-phone] .note-bar { padding-top: 8px; }
+/* Wrapped toolbar rows: 8 px of reach above and below each 24 px button, so
+   16 px between rows keeps neighbouring hit areas apart (QA-2.1). */
+body[data-phone] .toolbar { row-gap: 16px; }
