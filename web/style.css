@@ -122,12 +122,12 @@ kbd {
 .btn.danger { background: var(--danger); color: var(--on-accent); border-color: var(--danger); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.ghost:hover { background: var(--hover); color: var(--fg); }
-.btn.small { min-height: 26px; padding: 2px 9px; font-size: 13px; }
+.btn.small { min-height: 24px; padding: 2px 9px; font-size: 13px; }
 /* Bundled Font Awesome SVG icons (ADR 0017): sized by the parent's font-size,
    coloured by its colour. */
 .fa-icon { width: 1em; height: 1em; fill: currentColor; flex: none; vertical-align: -0.125em; }
-.icon-btn { min-width: 32px; padding: 2px 6px; font-size: 17px; line-height: 1; }
-.btn.small.icon-btn { min-width: 26px; padding: 2px 5px; font-size: 14px; }
+.icon-btn { min-width: 28px; padding: 2px 4px; font-size: 16px; line-height: 1; }
+.btn.small.icon-btn { min-width: 24px; padding: 2px 5px; font-size: 14px; }
 /* Notebook is locked but opened this session: same open-lock icon as "no lock
    set", distinguished by a dimmed, accented look so the two are not
    mistaken for each other. */
@@ -144,9 +144,11 @@ select:focus-visible, input:focus-visible, textarea:focus-visible {
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 
 /* --- top bar ---------------------------------------------------------- */
+/* 5 + 28 + 5 + 1 border = 39 px (41 on a phone); the search popup sits below it. */
+:root { --topbar-h: 39px; }
 header.topbar {
   display: flex; align-items: center; gap: 10px;
-  padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg);
+  padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--bg);
 }
 .brand { font-weight: 650; letter-spacing: -0.02em; margin-right: 6px; }
 .brand-version { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 5px; }
@@ -154,6 +156,11 @@ header.topbar {
 /* Items the user hid in Settings > Top bar (#82). Class-based so it wins
    over each item's own display rule yet keeps its handlers alive. */
 header.topbar .topbar-hidden { display: none !important; }
+header.topbar :is(.btn, #q) { box-sizing: border-box; min-height: 28px; }
+header.topbar :is(#q, #notebooks) { box-sizing: border-box; padding-top: 2px; padding-bottom: 2px; }
+header.topbar #q { height: 28px; }
+header.topbar #q { height: 28px; }
+header.topbar .sync-status { min-height: 24px; }
 
 /* Settings > Top bar item list (#167) */
 .topbar-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -170,7 +177,7 @@ header.topbar .topbar-hidden { display: none !important; }
 
 /* One size for the dropdown controls: notebook select and the two carets (#298) */
 :root { --dropdown-size: 28px; }
-@media (max-width: 720px), (pointer: coarse) { :root { --dropdown-size: 44px; } }
+@media (max-width: 720px), (pointer: coarse) { :root { --dropdown-size: 40px; } }
 #notebooks, .btn.small.split-main, .btn.small.split-caret { box-sizing: border-box; min-height: var(--dropdown-size); }
 .btn.small.split-caret { min-width: var(--dropdown-size); font-size: 16px; }
 
@@ -186,7 +193,7 @@ header.topbar.search-compact #search-btn { display: inline-flex !important; }
 
 /* Search popup — slides down below the topbar */
 .search-popup {
-  position: fixed; top: 49px; left: 0; right: 0; z-index: 200;
+  position: fixed; top: var(--topbar-h); left: 0; right: 0; z-index: 200;
   display: flex; flex-direction: column; gap: 8px;
   padding: 10px 14px; background: var(--bg);
   border-bottom: 2px solid var(--accent);
@@ -310,7 +317,7 @@ article#split-note { padding: 16px 20px 28px; }
   border-right: 1px solid var(--line); background: var(--panel-bg);
 }
 #sidebar nav { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
-.tree-tools { display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tree-tools { display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .split-btn { display: inline-flex; }
 .split-btn .split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .split-btn .split-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; padding: 2px 5px; }
@@ -463,7 +470,7 @@ body[data-sidebar-locked="off"] #trash-section .trash-toggle {
    "Delete"): the bar sits in a fixed-width sidebar and must always fit
    regardless of how many digits the count grows to. */
 .multi-bar {
-  display: flex; align-items: center; gap: 2px; padding: 4px 6px;
+  display: flex; align-items: center; gap: 2px; padding: 5px 6px;
   border-bottom: 1px solid var(--line); background: var(--accent-soft);
   font-size: 12px; color: var(--fg); flex-wrap: nowrap;
 }
@@ -1202,7 +1209,11 @@ body.offline .online-dot { background: var(--danger); }
 
 /* --- phones: slide-in tree drawer, compact chrome --------------------- */
 @media (max-width: 720px) {
-  header.topbar { gap: 4px; padding: 8px 8px; }
+  :root { --topbar-h: 41px; }
+  header.topbar { gap: 4px; padding: 4px 6px; }
+  header.topbar :is(.btn, #q) { min-height: 32px; }
+  header.topbar #q { height: 32px; }
+  header.topbar #q { height: 32px; }
   .brand, .topbar-sep { display: none; }
   #notebooks { max-width: 90px; min-width: 0; }
   #q { width: auto; flex: 1; min-width: 0; }
@@ -1283,14 +1294,14 @@ body.offline .online-dot { background: var(--danger); }
     padding-bottom: env(safe-area-inset-bottom, 0);
   }
   .dock-tab {
-    position: relative; flex: 1 1 0; min-width: 0; min-height: 56px; padding: 6px 2px;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    position: relative; flex: 1 1 0; min-width: 0; min-height: 44px; padding: 4px 2px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
     border: 0; background: transparent; color: var(--muted); cursor: pointer;
     font: 600 11px/1.1 var(--font); -webkit-tap-highlight-color: transparent;
   }
   .dock-tab:active { background: var(--hover); }
   .dock-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
-  .dock-icon { font-size: 20px; line-height: 1; }
+  .dock-icon { font-size: 18px; line-height: 1; }
   .dock-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dock-tab[aria-selected="true"] { color: var(--accent); }
   .dock-tab[aria-selected="true"]::before {
@@ -1574,7 +1585,7 @@ body[data-phone] #cal-toggle, body[data-phone] #pomo-toggle { display: none !imp
 /* Sync status, pending-changes list and conflict dialog (#155) */
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .sync-status {
-  display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 2px 8px;
+  display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 8px;
   font: 600 11px/1 var(--font); border: 1px solid transparent; border-radius: 999px;
   background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap;
 }
@@ -1746,3 +1757,26 @@ a.wikilink.comment { color: inherit; background: var(--accent-soft); border-radi
 .ai-review-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 2px 0; }
 .ai-review-path { word-break: break-all; }
 .ai-review-alert, .ai-save-confidence { flex: 1 1 100%; margin: 2px 0; font-size: 0.9em; }
+
+/* --- Show icon labels (#400, ADR 0018) --------------------------------- */
+/* Off: the label text stays in the accessibility tree (visually hidden), so
+   each control keeps its name. Scoped by container so menu items keep text. */
+.btn.with-label { position: relative; }
+body[data-icon-labels="off"] :is(header.topbar, .note-bar, .toolbar, .tree-tools, .multi-bar, .dock) .btn-label,
+body[data-icon-labels="off"] .dock-label {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+body[data-icon-labels="off"] .btn.with-label { min-width: 24px; padding: 2px 5px; }
+@media (max-width: 720px) {
+  body[data-icon-labels="off"] .dock-tab { min-height: 40px; }
+}
+
+/* Phone: every control is at least 40 px wide and tall to touch. The box may
+   be smaller; ::after extends the hit area vertically. */
+body[data-phone] :is(header.topbar, .note-bar, .toolbar, .tree-tools, .multi-bar) :is(.btn, .sync-status) {
+  position: relative; min-width: 40px;
+}
+body[data-phone] :is(header.topbar, .note-bar, .toolbar, .tree-tools, .multi-bar) :is(.btn, .sync-status)::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 40px; transform: translateY(-50%);
+}
