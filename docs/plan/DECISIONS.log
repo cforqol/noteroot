@@ -73,3 +73,4 @@
 2026-12-30T04:39:55Z closed #395 undo after conflict Reload: textarea re-inserted to drop undo history; security APPROVED, QA r1 PASS; Lows: long ADR line, jsdom test limits
 2026-12-30T07:59:36Z #396 partial: undo-after-autosave e2e made load-tolerant (commit pushed); Vim :w flake not reproduced, ticket stays open
 2026-12-30T08:28:25Z owner: #366 closed not planned; #365 deferred to 0.13.0; #347 reworked into icon tickets #399 #400 (Font Awesome Free bundled, smaller icons, hide-labels setting); #237 #42 #361 #396 awaiting decision
+2026-12-30T12:30:37Z closed #399 Font Awesome Free icon set, security r2 APPROVED, QA r2 PASS; filed #401 (encryption e2e baseline failure) #402 (highlight/ui-notes flakes)
