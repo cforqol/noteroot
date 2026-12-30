@@ -85,6 +85,7 @@ archive and per-file checksums, and the paths together.
 | `pause` | `svgs/solid/pause.svg` | `4b15ab1213bb3101628d4ab50da5bf91d28b8ec202fb878eef131237db000bdf` |
 | `pen` | `svgs/solid/pen.svg` | `e5f608b0a297d4b113dbbe846450a0e5ace73643ee564bdaed8e5ae7305a247d` |
 | `play` | `svgs/solid/play.svg` | `2450714e90ceba7026b56f3a926a73b13772210cb9b4ec50b7f3baeacaa439c9` |
+| `plus` | `svgs/solid/plus.svg` | `8c1c05a38a072f42156542c6f3c6f91f0188e7bf27990f81ff42f42e0719c7e5` |
 | `right-left` | `svgs/solid/right-left.svg` | `25de5b436b6bb0be2334f28950f7a31d44ae1322688d42d5d01473a198bfc994` |
 | `rotate-left` | `svgs/solid/rotate-left.svg` | `272514051c88e8ff5bab6cad40915a306966cfe07a822a06c308478448c31fcb` |
 | `rotate-right` | `svgs/solid/rotate-right.svg` | `4d323caa7b0621d7d9096e2b994f5b93ae29a377635fca0742630e046401bc50` |

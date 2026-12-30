@@ -54,7 +54,7 @@
     </div>
     <div id="tree-tools" class="tree-tools">
       <div class="split-btn" id="new-split">
-        <button id="new-note" class="btn small split-main" title="New note: scratchpad (N). Named note: Shift+N">+</button>
+        <button id="new-note" class="btn small split-main" title="New note: scratchpad (N). Named note: Shift+N" aria-label="New note" data-fa="plus"></button>
         <button id="new-more" class="btn small split-caret" aria-label="New note, folder or import" title="New note, folder or import file" aria-haspopup="menu" aria-expanded="false" data-fa="caret-down"></button>
       </div>
       <button id="todays-note" class="btn small icon-btn ghost" title="Today's note (Ctrl/⌘+Shift+N)" aria-label="Today's note" data-fa="calendar-day"></button>
@@ -104,7 +104,7 @@
         <button id="collections-toggle" type="button" class="collections-toggle" aria-expanded="true" aria-controls="collections-list">
           <span id="collections-caret" class="caret" data-fa="caret-down"></span><span>Collections</span>
         </button>
-        <button id="collections-add" type="button" class="btn small icon-btn ghost" aria-label="New collection" title="New collection: save a search" draggable="false">＋</button>
+        <button id="collections-add" type="button" class="btn small icon-btn ghost" aria-label="New collection" title="New collection: save a search" draggable="false" data-fa="plus"></button>
       </div>
       <div id="collections-list" class="collections-list" role="list" aria-label="Collections"></div>
     </div>
@@ -279,7 +279,7 @@
   <div class="modal-content help-content" role="dialog" aria-modal="true" aria-labelledby="help-title">
     <div class="modal-header">
       <h2 id="help-title">Guide</h2>
-      <button id="help-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+      <button id="help-close" class="btn icon-btn ghost" aria-label="Close" data-fa="xmark"></button>
     </div>
     <div id="help-body" class="modal-body help-body"></div>
     <div class="modal-footer">
@@ -295,7 +295,7 @@
   <div class="modal-content settings-content" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal-header">
       <h2 id="settings-title">Settings</h2>
-      <button id="settings-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+      <button id="settings-close" class="btn icon-btn ghost" aria-label="Close" data-fa="xmark"></button>
     </div>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
@@ -892,6 +892,11 @@
           <p class="help-text">
             <strong>Vim mode</strong> runs real Vim (WASM) in the page. Mobile devices always use the plain-text editor.
           </p>
+          <p class="help-text">
+            <strong>Icons:</strong> Font Awesome Free 6.7.2 by @fontawesome, licensed
+            <a href="https://fontawesome.com/license/free" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
+            (https://fontawesome.com).
+          </p>
           <div class="setting" id="account-row" hidden>
             <div class="setting-label">Signed in<small>As <strong id="account-user"></strong>. Signing out also clears this browser's offline copies of your notes.</small></div>
             <button id="signout" class="btn">Sign out</button>
@@ -908,7 +913,7 @@
   <div class="modal-content vimrc-content" role="dialog" aria-modal="true" aria-labelledby="vimrc-title">
     <div class="modal-header">
       <h2 id="vimrc-title">Edit vimrc</h2>
-      <button id="vimrc-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+      <button id="vimrc-close" class="btn icon-btn ghost" aria-label="Close" data-fa="xmark"></button>
     </div>
     <div class="modal-body">
       <p class="help-text">Vim commands run each time Vim starts in the editor, after the built-in settings, for example <code>set number</code> or <code>set tabstop=4</code>. Saved in this browser. Lines starting with <code>"</code> are comments.</p>
@@ -943,7 +948,7 @@
         <button id="attachments-upload" class="btn small" title="Upload a new file to this notebook">Upload…</button>
         <input id="attachments-upload-file" type="file" multiple hidden>
         <button id="attachments-refresh2" class="btn small ghost" title="Reload the list">Refresh</button>
-        <button id="attachments-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+        <button id="attachments-close" class="btn icon-btn ghost" aria-label="Close" data-fa="xmark"></button>
       </div>
     </div>
     <div class="modal-body attachments-body">
@@ -986,7 +991,7 @@
       <div class="attachments-header-tools">
         <input id="bookmarks-search" type="search" placeholder="Filter by URL or note…" aria-label="Filter bookmarks" autocomplete="off">
         <button id="bookmarks-refresh" class="btn small ghost" title="Reload the list">Refresh</button>
-        <button id="bookmarks-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+        <button id="bookmarks-close" class="btn icon-btn ghost" aria-label="Close" data-fa="xmark"></button>
       </div>
     </div>
     <div class="modal-body attachments-body">
@@ -1005,7 +1010,7 @@
       <h2 id="shortcuts-title">Keyboard shortcuts</h2>
       <div class="shortcuts-header-tools">
         <button id="keybindings-reset" class="btn small" type="button">Reset all to defaults</button>
-        <button id="shortcuts-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+        <button id="shortcuts-close" class="btn icon-btn ghost" aria-label="Close" data-fa="xmark"></button>
       </div>
     </div>
     <div class="modal-body shortcuts-body">
@@ -1020,7 +1025,7 @@
   <div class="modal-content history-content" role="dialog" aria-modal="true" aria-labelledby="history-title">
     <div class="modal-header">
       <h2 id="history-title">History — <span id="history-path"></span></h2>
-      <button id="history-close" class="btn icon-btn ghost" aria-label="Close">×</button>
+      <button id="history-close" class="btn icon-btn ghost" aria-label="Close" data-fa="xmark"></button>
     </div>
     <div class="history-nav">
       <button id="history-newer" class="btn small" title="Newer version" data-fa="chevron-left">Newer</button>

@@ -4,8 +4,10 @@
  * Adds a floating, draggable calendar to the page that shows the
  * current month with previous/next navigation.  The widget persists
  * across note changes while the plugin is enabled; it can be
- * minimised or closed with the × button.
+ * minimised or closed with the close button.
  */
+
+import { setIcon } from "../../lib/icons.js";
 export const calendarPlugin = {
   id: "calendar",
   name: "Calendar",
@@ -38,18 +40,18 @@ function mountCalendar(host) {
   titleEl.className = "cal-title";
 
   const prev = document.createElement("button");
-  prev.type = "button"; prev.className = "cal-nav btn ghost"; prev.textContent = "‹";
+  prev.type = "button"; prev.className = "cal-nav btn ghost"; setIcon(prev, "chevron-left");
   prev.setAttribute("aria-label", "Previous month");
 
   const next = document.createElement("button");
-  next.type = "button"; next.className = "cal-nav btn ghost"; next.textContent = "›";
+  next.type = "button"; next.className = "cal-nav btn ghost"; setIcon(next, "chevron-right");
   next.setAttribute("aria-label", "Next month");
 
   const today = document.createElement("button");
   today.type = "button"; today.className = "cal-today btn ghost"; today.textContent = "Today";
 
   const close = document.createElement("button");
-  close.type = "button"; close.className = "cal-close btn ghost"; close.textContent = "×";
+  close.type = "button"; close.className = "cal-close btn ghost"; setIcon(close, "xmark");
   close.setAttribute("aria-label", "Close calendar");
 
   header.append(prev, titleEl, next, today, close);

@@ -10,11 +10,11 @@ import { hydrateIcons } from '../../lib/icons.js';
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(webDir, p), 'utf8');
 
-const GLYPH = /\p{Extended_Pictographic}|[\u2190-\u21FF\u2300-\u23FF\u25A0-\u27BF\u2B00-\u2BFF\u22EE\u22EF\u229E\u229F\u27F3]/u;
+const GLYPH = /\p{Extended_Pictographic}|[\u2190-\u21FF\u2300-\u23FF\u25A0-\u27BF\u2B00-\u2BFF\u22EE\u22EF\u229E\u229F\u27F3\u00D7\u2039\u203A\uFF0B]/u;
 const PROSE_OK = ['Ctrl/⌘', '⌘', ' → ', 'Settings →', '↔', 'Alt+↑/↓', 'A→Z', '…'];
 
 const stripProse = (s) => PROSE_OK.reduce((t, p) => t.split(p).join(''), s);
-const isGlyphText = (s) => GLYPH.test(stripProse(s)) || s.trim() === '?';
+const isGlyphText = (s) => GLYPH.test(stripProse(s)) || ['?', '+'].includes(s.trim());
 
 function jsFiles() {
   const out = ['app.js'];
@@ -42,12 +42,11 @@ export function glyphLines(src) {
 
 describe('the guard itself', () => {
   it('flags emoji, arrows, geometric shapes and a bare question mark', () => {
-    for (const g of ['🔍', '⚙', '▾', '▶', '↺', '✕', '⋯', '⋮', '⊞', '⟳', '☰', '✓']) expect(isGlyphText(g)).toBe(true);
-    expect(isGlyphText('?')).toBe(true);
+    for (const g of ['🔍', '⚙', '▾', '▶', '↺', '✕', '⋯', '⋮', '⊞', '⟳', '☰', '✓', '×', '‹', '›', '＋', '?', '+']) expect(isGlyphText(g)).toBe(true);
   });
 
   it('lets keyboard and prose text through', () => {
-    for (const t of ['Ctrl/⌘+S', 'Settings → Editor', 'Alt+↑/↓', 'Loading…', 'Help?', 'Copy']) expect(isGlyphText(t)).toBe(false);
+    for (const t of ['Ctrl/⌘+S', 'Settings → Editor', 'Alt+↑/↓', 'Loading…', 'Help?', 'Copy', 'A+B']) expect(isGlyphText(t)).toBe(false);
   });
 
   it('skips comments and tagged lines but not code', () => {

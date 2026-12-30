@@ -136,7 +136,7 @@ import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createAiPanel } from '/lib/ai-panel.js';
 import { createInstaller } from '/lib/install.js';
-import { setIcon, hydrateIcons } from '/lib/icons.js';
+import { icon, setIcon, hydrateIcons } from '/lib/icons.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
   getPlacement, setPlacement, togglePlacement, applyPlacement,
@@ -1473,7 +1473,8 @@ function drawBookmarks() {
     const rm = document.createElement("button");
     rm.className = "bookmark-remove btn icon-btn ghost";
     rm.title = "Remove pin";
-    rm.textContent = "×";
+    setIcon(rm, "xmark");
+    rm.setAttribute("aria-label", "Remove pin");
     rm.onclick = (e) => { e.stopPropagation(); removeBookmark(slug, path); drawBookmarks(); };
     item.append(link, rm);
     list.append(item);
@@ -3731,7 +3732,7 @@ async function boot() {
 // Pseudo-options ride at the bottom of the selector. Their values can
 // never collide with a real slug: underscores are illegal there.
 const NOTEBOOK_ACTIONS = [
-  { value: "__new__", label: "＋ New notebook…" },
+  { value: "__new__", label: "New notebook…" },
   { value: "__rename__", label: "Rename notebook…" },
   { value: "__delete__", label: "Delete notebook…" },
 ];
@@ -7255,7 +7256,7 @@ function trashRow(en) {
 
   const forget = document.createElement("button");
   forget.className = "btn small icon-btn ghost-danger";
-  forget.textContent = "×";
+  setIcon(forget, "xmark");
   forget.title = "Delete this note permanently";
   forget.setAttribute("aria-label", `Delete ${en.origPath || en.name} permanently`);
   forget.onclick = () => guarded(async () => {
@@ -9863,7 +9864,7 @@ function renderAttachmentsPager(pager, pageCount) {
   const prev = document.createElement("button");
   prev.type = "button";
   prev.className = "btn small ghost";
-  prev.textContent = "‹ Prev";
+  setIcon(prev, "chevron-left", "Prev");
   prev.dataset.pageAction = "prev";
   prev.disabled = _attachmentsPage === 0;
   prev.addEventListener("click", () => {
@@ -9876,7 +9877,7 @@ function renderAttachmentsPager(pager, pageCount) {
   const next = document.createElement("button");
   next.type = "button";
   next.className = "btn small ghost";
-  next.textContent = "Next ›";
+  next.replaceChildren("Next ", icon("chevron-right"));
   next.dataset.pageAction = "next";
   next.disabled = _attachmentsPage >= pageCount - 1;
   next.addEventListener("click", () => {

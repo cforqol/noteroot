@@ -151,6 +151,18 @@ describe('security: a string is never markup', () => {
     }
   });
 
+  it('Settings > About credits Font Awesome Free with its licence link (CC BY 4.0)', () => {
+    document.body.innerHTML = read('index.html').replace(/^[\s\S]*?<body[^>]*>/i, '').replace(/<\/body>[\s\S]*$/i, '');
+    const about = document.getElementById('set-about');
+    expect(about.textContent).toMatch(/Font Awesome Free 6\.7\.2/);
+    expect(about.textContent).toContain('CC BY 4.0');
+    const a = about.querySelector('a[href="https://fontawesome.com/license/free"]');
+    expect(a).not.toBeNull();
+    expect(a.getAttribute('rel')).toContain('noopener');
+    const version = /Font Awesome Free (\d+\.\d+\.\d+)/.exec(read('lib/icons.js'))[1];
+    expect(about.textContent).toContain(`Font Awesome Free ${version}`);
+  });
+
   it('ships the licence text', () => {
     expect(read('lib/vendor/fontawesome/LICENSE.txt')).toContain('Font Awesome Free License');
   });

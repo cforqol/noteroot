@@ -108,7 +108,7 @@ function mountPomodoro(host) {
   settingsBtn.setAttribute("aria-expanded", "false");
 
   const close = document.createElement("button");
-  close.type = "button"; close.className = "pomo-close btn ghost"; close.textContent = "×";
+  close.type = "button"; close.className = "pomo-close btn ghost"; setIcon(close, "xmark");
   close.setAttribute("aria-label", "Close timer");
   header.append(titleEl, settingsBtn, close);
 
