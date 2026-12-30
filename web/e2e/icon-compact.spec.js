@@ -83,6 +83,13 @@ async function openDrawer(page) {
   await expect.poll(async () => (await page.locator('#sidebar').boundingBox()).x).toBe(0);
 }
 
+// Close the drawer and wait for its slide-out transition to finish, so a probe
+// never sees the sidebar still covering the bars.
+async function closeDrawer(page) {
+  await page.evaluate(() => document.body.classList.remove('tree-open'));
+  await expect.poll(() => page.locator('#sidebar').evaluate((el) => el.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
+}
+
 const height = (page, sel) => page.locator(sel).first().evaluate((el) => el.getBoundingClientRect().height);
 
 async function openNote(page) {
@@ -144,7 +151,7 @@ test('phone: note bar buttons keep a 40 px hit height with a note open (QA-1.1)'
   await openApp(page, MOBILE);
   await openDrawer(page);
   await openNote(page);
-  await page.evaluate(() => document.body.classList.remove('tree-open'));
+  await closeDrawer(page);
   const bad = await page.evaluate(() => {
     const out = [];
     for (const el of document.querySelectorAll('.note-bar .btn')) {
@@ -167,7 +174,7 @@ test('phone: edit toolbar buttons keep a 40 px hit height (QA-2.1)', async ({ pa
   await openApp(page, MOBILE);
   await openDrawer(page);
   await openNote(page);
-  await page.evaluate(() => document.body.classList.remove('tree-open'));
+  await closeDrawer(page);
   await page.evaluate(() => document.getElementById('editbtn').click());
   await expect(page.locator('#editor')).toBeVisible();
   const bad = await page.evaluate(() => {
