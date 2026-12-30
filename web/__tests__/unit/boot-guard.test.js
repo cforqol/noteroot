@@ -15,6 +15,7 @@ function rig({ search = '', online = true, stored = null, regs = 2, cacheNames }
   const unregistered = [];
   const deleted = [];
   const messages = [];
+  const actions = [];
   const env = {
     win: {
       addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
@@ -34,12 +35,12 @@ function rig({ search = '', online = true, stored = null, regs = 2, cacheNames }
     now: () => 1_000_000,
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout: jest.fn(),
-    showMessage: (m) => messages.push(m),
+    showMessage: (m, action) => { messages.push(m); actions.push(action); },
   };
   const g = create(env);
   const fire = (type, ev) => (listeners[type] || []).forEach((fn) => fn(ev));
   const settle = () => new Promise((r) => setTimeout(r, 0));
-  return { g, env, fire, timers, store, unregistered, deleted, messages, settle };
+  return { g, env, fire, timers, store, unregistered, deleted, messages, actions, settle };
 }
 
 const scriptError = (src = '/lib/tree-view.js') => ({ target: { tagName: 'SCRIPT', src: `http://x${src}` } });
@@ -147,6 +148,17 @@ test('it gives up after the allowed attempts and says how to reset by hand, with
   expect(r.env.location.reload).not.toHaveBeenCalled();
   expect(r.messages).toHaveLength(1);
   expect(r.messages[0]).toContain('nr-reset=1');
+});
+
+test('the give-up message carries a button that resets', async () => {
+  const r = rig({ stored: { n: MAX_ATTEMPTS, at: 1_000_000 - 1000 } });
+  r.env.location.assign = jest.fn();
+  r.g.start();
+  r.fire('error', scriptError());
+  await r.settle();
+  expect(r.actions[0].label).toBe('Reset now');
+  r.actions[0].run();
+  expect(r.env.location.assign).toHaveBeenCalledWith(expect.stringContaining('?nr-reset=1'));
 });
 
 test('without working storage the cap still holds in memory', async () => {

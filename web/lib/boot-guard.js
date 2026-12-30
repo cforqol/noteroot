@@ -66,7 +66,10 @@
       repairing = true;
       const attempts = readAttempts();
       if (attempts.n >= MAX_ATTEMPTS) {
-        env.showMessage(`noteroot could not start. Open ${env.location.pathname}?${RESET_PARAM}=1 to reset the offline files, or clear this site's data in the browser.`);
+        env.showMessage(
+          `noteroot could not start. Reset the offline files with the button, or clear this site's data in the browser. (Or open ${env.location.pathname}?${RESET_PARAM}=1.)`,
+          { label: 'Reset now', run: () => env.location.assign(`${env.location.pathname}?${RESET_PARAM}=1`) },
+        );
         return;
       }
       countAttempt(attempts);
@@ -121,12 +124,20 @@
   root.NoterootBootGuard = api;
 
   if (root.document && root.location && !root.__NR_BOOT_GUARD_MANUAL) {
-    const showMessage = (text) => {
+    const showMessage = (text, action) => {
       const d = root.document.createElement('div');
       d.id = 'nr-boot-guard-note';
       d.setAttribute('role', 'alert');
       d.style.cssText = 'position:fixed;left:0;right:0;top:0;padding:12px;background:#fee;color:#600;font:14px sans-serif;z-index:99999';
       d.textContent = text;
+      if (action) {
+        const b = root.document.createElement('button');
+        b.type = 'button';
+        b.textContent = action.label;
+        b.style.cssText = 'margin-left:12px;padding:4px 10px;font:inherit;cursor:pointer';
+        b.addEventListener('click', action.run);
+        d.appendChild(b);
+      }
       root.document.body.appendChild(d);
     };
     const hideMessage = () => { const n = root.document.getElementById('nr-boot-guard-note'); if (n) n.remove(); };
