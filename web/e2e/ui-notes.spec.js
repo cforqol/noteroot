@@ -998,14 +998,15 @@ test('the note panel carries the contents, tags and links; the reading column ca
   await expect(page.locator('#rp-back')).toContainText('other');
 
   // A TOC entry scrolls the note, not the page.
-  const scrolled = await page.evaluate(async () => {
+  // The reader can be redrawn once more just after a note opens (the header fix saves and
+  // re-renders), which rebuilds the contents and resets the scroll; each attempt is one
+  // synchronous click on the current entry, so it is retried until it lands on a settled note.
+  await expect.poll(() => page.evaluate(() => {
     const art = document.getElementById('note');
     art.scrollTop = 0;
     document.querySelectorAll('#rp-toc a')[1].click();
-    await new Promise((r) => setTimeout(r, 50));
     return art.scrollTop;
-  });
-  expect(scrolled).toBeGreaterThan(0);
+  })).toBeGreaterThan(0);
 
   // Hiding the panel gives the room back to the reading column.
   const wide = await page.locator('#note').boundingBox();
