@@ -50,6 +50,7 @@ export function createDock({ root, views, label, onSelect }) {
     const text = doc.createElement('span');
     text.className = 'dock-label';
     text.textContent = v.label;
+    b.title = v.label;
     b.append(icon, text);
     b.addEventListener('click', () => select(v.id));
     b.addEventListener('keydown', (e) => onKey(e, v.id));

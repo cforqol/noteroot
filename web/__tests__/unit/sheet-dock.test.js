@@ -181,3 +181,12 @@ test('a view whose elements have no ids gets no aria-controls', () => {
   ] });
   expect(tab(r, 'a').hasAttribute('aria-controls')).toBe(false);
 });
+
+test('every tab has a tooltip equal to its label and a .dock-label (#400)', () => {
+  const { root } = setup();
+  for (const [id, label] of [['notes', 'Notes'], ['tags', 'Tags'], ['trash', 'Trash']]) {
+    const t = tab(root, id);
+    expect(t.title).toBe(label);
+    expect(t.querySelector('.dock-label').textContent).toBe(label);
+  }
+});

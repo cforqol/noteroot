@@ -100,17 +100,27 @@ export function icon(name) {
 
 /**
  * Replace the children of el with the icon, followed by text when given, and
- * record the name in data-fa. A name that is not a bundled icon (a plugin's
+ * record the name in data-fa. The text sits in span.btn-label and the element
+ * gets class with-label (ADR 0018). A name that is not a bundled icon (a plugin's
  * own glyph) is drawn as plain text and leaves no data-fa.
  */
 export function setIcon(el, name, text = "") {
+  el.classList.remove("with-label");
   if (!hasIcon(name)) {
     delete el.dataset.fa;
     el.replaceChildren(document.createTextNode(text ? `${name} ${text}` : String(name)));
     return el;
   }
   const kids = [icon(name)];
-  if (text) kids.push(document.createTextNode(` ${text}`));
+  if (text) {
+    // The span lets Settings hide the text visually while it stays the
+    // accessible name (ADR 0018).
+    const label = document.createElement("span");
+    label.className = "btn-label";
+    label.textContent = ` ${text}`;
+    kids.push(label);
+    el.classList.add("with-label");
+  }
   el.replaceChildren(...kids);
   el.dataset.fa = name;
   return el;

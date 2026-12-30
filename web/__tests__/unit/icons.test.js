@@ -64,7 +64,7 @@ describe('setIcon()', () => {
     setIcon(el, 'bars', 'Edit');
     expect(el.firstElementChild.tagName).toBe('svg');
     expect(el.textContent.trim()).toBe('Edit');
-    expect(el.lastChild.nodeType).toBe(3);
+    expect(el.lastElementChild.className).toBe('btn-label');
   });
 
   it('replaces, never stacks, the previous icon', () => {
@@ -84,6 +84,34 @@ describe('setIcon()', () => {
     expect('fa' in el.dataset).toBe(false);
     setIcon(el, '🍅', 'Pomodoro');
     expect(el.textContent).toBe('🍅 Pomodoro');
+  });
+
+  it('wraps the label in span.btn-label and marks the element with-label (#400)', () => {
+    setIcon(el, 'pen', 'Edit');
+    const label = el.querySelector('span.btn-label');
+    expect(label.textContent.trim()).toBe('Edit');
+    expect(el.classList.contains('with-label')).toBe(true);
+    expect(el.textContent.trim()).toBe('Edit');
+    expect(el.firstElementChild.tagName).toBe('svg');
+  });
+
+  it('does not stack labels and drops with-label when called without text', () => {
+    setIcon(el, 'pen', 'Edit');
+    setIcon(el, 'pen', 'Edit');
+    expect(el.querySelectorAll('.btn-label')).toHaveLength(1);
+    setIcon(el, 'pen');
+    expect(el.querySelector('.btn-label')).toBeNull();
+    expect(el.classList.contains('with-label')).toBe(false);
+  });
+
+  it('gives a plugin glyph neither a span nor with-label, and clears an earlier one', () => {
+    setIcon(el, 'pen', 'Edit');
+    setIcon(el, '🍅', 'Pomodoro');
+    expect(el.querySelector('.btn-label')).toBeNull();
+    expect(el.classList.contains('with-label')).toBe(false);
+    setIcon(el, 'constructor', 'x');
+    expect(el.children).toHaveLength(0);
+    expect(el.classList.contains('with-label')).toBe(false);
   });
 
   it('returns the element', () => {
