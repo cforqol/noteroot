@@ -72,3 +72,4 @@
 2026-12-29T17:29:06Z released 0.11.0 (PR #397 merge 692edd3, tag 0.11.0 on both remotes, GitHub release, milestone closed; #42 #237 #347 #361 #365 #366 #395 #396 moved to 0.12.0); started 0.12.0
 2026-12-30T04:39:55Z closed #395 undo after conflict Reload: textarea re-inserted to drop undo history; security APPROVED, QA r1 PASS; Lows: long ADR line, jsdom test limits
 2026-12-30T07:59:36Z #396 partial: undo-after-autosave e2e made load-tolerant (commit pushed); Vim :w flake not reproduced, ticket stays open
+2026-12-30T08:28:25Z owner: #366 closed not planned; #365 deferred to 0.13.0; #347 reworked into icon tickets #399 #400 (Font Awesome Free bundled, smaller icons, hide-labels setting); #237 #42 #361 #396 awaiting decision
