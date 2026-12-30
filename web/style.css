@@ -451,9 +451,14 @@ body[data-sidebar-locked="off"] #trash-section .trash-toggle {
 .node.active { color: var(--accent); font-weight: 500; }
 .row:has(> .node.active) { background: var(--accent-soft); }
 .node.multi { background: var(--hover); font-weight: 500; }
-.node.multi::before { content: "✓ "; color: var(--accent); font-weight: 700; }
+/* Marks are CSS masks of the bundled icons (ADR 0017): data: SVG, coloured by currentColor. */
+.node.multi::before {
+  content: ""; display: inline-block; width: 0.9em; height: 0.9em; background: currentColor; vertical-align: -0.125em;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath d='M438.6 105.4c12.5 12.5 12.5 32.8 0 45.3l-256 256c-12.5 12.5-32.8 12.5-45.3 0l-128-128c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0L160 338.7 393.4 105.4c12.5-12.5 32.8-12.5 45.3 0z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath d='M438.6 105.4c12.5 12.5 12.5 32.8 0 45.3l-256 256c-12.5 12.5-32.8 12.5-45.3 0l-128-128c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0L160 338.7 393.4 105.4c12.5-12.5 32.8-12.5 45.3 0z'/%3E%3C/svg%3E") center / contain no-repeat; color: var(--accent); margin-right: 4px;
+}
 .node.split-open .label::after {
-  content: "◫"; margin-left: 6px; font-size: 11px; color: var(--muted);
+  content: ""; display: inline-block; width: 11px; height: 11px; background: currentColor; vertical-align: -0.125em;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath d='M0 96C0 60.7 28.7 32 64 32l384 0c35.3 0 64 28.7 64 64l0 320c0 35.3-28.7 64-64 64L64 480c-35.3 0-64-28.7-64-64L0 96zm64 64l0 256 160 0 0-256L64 160zm384 0l-160 0 0 256 160 0 0-256z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath d='M0 96C0 60.7 28.7 32 64 32l384 0c35.3 0 64 28.7 64 64l0 320c0 35.3-28.7 64-64 64L64 480c-35.3 0-64-28.7-64-64L0 96zm64 64l0 256 160 0 0-256L64 160zm384 0l-160 0 0 256 160 0 0-256z'/%3E%3C/svg%3E") center / contain no-repeat; margin-left: 6px; color: var(--muted);
 }
 /* Icon-only buttons (#84 follow-up), not text ("Move…", "Download",
    "Delete"): the bar sits in a fixed-width sidebar and must always fit
@@ -464,7 +469,10 @@ body[data-sidebar-locked="off"] #trash-section .trash-toggle {
   font-size: 12px; color: var(--fg); flex-wrap: nowrap;
 }
 .multi-bar .btn.ghost-danger { color: var(--danger); border-color: var(--danger); }
-.multi-count::before { content: "✓ "; color: var(--accent); font-weight: 700; }
+.multi-count::before {
+  content: ""; display: inline-block; width: 0.9em; height: 0.9em; background: currentColor; vertical-align: -0.125em;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath d='M438.6 105.4c12.5 12.5 12.5 32.8 0 45.3l-256 256c-12.5 12.5-32.8 12.5-45.3 0l-128-128c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0L160 338.7 393.4 105.4c12.5-12.5 32.8-12.5 45.3 0z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath d='M438.6 105.4c12.5 12.5 12.5 32.8 0 45.3l-256 256c-12.5 12.5-32.8 12.5-45.3 0l-128-128c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0L160 338.7 393.4 105.4c12.5-12.5 32.8-12.5 45.3 0z'/%3E%3C/svg%3E") center / contain no-repeat; color: var(--accent); margin-right: 4px;
+}
 .multi-count { font-weight: 600; white-space: nowrap; }
 .node.dir.selected .label { text-decoration: underline; text-underline-offset: 3px; }
 .kids { margin-left: 12px; }
