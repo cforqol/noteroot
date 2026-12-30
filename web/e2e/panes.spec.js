@@ -86,11 +86,11 @@ test.describe.configure({ mode: 'serial' });
 
 test('the caret next to + opens New note / New folder / Import file', async ({ page }) => {
   await openApp(page);
-  await expect(page.locator('#new-note')).toHaveText('+');
+  await expect(page.locator('#new-note')).toHaveAttribute('data-fa', 'plus');
   await expect(page.locator('#new-folder')).toBeHidden();
   await page.click('#new-more');
   await expect(page.locator('#new-more')).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('.ctx-menu .ctx-item')).toHaveText(['New note', 'New note with name…', 'New note from template…', 'New note from URL…', 'New folder', 'Import file…']);
+  await expect(page.locator('.ctx-menu .ctx-item')).toHaveText(['New note', 'New note with name…', 'New note from template…', 'New note from URL…', 'Voice note', 'New folder', 'Import file…']);
   await page.keyboard.press('Escape');
   await expect(page.locator('.ctx-menu')).toHaveCount(0);
 });
