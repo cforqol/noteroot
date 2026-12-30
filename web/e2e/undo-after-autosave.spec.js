@@ -76,8 +76,14 @@ async function openEditor(page, name) {
   const ta = page.locator('#editbody');
   await ta.click();
   // Opening a note may fix its header once on its own; let that PUT pass so
-  // the counts below only see what the test causes.
-  await page.waitForTimeout(1200);
+  // the counts below only see what the test causes. A fixed pause is too
+  // short on a loaded machine (#396): wait until no PUT has arrived for
+  // longer than the autosave delay.
+  let seen = -1;
+  for (let i = 0; i < 40 && seen !== puts.length; i++) {
+    seen = puts.length;
+    await page.waitForTimeout(1500);
+  }
   puts = [];
   return ta;
 }
@@ -149,9 +155,10 @@ test('caret and scroll survive the autosave, the undo and the redo; typing after
   expect(await caret(ta)).toEqual([typed.length, typed.length]);
   expect(await scrollTop(ta)).toBe(top0);
 
+  const beforeZ = puts.length;
   await page.keyboard.insertText('Z');
   await expect(ta).toHaveValue(`${typed}Z`);
-  await expect.poll(() => puts.length, { timeout: 8000 }).toBe(2);
+  await expect.poll(() => puts.length, { timeout: 8000 }).toBe(beforeZ + 1);
   expect(headerOf(await value(ta))).toBe(headerOf(base));
 });
 
