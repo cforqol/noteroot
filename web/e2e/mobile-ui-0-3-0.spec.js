@@ -85,8 +85,12 @@ async function openDrawer(page) {
 }
 
 async function openNote(page) {
-  await page.locator('#tree [data-path="a.md"]').first().click({ force: true });
-  await expect(page.locator('#note')).toContainText('zebrafish');
+  // The tree can be redrawn just after it first shows (the click then lands on a detached
+  // row), so the click is retried until the note actually opens.
+  await expect(async () => {
+    await page.locator('#tree [data-path="a.md"]').first().click({ force: true, timeout: 3000 });
+    await expect(page.locator('#note')).toContainText('zebrafish', { timeout: 3000 });
+  }).toPass({ timeout: 30000 });
   await expect(page.locator('#note-bar')).toBeVisible();
 }
 
