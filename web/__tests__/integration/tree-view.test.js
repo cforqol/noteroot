@@ -33,8 +33,8 @@ test('renders folders, notes, counts in brackets and returns totals', () => {
   expect(notes.map((n) => n.textContent)).toEqual(['plan', 'x', 'top']);
   expect(notes[0].dataset.path).toBe('work/plan.md');
   expect(dirs[0].getAttribute('aria-expanded')).toBe('true');
-  expect(dirs[0].querySelector('.caret').textContent).toBe('▾');
-  expect(dirs[0].querySelector('.icon').textContent).toBe('📂');
+  expect(dirs[0].querySelector('.caret').dataset.fa).toBe('caret-down');
+  expect(dirs[0].querySelector('.icon').dataset.fa).toBe('folder-open');
 });
 
 describe('offline cache status dot (#119)', () => {
@@ -102,8 +102,8 @@ test('collapsed folders hide children and show closed icon', () => {
   expect(el.querySelector('[data-path="work/plan.md"]')).toBeNull();
   const work = el.querySelector('[data-path="work"]');
   expect(work.getAttribute('aria-expanded')).toBe('false');
-  expect(work.querySelector('.caret').textContent).toBe('▸');
-  expect(work.querySelector('.icon').textContent).toBe('📁');
+  expect(work.querySelector('.caret').dataset.fa).toBe('caret-right');
+  expect(work.querySelector('.icon').dataset.fa).toBe('folder');
   expect(work.querySelector('.count').textContent).toBe('[2]');
 });
 
@@ -187,7 +187,7 @@ test('a locked folder is dimmed, shows a lock and hides its children', () => {
   renderTree(el, lockedTree);
   const dir = el.querySelector('[data-path="secret"]');
   expect(dir.classList.contains('locked')).toBe(true);
-  expect(dir.querySelector('.icon').textContent).toBe('🔒');
+  expect(dir.querySelector('.icon').dataset.fa).toBe('lock');
   expect(dir.querySelector('.count').textContent).toBe('');
   expect(el.querySelector('[data-path="secret/x.md"]')).toBeNull();
 });
@@ -199,7 +199,7 @@ test('a locked note carries a lock glyph and the locked class', () => {
   });
   const note = el.querySelector('[data-path="vault.md"]');
   expect(note.classList.contains('locked')).toBe(true);
-  expect(note.querySelector('.lock-icon').textContent).toBe('🔒');
+  expect(note.querySelector('.lock-icon').dataset.fa).toBe('lock');
   expect(note.querySelector('.label').textContent).toBe('vault');
 });
 

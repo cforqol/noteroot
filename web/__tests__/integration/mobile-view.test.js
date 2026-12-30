@@ -197,8 +197,9 @@ describe('phone view (#83)', () => {
     expect($('noteactionsbtn').hidden).toBe(false);
     expect($('editbtn').hidden).toBe(true);
     $('noteactionsbtn').click();
-    const labels = [...document.querySelectorAll('.ctx-item')].map((b) => b.textContent);
-    expect(labels).toEqual(['⧉ Copy', '🕐 History', '▶ Scroll', '✎ Edit']);
+    const labels = [...document.querySelectorAll('.ctx-item')].map((b) => b.textContent.trim());
+    expect(labels).toEqual(['Copy', 'History', 'Scroll', 'Edit']);
+    expect([...document.querySelectorAll('.ctx-item')].map((b) => b.dataset.fa)).toEqual(['copy', 'clock-rotate-left', 'play', 'pen']);
     [...document.querySelectorAll('.ctx-item')][3].click();
     await until(() => !$('editor').hidden, 'editor opened');
   });

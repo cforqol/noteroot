@@ -16,6 +16,7 @@
  * hidden and, if it was active, the first available view takes over. The
  * bar itself is hidden when fewer than two views are available.
  */
+import { setIcon } from '/lib/icons.js';
 
 export const OFF_CLASS = 'dock-off';
 const SETTINGS_OFF = 'sidebar-section-off';
@@ -45,7 +46,7 @@ export function createDock({ root, views, label, onSelect }) {
     const icon = doc.createElement('span');
     icon.className = 'dock-icon';
     icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = v.icon;
+    setIcon(icon, v.icon);
     const text = doc.createElement('span');
     text.className = 'dock-label';
     text.textContent = v.label;

@@ -606,7 +606,7 @@ describe('CRUD', () => {
     await menuAction('empty', 'Icon & color…');
     await until(() => q('.dialog'), 'dialog');
     q('.dialog button[data-action=reset]').click();
-    await until(() => node('empty').querySelector('.icon').textContent === '📂', 'icon reset');
+    await until(() => node('empty').querySelector('.icon').dataset.fa === 'folder-open', 'icon reset');
   });
 
   test('renaming a folder carries its decoration with it', async () => {
@@ -1069,7 +1069,8 @@ describe('trash sidebar section (#109)', () => {
   test('the sort-by menu offers "Days until delete" while retention is enabled, and re-selecting Title keeps it closed', async () => {
     $('trash-sort-field').click();
     await until(() => q('.ctx-menu'), 'sort menu');
-    expect(qa('.ctx-menu .ctx-item').map((b) => b.textContent)).toEqual(['✓ Title (A→Z)', 'Days until delete']);
+    expect(qa('.ctx-menu .ctx-item').map((b) => b.textContent.trim())).toEqual(['Title (A→Z)', 'Days until delete']);
+    expect(qa('.ctx-menu .ctx-item').map((b) => b.dataset.fa)).toEqual(['check', undefined]); // the current sort is marked
     qa('.ctx-menu .ctx-item')[0].click(); // re-pick Title; also closes the menu
     expect(q('.ctx-menu')).toBeNull();
   });
@@ -2205,8 +2206,8 @@ describe('plugin buttons in the top bar layout (#82, #168)', () => {
     window.__phone = true;
     window.dispatchEvent(new Event('nr:topbar-layout'));
     $('morebtn').click();
-    const labels = () => qa('.ctx-menu .ctx-item').map((b) => b.textContent);
-    expect(labels()).toContain('⚙ Settings');
+    const labels = () => qa('.ctx-menu .ctx-item').map((b) => b.textContent.trim());
+    expect(labels()).toContain('Settings');
     expect(labels().some((l) => l.endsWith('Calendar'))).toBe(false);
     document.body.click();
 

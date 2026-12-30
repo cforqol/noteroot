@@ -33,8 +33,12 @@ export function collapsedEntries(doc = document) {
 
 /** showMenu() items; choosing one clicks the control it stands for. */
 export function collapsedMenuItems(doc = document) {
-  return collapsedEntries(doc).map((c) => ({
-    label: `${c.el.textContent.trim()} ${c.label}`.trim(),
-    onSelect: () => c.el.click(),
-  }));
+  return collapsedEntries(doc).map((c) => {
+    const icon = c.el.dataset.fa;
+    return {
+      label: icon ? c.label : `${c.el.textContent.trim()} ${c.label}`.trim(),
+      ...(icon && { icon }),
+      onSelect: () => c.el.click(),
+    };
+  });
 }

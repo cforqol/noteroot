@@ -5,7 +5,8 @@ describe('noteActionItems', () => {
   test('lists copy, history and edit, each calling its handler', () => {
     const h = { copy: jest.fn(), history: jest.fn(), edit: jest.fn() };
     const items = noteActionItems(h);
-    expect(items.map((i) => i.label)).toEqual(['⧉ Copy', '🕐 History', '✎ Edit']);
+    expect(items.map((i) => i.label)).toEqual(['Copy', 'History', 'Edit']);
+    expect(items.map((i) => i.icon)).toEqual(['copy', 'clock-rotate-left', 'pen']);
     items.forEach((i) => i.onSelect());
     expect(h.copy).toHaveBeenCalledTimes(1);
     expect(h.history).toHaveBeenCalledTimes(1);
@@ -15,11 +16,13 @@ describe('noteActionItems', () => {
   test('offers Scroll or Stop scrolling between History and Edit when auto-scroll is wired (#299)', () => {
     const toggle = jest.fn();
     const idle = noteActionItems({ copy() {}, history() {}, edit() {}, autoscroll: { running: false, toggle } });
-    expect(idle.map((i) => i.label)).toEqual(['⧉ Copy', '🕐 History', '▶ Scroll', '✎ Edit']);
+    expect(idle.map((i) => i.label)).toEqual(['Copy', 'History', 'Scroll', 'Edit']);
+    expect(idle[2].icon).toBe('play');
     idle[2].onSelect();
     expect(toggle).toHaveBeenCalledTimes(1);
     const busy = noteActionItems({ copy() {}, history() {}, edit() {}, autoscroll: { running: true, toggle } });
-    expect(busy[2].label).toBe('⏸ Stop scrolling');
+    expect(busy[2].label).toBe('Stop scrolling');
+    expect(busy[2].icon).toBe('pause');
   });
 });
 

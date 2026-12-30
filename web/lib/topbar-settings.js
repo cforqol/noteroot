@@ -1,11 +1,12 @@
 // Settings > Top bar (#82, #167): show, hide and reorder the top bar items.
+import { setIcon } from '/lib/icons.js';
 import { TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout, resetTopbarLayout, pruneTopbarLayout } from '/lib/prefs.js';
 
-function button(cls, text, label) {
+function button(cls, icon, label) {
   const b = document.createElement('button');
   b.type = 'button';
   b.className = `btn small icon-btn ghost ${cls}`;
-  b.textContent = text;
+  setIcon(b, icon);
   b.setAttribute('aria-label', label);
   b.title = label;
   return b;
@@ -69,7 +70,7 @@ export function renderTopbarSettings(container, { isAvailable = () => true, isGo
     const icon = document.createElement('span');
     icon.className = 'topbar-row-icon';
     icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = item.icon;
+    setIcon(icon, item.icon);
 
     const name = document.createElement('span');
     name.className = 'topbar-row-name';
@@ -84,10 +85,10 @@ export function renderTopbarSettings(container, { isAvailable = () => true, isGo
       commit({ order: layout.order, hidden });
     });
 
-    const up = button('topbar-up', '↑', `Move ${item.label} up`);
+    const up = button('topbar-up', 'arrow-up', `Move ${item.label} up`);
     up.disabled = i === 0;
     up.addEventListener('click', () => move(id, -1, false));
-    const down = button('topbar-down', '↓', `Move ${item.label} down`);
+    const down = button('topbar-down', 'arrow-down', `Move ${item.label} down`);
     down.disabled = i === visible.length - 1;
     down.addEventListener('click', () => move(id, 1, false));
 

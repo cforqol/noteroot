@@ -27,7 +27,7 @@ describe('renderTopbarSettings (#82, #167)', () => {
   test('lists every item with its icon and name, in the saved order', () => {
     expect(rowIds()).toEqual(DEFAULT_IDS);
     expect(row('theme').textContent).toContain('Theme');
-    expect(row('theme').textContent).toContain('◐');
+    expect(row('theme').querySelector('.topbar-row-icon').dataset.fa).toBe('circle-half-stroke');
   });
 
   test('renders the saved order and visibility', () => {

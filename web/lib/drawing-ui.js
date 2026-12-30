@@ -4,6 +4,7 @@
  * editor uploads like any other attachment. The strokes live in drawing.js.
  */
 
+import { setIcon } from './icons.js';
 import { formDialog } from './dialog.js';
 import {
   PALETTE, SIZES, createDrawing, paint, sheetSize, drawingFileName,
@@ -16,8 +17,9 @@ function node(doc, tag, className, text) {
   return e;
 }
 
-function button(doc, label, text, className = 'btn small ghost') {
-  const b = node(doc, 'button', className, text);
+function button(doc, label, icon, className = 'btn small ghost') {
+  const b = node(doc, 'button', className);
+  setIcon(b, icon);
   b.type = 'button';
   b.setAttribute('aria-label', label);
   b.title = label;
@@ -46,8 +48,8 @@ export function createDrawingPad(doc = document, win = window) {
 
   const redraw = () => paint(ctx, model.strokes(), width, height);
 
-  const penBtn = button(doc, 'Pen', '✎');
-  const eraserBtn = button(doc, 'Eraser', '⌫');
+  const penBtn = button(doc, 'Pen', 'pen');
+  const eraserBtn = button(doc, 'Eraser', 'eraser');
   const swatches = PALETTE.map((c) => {
     const b = button(doc, c.name, '', 'draw-swatch');
     b.style.background = c.value;
@@ -62,8 +64,8 @@ export function createDrawingPad(doc = document, win = window) {
     b.append(dot);
     return b;
   });
-  const undoBtn = button(doc, 'Undo (Ctrl+Z)', '↶');
-  const redoBtn = button(doc, 'Redo (Ctrl+Shift+Z)', '↷');
+  const undoBtn = button(doc, 'Undo (Ctrl+Z)', 'rotate-left');
+  const redoBtn = button(doc, 'Redo (Ctrl+Shift+Z)', 'rotate-right');
   const clearBtn = button(doc, 'Clear the drawing', 'Clear', 'btn small ghost');
   clearBtn.textContent = 'Clear';
 

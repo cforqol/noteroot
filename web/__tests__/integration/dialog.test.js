@@ -272,6 +272,21 @@ describe('showMenu', () => {
     expect($q('.ctx-menu')).toBeNull();
   });
 
+  test('an item with an icon name draws the icon before its label; a label alone stays text', () => {
+    showMenu(0, 0, [
+      { label: 'Copy', icon: 'copy', onSelect() {} },
+      { label: 'Bold', icon: '<img src=x onerror=1>', onSelect() {} },
+      { label: 'Plain', onSelect() {} },
+    ]);
+    const [withIcon, hostile, plain] = [...document.querySelectorAll('.ctx-menu .ctx-item')];
+    expect(withIcon.querySelector('svg.fa-icon')).not.toBeNull();
+    expect(withIcon.dataset.fa).toBe('copy');
+    expect(withIcon.textContent.trim()).toBe('Copy');
+    expect(hostile.querySelector('svg, img')).toBeNull();
+    expect(plain.querySelector('svg')).toBeNull();
+    expect(plain.textContent).toBe('Plain');
+  });
+
   test('outside press and Escape close it; inside press does not', () => {
     showMenu(0, 0, [{ label: 'A', onSelect() {} }]);
     $q('.ctx-menu button').dispatchEvent(new Event('pointerdown', { bubbles: true }));

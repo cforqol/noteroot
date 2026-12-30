@@ -7,20 +7,28 @@ addTopbarItem({ id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon
 addTopbarItem({ id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅' });
 const ALL = [...COLLAPSIBLE, { elementId: 'cal-toggle' }, { elementId: 'pomo-toggle' }];
 
-const ICONS = { notemenu: '⋯', readpanebtn: '▤', themebtn: '◐', helpbtn: '?', settingsbtn: '⚙', 'cal-toggle': '📅', 'pomo-toggle': '🍅' };
+// built-in buttons carry a bundled icon name (data-fa); plugin buttons a text glyph
+const ICONS = { notemenu: 'ellipsis', readpanebtn: 'table-list', themebtn: 'circle-half-stroke', helpbtn: 'circle-question', settingsbtn: 'gear' };
+const GLYPHS = { 'cal-toggle': '📅', 'pomo-toggle': '🍅' };
 
 function build(skip = []) {
   document.body.innerHTML = '<header class="topbar">'
     + ALL.filter((c) => !skip.includes(c.elementId))
-      .map((c) => `<button id="${c.elementId}">${ICONS[c.elementId]}</button>`).join('')
+      .map((c) => (ICONS[c.elementId]
+        ? `<button id="${c.elementId}" data-fa="${ICONS[c.elementId]}"></button>`
+        : `<button id="${c.elementId}">${GLYPHS[c.elementId]}</button>`)).join('')
     + '</header>';
 }
 
 describe('collapsed top bar menu (#82, #172)', () => {
   test('offers every visible right-aligned icon with its icon and name', () => {
     build();
-    expect(collapsedMenuItems().map((i) => i.label)).toEqual([
-      '⋯ Note actions', '▤ Note panel', '◐ Theme', '? Help', '⚙ Settings', '📅 Calendar', '🍅 Pomodoro',
+    const items = collapsedMenuItems();
+    expect(items.map((i) => i.label)).toEqual([
+      'Note actions', 'Note panel', 'Theme', 'Help', 'Settings', '📅 Calendar', '🍅 Pomodoro',
+    ]);
+    expect(items.map((i) => i.icon)).toEqual([
+      'ellipsis', 'table-list', 'circle-half-stroke', 'circle-question', 'gear', undefined, undefined,
     ]);
   });
 
@@ -60,8 +68,8 @@ describe('collapsed top bar menu (#82, #172)', () => {
 
   test('the theme entry shows the icon the button currently has', () => {
     build();
-    document.getElementById('themebtn').textContent = '☀';
-    expect(collapsedMenuItems().find((i) => i.label.endsWith('Theme')).label).toBe('☀ Theme');
+    document.getElementById('themebtn').dataset.fa = 'sun';
+    expect(collapsedMenuItems().find((i) => i.label === 'Theme').icon).toBe('sun');
   });
 });
 

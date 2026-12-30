@@ -1,5 +1,6 @@
 // Table editing aid (#86, #171): a grid dialog for pipe tables that works
 // the same for the plain editor and Vim, which has no cursor to act on.
+import { setIcon } from '/lib/icons.js';
 import { formDialog } from '/lib/dialog.js';
 import { findTables, tableAtLine, replaceTable } from '/lib/tables.js';
 
@@ -10,8 +11,9 @@ function node(tag, className, text) {
   return e;
 }
 
-function iconButton(className, text, label) {
-  const b = node('button', `btn small icon-btn ghost ${className}`, text);
+function iconButton(className, icon, label) {
+  const b = node('button', `btn small icon-btn ghost ${className}`);
+  setIcon(b, icon);
   b.type = 'button';
   b.setAttribute('aria-label', label);
   b.title = label;
@@ -61,7 +63,7 @@ function renderGrid(grid, { header, aligns, rows }) {
   const delCols = node('tr', 'tg-del-cols');
   for (let c = 0; c < ncols; c += 1) {
     const td = node('td');
-    const b = iconButton('tg-del-col', '✕', `Delete column ${c + 1}`);
+    const b = iconButton('tg-del-col', 'xmark', `Delete column ${c + 1}`);
     b.disabled = ncols === 1;
     b.addEventListener('click', () => {
       const s = readTableGrid(grid);
@@ -87,7 +89,7 @@ function renderGrid(grid, { header, aligns, rows }) {
       tr.append(td);
     });
     const td = node('td');
-    const b = iconButton('tg-del-row', '✕', `Delete row ${r + 1}`);
+    const b = iconButton('tg-del-row', 'xmark', `Delete row ${r + 1}`);
     b.addEventListener('click', () => {
       const s = readTableGrid(grid);
       s.rows.splice(r, 1);

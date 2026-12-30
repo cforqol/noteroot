@@ -159,7 +159,7 @@ test('locked folder hides its children until unlocked', async ({ page }) => {
   await page.locator('.modal.dialog button[type="submit"]').click();
   await expect(page.locator('#toast')).toContainText('Locked');
   // The folder shows a lock and its child is gone from the tree.
-  await expect(page.locator('#tree [data-path="vault"] .icon')).toHaveText('🔒');
+  await expect(page.locator('#tree [data-path="vault"] .icon')).toHaveAttribute('data-fa', 'lock');
   await expect(page.locator('#tree [data-path="vault/hidden.md"]')).toHaveCount(0);
 
   await openNodeMenu(page, 'vault');

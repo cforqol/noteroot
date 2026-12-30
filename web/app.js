@@ -136,6 +136,7 @@ import { createPadStore, rekeyPads } from '/lib/pad-store.js';
 import { renderDailyNotes } from '/lib/daily-notes.js';
 import { createAiPanel } from '/lib/ai-panel.js';
 import { createInstaller } from '/lib/install.js';
+import { setIcon, hydrateIcons } from '/lib/icons.js';
 import {
   getTheme, setTheme, nextTheme, applyTheme as applyUserTheme,
   getPlacement, setPlacement, togglePlacement, applyPlacement,
@@ -158,6 +159,11 @@ import {
 const $ = (id) => document.getElementById(id);
 const q = (sel) => document.querySelector(sel);
 const qa = (sel) => [...document.querySelectorAll(sel)];
+
+// Draw the bundled SVG icons of the shipped markup (ADR 0017).
+hydrateIcons();
+/** A fold caret: pointing right when folded, down when open. */
+const setCaret = (el, folded) => setIcon(el, folded ? "caret-right" : "caret-down");
 
 // --- Login mode (#88, ADR 0005) ---
 // The session is an HttpOnly cookie. When the server answers "unauthenticated"
@@ -1002,7 +1008,7 @@ function setupHeadingFolds(container) {
     caret.className = "fold-caret";
     caret.setAttribute("aria-label", "Fold this section");
     caret.setAttribute("aria-expanded", "true");
-    caret.textContent = "▾";
+    setCaret(caret, false);
     caret.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1025,7 +1031,7 @@ function toggleHeadingFold(heading, caret) {
   const level = Number(heading.tagName[1]);
   const folded = !heading.classList.contains("folded");
   heading.classList.toggle("folded", folded);
-  caret.textContent = folded ? "▸" : "▾";
+  setCaret(caret, folded);
   caret.setAttribute("aria-expanded", String(!folded));
   for (let el = heading.nextElementSibling; el; el = el.nextElementSibling) {
     const m = /^H([1-6])$/.exec(el.tagName);
@@ -1079,7 +1085,7 @@ let tagsSeq = 0;
 function drawTagsCollapsed() {
   const on = getTagsCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("tags-list").hidden = on;
-  $("tags-caret").textContent = on ? "▸" : "▾";
+  setCaret($("tags-caret"), on);
   $("tags-toggle").setAttribute("aria-expanded", String(!on));
 }
 
@@ -1248,7 +1254,7 @@ let collectionItems = [];
 function drawCollectionsCollapsed() {
   const on = getCollectionsCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("collections-list").hidden = on;
-  $("collections-caret").textContent = on ? "▸" : "▾";
+  setCaret($("collections-caret"), on);
   $("collections-toggle").setAttribute("aria-expanded", String(!on));
 }
 
@@ -1727,7 +1733,7 @@ async function refreshDailyNotes() {
 function drawDailyNotesCollapsed() {
   const on = getDailyNotesCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("daily-notes-list").hidden = on;
-  $("daily-notes-caret").textContent = on ? "▸" : "▾";
+  setCaret($("daily-notes-caret"), on);
   $("daily-notes-toggle").setAttribute("aria-expanded", String(!on));
 }
 
@@ -1752,7 +1758,7 @@ function drawComments() {
 function drawCommentsFolded() {
   const on = commentsFolded && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("comments-list").hidden = on;
-  $("comments-caret").textContent = on ? "▸" : "▾";
+  setCaret($("comments-caret"), on);
   $("comments-toggle").setAttribute("aria-expanded", String(!on));
 }
 
@@ -3892,7 +3898,7 @@ function refreshAiPanel() {
       const open = $("ai-body").hidden;
       $("ai-body").hidden = !open;
       $("ai-toggle").setAttribute("aria-expanded", String(open));
-      $("ai-caret").textContent = open ? "▾" : "▸";
+      setCaret($("ai-caret"), !open);
     });
   }
   aiPanel.refresh().then(() => {
@@ -7237,7 +7243,7 @@ function trashRow(en) {
 
   const restore = document.createElement("button");
   restore.className = "btn small icon-btn ghost";
-  restore.textContent = "↺";
+  setIcon(restore, "rotate-left");
   restore.title = "Restore";
   restore.setAttribute("aria-label", `Restore ${en.origPath || en.name}`);
   restore.onclick = () => guarded(async () => {
@@ -7272,7 +7278,7 @@ function trashRow(en) {
 function drawTrashCollapsed() {
   const on = getTrashCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("trash-sidebar-list").hidden = on;
-  $("trash-caret").textContent = on ? "▸" : "▾";
+  setCaret($("trash-caret"), on);
   $("trash-toggle").setAttribute("aria-expanded", String(!on));
 }
 
@@ -7288,7 +7294,7 @@ function syncTrashSortUI() {
   const fieldLabel = by === "expires" ? "days until delete" : "title";
   $("trash-sort-field").title = `Sort trash by… (currently: ${fieldLabel})`;
   const dirBtn = $("trash-sort-dir");
-  dirBtn.textContent = dir === "desc" ? "▼" : "▲";
+  setIcon(dirBtn, dir === "desc" ? "caret-down" : "caret-up");
   dirBtn.setAttribute("aria-label", `Sort direction: ${dir === "desc" ? "descending" : "ascending"}`);
   dirBtn.title = `Sort direction: ${dir === "desc" ? "descending" : "ascending"} (click to reverse)`;
 }
@@ -7305,7 +7311,8 @@ $("trash-sort-field")?.addEventListener("click", (e) => {
   // notebook actually purges trashed notes automatically.
   if (trashRetention !== RETENTION_NEVER) items.push({ value: "expires", label: "Days until delete" });
   showMenu(r.left, Math.min(r.bottom + 4, window.innerHeight - 80), items.map((i) => ({
-    label: (i.value === by ? "✓ " : "") + i.label,
+    label: i.label,
+    ...(i.value === by && { icon: "check" }),
     onSelect: pick(i.value),
   })));
 });
@@ -7896,17 +7903,17 @@ function syncNotebookLockBtn() {
   if (!slug) return;
   const { locked, unlocked } = notebookLock;
   if (!locked) {
-    btn.textContent = "🔓";
+    setIcon(btn, "lock-open");
     btn.classList.remove("locked-open");
     btn.setAttribute("aria-label", "Lock this notebook");
     btn.title = "Lock this notebook…";
   } else if (unlocked) {
-    btn.textContent = "🔓";
+    setIcon(btn, "lock-open");
     btn.classList.add("locked-open");
     btn.setAttribute("aria-label", "Lock this notebook again");
     btn.title = "Locked, open in this browser — click to lock again";
   } else {
-    btn.textContent = "🔒";
+    setIcon(btn, "lock");
     btn.classList.remove("locked-open");
     btn.setAttribute("aria-label", "Unlock this notebook");
     btn.title = "Locked — click to unlock";
@@ -8315,12 +8322,12 @@ setupTreeDropZone();
 
 // --- theme, tree placement, phone drawer ---
 
-const THEME_ICON = { auto: "◐", light: "☀", dark: "☾" };
+const THEME_ICON = { auto: "circle-half-stroke", light: "sun", dark: "moon" };
 
 function syncThemeUI() {
   const t = getTheme();
   const b = $("themebtn");
-  b.textContent = THEME_ICON[t];
+  setIcon(b, THEME_ICON[t]);
   b.setAttribute("aria-label", `Theme: ${t}`);
   b.title = `Theme: ${t} (click to change)`;
   const radio = q(`input[name="theme"][value="${t}"]`);
@@ -8397,24 +8404,24 @@ const dockBySheet = {
     onSelect: (id) => { if (id !== "notes") clearMultiNotes(); },
     views: [
       {
-        id: "notes", label: "Notes", icon: "🗒", always: true,
+        id: "notes", label: "Notes", icon: "note-sticky", always: true,
         els: ["bookmarks-section", "multi-bar", "tree-tools", "tree-locked", "tree", "tree-status"].map($),
       },
-      { id: "daily-notes", label: "Daily", icon: "📅", els: [$("daily-notes-section")] },
-      { id: "tags", label: "Tags", icon: "🏷", els: [$("tags-section")] },
-      { id: "collections", label: "Collections", icon: "🗂", els: [$("collections-section")] },
-      { id: "comments", label: "Comments", icon: "💬", els: [$("comments-section")] },
-      { id: "trash", label: "Trash", icon: "🗑", els: [$("trash-section")] },
+      { id: "daily-notes", label: "Daily", icon: "calendar-day", els: [$("daily-notes-section")] },
+      { id: "tags", label: "Tags", icon: "tag", els: [$("tags-section")] },
+      { id: "collections", label: "Collections", icon: "folder-tree", els: [$("collections-section")] },
+      { id: "comments", label: "Comments", icon: "comments", els: [$("comments-section")] },
+      { id: "trash", label: "Trash", icon: "trash-can", els: [$("trash-section")] },
     ],
   }),
   readpane: createDock({
     root: $("readpane"),
     label: "Note panel views",
     views: [
-      { id: "contents", label: "Contents", icon: "☰", els: [$("rp-toc")] },
-      { id: "links", label: "Links", icon: "🔗", els: [$("rp-comments"), $("rp-out"), $("rp-back")] },
-      { id: "tags", label: "Tags", icon: "🏷", els: [$("rp-tags")] },
-      { id: "info", label: "Info", icon: "ⓘ", els: [$("rp-source"), $("rp-frontmatter")] },
+      { id: "contents", label: "Contents", icon: "bars", els: [$("rp-toc")] },
+      { id: "links", label: "Links", icon: "link", els: [$("rp-comments"), $("rp-out"), $("rp-back")] },
+      { id: "tags", label: "Tags", icon: "tag", els: [$("rp-tags")] },
+      { id: "info", label: "Info", icon: "circle-info", els: [$("rp-source"), $("rp-frontmatter")] },
     ],
   }),
 };
@@ -8439,7 +8446,7 @@ autoscroll = createAutoscroll({
   getSpeed: () => getSettings().autoScrollSpeed,
   onChange: (running) => {
     const btn = $("autoscrollbtn");
-    btn.textContent = running ? "⏸ Stop" : "▶ Scroll";
+    setIcon(btn, running ? "pause" : "play", running ? "Stop" : "Scroll");
     btn.setAttribute("aria-pressed", String(running));
   },
 });
@@ -8825,10 +8832,10 @@ function wireConnectionTest(key, label) {
     applyIntegrationBadge(key, res);
     syncIntegrationControls();
     if (res.state === "enabled") {
-      btn.textContent = "✓ Connected";
+      setIcon(btn, "check", "Connected");
       toast(`${label} connection OK.`);
     } else {
-      btn.textContent = "✗ Failed";
+      setIcon(btn, "xmark", "Failed");
       toast(`${label} test failed: ${res.reason}`, true);
     }
     setTimeout(() => { btn.textContent = "Test connection"; btn.disabled = false; }, 3000);
@@ -9315,7 +9322,7 @@ function renderKeybindings() {
     const reset = document.createElement("button");
     reset.type = "button";
     reset.className = "keybinding-reset";
-    reset.textContent = "↺";
+    setIcon(reset, "rotate-left");
     reset.title = "Reset to default";
     reset.setAttribute("aria-label", `Reset ${label.textContent}`);
     reset.hidden = sameBinding(bindings[action], DEFAULT_KEYBINDINGS[action]);
@@ -9638,11 +9645,11 @@ function dedupeBySha(items) {
 function statusInfoFor(sha) {
   const status = _verifyStatus.get(sha);
   switch (status) {
-    case "ok": return { icon: "●", cls: "ok", title: "Verified: matches its recorded hash" };
-    case "missing": return { icon: "✕", cls: "bad", title: "Missing: the file is no longer in storage" };
-    case "corrupted": return { icon: "✕", cls: "bad", title: "Corrupted: contents no longer match the recorded hash" };
-    case "error": return { icon: "?", cls: "error", title: "Verification failed (network or server error)" };
-    default: return { icon: "○", cls: "unknown", title: "Not yet verified — use Settings → Attachments → Verify…" };
+    case "ok": return { icon: "circle-check", cls: "ok", title: "Verified: matches its recorded hash" };
+    case "missing": return { icon: "circle-xmark", cls: "bad", title: "Missing: the file is no longer in storage" };
+    case "corrupted": return { icon: "circle-xmark", cls: "bad", title: "Corrupted: contents no longer match the recorded hash" };
+    case "error": return { icon: "circle-question", cls: "error", title: "Verification failed (network or server error)" };
+    default: return { icon: "circle-question", cls: "unknown", title: "Not yet verified — use Settings → Attachments → Verify…" };
   }
 }
 
@@ -9695,7 +9702,7 @@ function renderAttachmentsManager(items) {
     const statusEl = document.createElement("span");
     statusEl.className = `attach-status ${info.cls}`;
     statusEl.title = info.title;
-    statusEl.textContent = info.icon;
+    setIcon(statusEl, info.icon);
     statusEl.setAttribute("role", "status");
     statusEl.setAttribute("aria-label", info.title);
     const hint = document.createElement("div");

@@ -111,7 +111,7 @@ test('create a folder and a note inside it; tree shows icon, count and status', 
   await fillDialog(page, { name: 'projects' });
   await expect(row(page, 'projects')).toBeVisible();
   await expect(row(page, 'projects').locator('.count')).toHaveText('[0]');
-  await expect(row(page, 'projects').locator('.icon')).toHaveText('📂');
+  await expect(row(page, 'projects').locator('.icon')).toHaveAttribute('data-fa', 'folder-open');
   await expect(page.locator('#tree-status')).toHaveText('0 notes · 1 folder');
 
   // The new folder is selected, so "+ Note" lands inside it.
@@ -192,7 +192,7 @@ test('folder collapse state, expand/collapse all, and persistence across reload'
   await expect(row(page, 'projects/roadmap.md')).toBeVisible();
   await row(page, 'projects').click();
   await expect(row(page, 'projects/roadmap.md')).toHaveCount(0);
-  await expect(row(page, 'projects').locator('.icon')).toHaveText('📁');
+  await expect(row(page, 'projects').locator('.icon')).toHaveAttribute('data-fa', 'folder');
   await expect(row(page, 'projects').locator('.count')).toHaveText('[1]'); // count survives collapse
   await page.reload();
   await page.waitForFunction(() => document.getElementById('tree-status')?.textContent !== '');
@@ -814,13 +814,15 @@ test('desktop: the Scroll button moves the note by itself and a touch of the whe
   await expect(button).toBeVisible();
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'true');
-  await expect(button).toHaveText('⏸ Stop');
+  await expect(button).toHaveText('Stop');
+  await expect(button).toHaveAttribute('data-fa', 'pause');
   await expect.poll(() => page.evaluate(() => document.getElementById('note').scrollTop)).toBeGreaterThan(40);
 
   await page.locator('#note').hover();
   await page.mouse.wheel(0, 10);
   await expect(button).toHaveAttribute('aria-pressed', 'false');
-  await expect(button).toHaveText('▶ Scroll');
+  await expect(button).toHaveText('Scroll');
+  await expect(button).toHaveAttribute('data-fa', 'play');
   const stopped = await page.evaluate(() => document.getElementById('note').scrollTop);
   await page.waitForTimeout(400);
   expect(Math.abs((await page.evaluate(() => document.getElementById('note').scrollTop)) - stopped)).toBeLessThan(3);

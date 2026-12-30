@@ -589,8 +589,8 @@ export function setSidebarSectionOrder(order, storage = defaultStorage()) {
 // their top bar item through the plugin registry (#179), so it holds the core
 // items plus those of the plugins registered at the moment.
 export const TOPBAR_ITEMS = [
-  { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: '◐' },
-  { id: 'help', elementId: 'helpbtn', label: 'Help', icon: '?' },
+  { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: 'circle-half-stroke' },
+  { id: 'help', elementId: 'helpbtn', label: 'Help', icon: 'circle-question' },
 ];
 
 /** Add a top bar item; false (and no change) when its id is taken. */

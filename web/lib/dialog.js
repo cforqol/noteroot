@@ -3,6 +3,8 @@
  * window.prompt): promise-based so callers read like synchronous code.
  */
 
+import { setIcon } from '/lib/icons.js';
+
 function el(doc, tag, className, text) {
   const e = doc.createElement(tag);
   if (className) e.className = className;
@@ -211,7 +213,8 @@ let closeOpenMenu = null;
 
 /**
  * Pop a context menu at viewport coordinates. Items:
- * {label, onSelect, danger?} or {separator: true}. Closes on selection,
+ * {label, onSelect, danger?, icon?} (icon: a bundled icon name, see
+ * lib/icons.js) or {separator: true}. Closes on selection,
  * outside press or Escape. Returns the close function.
  */
 export function showMenu(x, y, items, doc = document) {
@@ -237,7 +240,8 @@ export function showMenu(x, y, items, doc = document) {
     b.type = 'button';
     b.className = item.danger ? 'ctx-item danger' : 'ctx-item';
     b.setAttribute('role', 'menuitem');
-    b.textContent = item.label;
+    if (item.icon) setIcon(b, item.icon, item.label);
+    else b.textContent = item.label;
     if (item.disabled) b.disabled = true;
     b.addEventListener('click', () => {
       close();

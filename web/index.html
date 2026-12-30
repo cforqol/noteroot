@@ -17,33 +17,33 @@
 </head>
 <body>
 <header class="topbar">
-  <button id="treebtn" class="btn icon-btn ghost" aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded="true">☰</button>
+  <button id="treebtn" class="btn icon-btn ghost" aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded="true" data-fa="bars"></button>
   <span id="online-dot" class="online-dot" role="status" aria-label="Online"></span>
-  <button id="sync-status" type="button" class="sync-status" data-kind="idle" aria-haspopup="dialog" aria-label="Sync status: All changes synced. Open the list of changes." title="All changes synced."><span class="sync-icon" aria-hidden="true">⟳</span><span id="sync-status-label" class="sync-label" hidden></span></button>
+  <button id="sync-status" type="button" class="sync-status" data-kind="idle" aria-haspopup="dialog" aria-label="Sync status: All changes synced. Open the list of changes." title="All changes synced."><span class="sync-icon" aria-hidden="true" data-fa="arrows-rotate"></span><span id="sync-status-label" class="sync-label" hidden></span></button>
   <button id="sync-signin" type="button" class="btn small primary sync-signin" hidden>Sign in</button>
   <span id="sync-live" class="sr-only" role="status" aria-live="polite"></span>
   <span id="brand" class="brand">noteroot<small id="app-version" class="brand-version" hidden></small></span>
   <select id="notebooks" aria-label="Notebook"></select>
-  <button id="notebook-lock-btn" class="btn icon-btn ghost" aria-label="Notebook lock" title="Lock this notebook…" hidden>🔓</button>
+  <button id="notebook-lock-btn" class="btn icon-btn ghost" aria-label="Notebook lock" title="Lock this notebook…" hidden data-fa="lock-open"></button>
   <input id="q" type="search" placeholder="Search notes…" aria-label="Search notes (press /)" autocomplete="off">
-  <button id="search-btn" class="btn icon-btn ghost" aria-label="Search notes" title="Search notes (/)" hidden>🔍</button>
+  <button id="search-btn" class="btn icon-btn ghost" aria-label="Search notes" title="Search notes (/)" hidden data-fa="magnifying-glass"></button>
   <div id="search-popup" class="search-popup" hidden role="dialog" aria-modal="true" aria-label="Search notes">
     <div class="search-popup-row">
       <input id="search-popup-q" type="search" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
-      <button class="btn icon-btn ghost search-popup-close" aria-label="Close search">✕</button>
+      <button class="btn icon-btn ghost search-popup-close" aria-label="Close search" data-fa="xmark"></button>
     </div>
     <div id="search-popup-results" class="search-popup-results" aria-live="polite"></div>
   </div>
   <span class="spacer"></span>
   <span id="netstatus" class="net-status" data-state="online" aria-live="polite" hidden></span>
-  <button id="notemenu" class="btn icon-btn ghost" aria-label="Note actions" title="Note actions" hidden>⋯</button>
-  <button id="splitbtn" class="btn icon-btn ghost" aria-label="Split view" title="Split view: two panes side by side" aria-pressed="false">◫</button>
-  <button id="readpanebtn" class="btn icon-btn ghost" aria-label="Note panel" title="Note panel: contents, tags and links" aria-pressed="true">▤</button>
+  <button id="notemenu" class="btn icon-btn ghost" aria-label="Note actions" title="Note actions" hidden data-fa="ellipsis"></button>
+  <button id="splitbtn" class="btn icon-btn ghost" aria-label="Split view" title="Split view: two panes side by side" aria-pressed="false" data-fa="table-columns"></button>
+  <button id="readpanebtn" class="btn icon-btn ghost" aria-label="Note panel" title="Note panel: contents, tags and links" aria-pressed="true" data-fa="table-list"></button>
   <span class="topbar-sep" aria-hidden="true"></span>
-  <button id="themebtn" class="btn icon-btn ghost" aria-label="Theme: auto" title="Theme: auto (click to change)">◐</button>
-  <button id="helpbtn" class="btn icon-btn ghost" aria-label="Help" title="Guide and shortcuts (?)">?</button>
-  <button id="settingsbtn" class="btn icon-btn ghost" aria-label="Settings" title="Settings">⚙</button>
-  <button id="morebtn" class="btn icon-btn ghost" aria-label="More" title="More" aria-haspopup="menu">⋮</button>
+  <button id="themebtn" class="btn icon-btn ghost" aria-label="Theme: auto" title="Theme: auto (click to change)" data-fa="circle-half-stroke"></button>
+  <button id="helpbtn" class="btn icon-btn ghost" aria-label="Help" title="Guide and shortcuts (?)" data-fa="circle-question"></button>
+  <button id="settingsbtn" class="btn icon-btn ghost" aria-label="Settings" title="Settings" data-fa="gear"></button>
+  <button id="morebtn" class="btn icon-btn ghost" aria-label="More" title="More" aria-haspopup="menu" data-fa="ellipsis-vertical"></button>
 </header>
 <main>
   <aside id="sidebar" aria-label="Sidebar">
@@ -55,54 +55,54 @@
     <div id="tree-tools" class="tree-tools">
       <div class="split-btn" id="new-split">
         <button id="new-note" class="btn small split-main" title="New note: scratchpad (N). Named note: Shift+N">+</button>
-        <button id="new-more" class="btn small split-caret" aria-label="New note, folder or import" title="New note, folder or import file" aria-haspopup="menu" aria-expanded="false">▾</button>
+        <button id="new-more" class="btn small split-caret" aria-label="New note, folder or import" title="New note, folder or import file" aria-haspopup="menu" aria-expanded="false" data-fa="caret-down"></button>
       </div>
-      <button id="todays-note" class="btn small icon-btn ghost" title="Today's note (Ctrl/⌘+Shift+N)" aria-label="Today's note">📅</button>
+      <button id="todays-note" class="btn small icon-btn ghost" title="Today's note (Ctrl/⌘+Shift+N)" aria-label="Today's note" data-fa="calendar-day"></button>
       <!-- Kept for direct clicks/automation; the caret menu drives them now. -->
       <button id="new-note-named" class="btn small" title="New note with a name" hidden>+ Named</button>
       <button id="new-folder" class="btn small" title="New folder" hidden>+ Folder</button>
       <button id="import-note-file" class="btn small" title="Import .md or .txt file as note" hidden>+ File</button>
       <span class="spacer"></span>
-      <button id="tree-expand" class="btn small icon-btn ghost" aria-label="Expand all folders" title="Expand all">⊞</button>
-      <button id="tree-collapse" class="btn small icon-btn ghost" aria-label="Collapse all folders" title="Collapse all">⊟</button>
+      <button id="tree-expand" class="btn small icon-btn ghost" aria-label="Expand all folders" title="Expand all" data-fa="square-plus"></button>
+      <button id="tree-collapse" class="btn small icon-btn ghost" aria-label="Collapse all folders" title="Collapse all" data-fa="square-minus"></button>
     </div>
     <div id="multi-bar" class="multi-bar" hidden>
       <span id="multi-count" class="multi-count"></span>
       <span class="spacer"></span>
-      <button id="multi-clear" class="btn small icon-btn ghost" aria-label="Clear the selection" title="Clear the selection">✕</button>
-      <button id="multi-move" class="btn small icon-btn ghost" aria-label="Move selected notes to a folder" title="Move selected notes to a folder">📂</button>
+      <button id="multi-clear" class="btn small icon-btn ghost" aria-label="Clear the selection" title="Clear the selection" data-fa="xmark"></button>
+      <button id="multi-move" class="btn small icon-btn ghost" aria-label="Move selected notes to a folder" title="Move selected notes to a folder" data-fa="folder-open"></button>
       <div class="split-btn" id="multi-download-split">
-        <button id="multi-download" class="btn small icon-btn ghost split-main" aria-label="Download selected notes as a zip" title="Download selected notes as a zip">📦</button>
-        <button id="multi-download-more" class="btn small icon-btn ghost split-caret" aria-label="Download options" title="Download options" aria-haspopup="menu" aria-expanded="false">▾</button>
+        <button id="multi-download" class="btn small icon-btn ghost split-main" aria-label="Download selected notes as a zip" title="Download selected notes as a zip" data-fa="box-archive"></button>
+        <button id="multi-download-more" class="btn small icon-btn ghost split-caret" aria-label="Download options" title="Download options" aria-haspopup="menu" aria-expanded="false" data-fa="caret-down"></button>
       </div>
-      <button id="multi-delete" class="btn small icon-btn ghost-danger" aria-label="Move the selected notes to the trash" title="Move the selected notes to the trash">🗑</button>
+      <button id="multi-delete" class="btn small icon-btn ghost-danger" aria-label="Move the selected notes to the trash" title="Move the selected notes to the trash" data-fa="trash-can"></button>
     </div>
     <div id="bookmarks-section" class="bookmarks-section" hidden>
-      <div class="bookmarks-header"><span>📌 Pins</span></div>
+      <div class="bookmarks-header"><span data-fa="thumbtack">Pins</span></div>
       <nav id="bookmarks-list" class="bookmarks-list" aria-label="Pinned notes"></nav>
     </div>
     <div id="tree-locked" class="tree-locked" hidden>
-      <span class="tree-locked-icon" aria-hidden="true">🔒</span>
+      <span class="tree-locked-icon" aria-hidden="true" data-fa="lock"></span>
       <p class="tree-locked-msg">This notebook is locked.</p>
       <button id="tree-unlock-btn" class="btn">Unlock notebook…</button>
     </div>
     <nav id="tree" aria-label="Notes"></nav>
     <div id="daily-notes-section" class="daily-notes-section sidebar-section" data-sidebar-section="daily-notes" hidden>
       <button id="daily-notes-toggle" type="button" class="daily-notes-header" aria-expanded="true" aria-controls="daily-notes-list">
-        <span id="daily-notes-caret" class="caret">▾</span><span id="daily-notes-label">Daily Notes</span><span id="daily-notes-count" class="count"></span>
+        <span id="daily-notes-caret" class="caret" data-fa="caret-down"></span><span id="daily-notes-label">Daily Notes</span><span id="daily-notes-count" class="count"></span>
       </button>
       <div id="daily-notes-list" class="daily-notes-list" role="list" aria-label="Daily notes"></div>
     </div>
     <div id="tags-section" class="tags-section sidebar-section" data-sidebar-section="tags" hidden>
       <button id="tags-toggle" type="button" class="tags-header" aria-expanded="true" aria-controls="tags-list">
-        <span id="tags-caret" class="caret">▾</span><span>Tags</span>
+        <span id="tags-caret" class="caret" data-fa="caret-down"></span><span>Tags</span>
       </button>
       <div id="tags-list" class="tags-list" role="list" aria-label="Tags"></div>
     </div>
     <div id="collections-section" class="collections-section sidebar-section" data-sidebar-section="collections" hidden>
       <div class="collections-header">
         <button id="collections-toggle" type="button" class="collections-toggle" aria-expanded="true" aria-controls="collections-list">
-          <span id="collections-caret" class="caret">▾</span><span>Collections</span>
+          <span id="collections-caret" class="caret" data-fa="caret-down"></span><span>Collections</span>
         </button>
         <button id="collections-add" type="button" class="btn small icon-btn ghost" aria-label="New collection" title="New collection: save a search" draggable="false">＋</button>
       </div>
@@ -110,24 +110,24 @@
     </div>
     <div id="comments-section" class="comments-section sidebar-section" data-sidebar-section="comments" hidden>
       <button id="comments-toggle" type="button" class="comments-header" aria-expanded="true" aria-controls="comments-list">
-        <span id="comments-caret" class="caret">▾</span><span>Comments</span><span id="comments-count" class="count"></span>
+        <span id="comments-caret" class="caret" data-fa="caret-down"></span><span>Comments</span><span id="comments-count" class="count"></span>
       </button>
       <div id="comments-list" class="comments-list" role="list" aria-label="Comments"></div>
     </div>
     <div id="ai-section" class="ai-section" hidden>
       <button id="ai-toggle" type="button" class="ai-header" aria-expanded="true" aria-controls="ai-body">
-        <span id="ai-caret" class="caret">▾</span><span>Assistant</span>
+        <span id="ai-caret" class="caret" data-fa="caret-down"></span><span>Assistant</span>
       </button>
       <div id="ai-body" class="ai-body"></div>
     </div>
     <div id="trash-section" class="trash-section sidebar-section" data-sidebar-section="trash" hidden>
       <div class="trash-header">
         <button id="trash-toggle" type="button" class="trash-toggle" aria-expanded="true" aria-controls="trash-sidebar-list">
-          <span id="trash-caret" class="caret">▾</span><span>Trash</span><span id="trash-section-count" class="count"></span>
+          <span id="trash-caret" class="caret" data-fa="caret-down"></span><span>Trash</span><span id="trash-section-count" class="count"></span>
         </button>
-        <button id="trash-sort-field" class="btn small icon-btn ghost" aria-label="Sort trash by" title="Sort trash by…" draggable="false">⇅</button>
-        <button id="trash-sort-dir" class="btn small icon-btn ghost" aria-label="Sort direction: ascending" title="Sort direction: ascending (click to reverse)" draggable="false">▲</button>
-        <button id="trash-empty-all" class="btn small icon-btn ghost-danger" aria-label="Empty trash" title="Permanently delete everything in the trash" draggable="false">🗑</button>
+        <button id="trash-sort-field" class="btn small icon-btn ghost" aria-label="Sort trash by" title="Sort trash by…" draggable="false" data-fa="sort"></button>
+        <button id="trash-sort-dir" class="btn small icon-btn ghost" aria-label="Sort direction: ascending" title="Sort direction: ascending (click to reverse)" draggable="false" data-fa="caret-up"></button>
+        <button id="trash-empty-all" class="btn small icon-btn ghost-danger" aria-label="Empty trash" title="Permanently delete everything in the trash" draggable="false" data-fa="trash-can"></button>
       </div>
       <div id="trash-sidebar-list" class="trash-sidebar-list" role="list" aria-label="Trashed notes"></div>
     </div>
@@ -146,12 +146,12 @@
     <div id="note-bar" class="split-head note-bar" hidden>
       <span id="note-path" class="split-path"></span>
       <span class="spacer"></span>
-      <button id="autoscrollbtn" class="btn small ghost" title="Scroll down by itself while you read; touch or a scroll key stops it" aria-pressed="false" hidden>▶ Scroll</button>
-      <button id="copybtn" class="btn small ghost" title="Copy the note contents without its frontmatter" hidden>⧉ Copy</button>
-      <button id="historybtn" class="btn small ghost" title="Note history" hidden>🕐 History</button>
-      <button id="notereloadbtn" class="btn small ghost" title="Reload this note from the server and refresh its offline copy" hidden>⟳ Reload</button>
-      <button id="noteactionsbtn" class="btn small icon-btn ghost" aria-label="Note actions: copy, history, edit" title="Copy, history, edit" aria-haspopup="menu" aria-expanded="false" hidden>⋯</button>
-      <button id="editbtn" class="btn small edit-inline" title="Edit this note (E)" hidden>✎ Edit</button>
+      <button id="autoscrollbtn" class="btn small ghost" title="Scroll down by itself while you read; touch or a scroll key stops it" aria-pressed="false" hidden data-fa="play">Scroll</button>
+      <button id="copybtn" class="btn small ghost" title="Copy the note contents without its frontmatter" hidden data-fa="copy">Copy</button>
+      <button id="historybtn" class="btn small ghost" title="Note history" hidden data-fa="clock-rotate-left">History</button>
+      <button id="notereloadbtn" class="btn small ghost" title="Reload this note from the server and refresh its offline copy" hidden data-fa="arrows-rotate">Reload</button>
+      <button id="noteactionsbtn" class="btn small icon-btn ghost" aria-label="Note actions: copy, history, edit" title="Copy, history, edit" aria-haspopup="menu" aria-expanded="false" hidden data-fa="ellipsis"></button>
+      <button id="editbtn" class="btn small edit-inline" title="Edit this note (E)" hidden data-fa="pen">Edit</button>
     </div>
     <article id="note" tabindex="-1"></article>
     <section id="editor" hidden>
@@ -159,11 +159,11 @@
       <div class="toolbar">
         <span id="editormode" class="mode-chip"></span>
         <button id="modeswitch" type="button" class="btn small ghost" hidden>Use plain text</button>
-        <button id="undobtn" type="button" class="btn small ghost" title="Undo (Ctrl/⌘+Z)" hidden>↶ Undo</button>
-        <button id="redobtn" type="button" class="btn small ghost" title="Redo (Ctrl/⌘+Shift+Z)" hidden>↷ Redo</button>
-        <button id="attachbtn" type="button" class="btn small ghost" title="Attach a file, link or note">📎 Attach</button>
+        <button id="undobtn" type="button" class="btn small ghost" title="Undo (Ctrl/⌘+Z)" hidden data-fa="rotate-left">Undo</button>
+        <button id="redobtn" type="button" class="btn small ghost" title="Redo (Ctrl/⌘+Shift+Z)" hidden data-fa="rotate-right">Redo</button>
+        <button id="attachbtn" type="button" class="btn small ghost" title="Attach a file, link or note" data-fa="paperclip">Attach</button>
         <input id="attach-file" type="file" multiple hidden>
-        <button id="tablebtn" type="button" class="btn small ghost" title="Table tools: add or delete rows and columns" aria-haspopup="menu" aria-expanded="false" hidden>▦ Table</button>
+        <button id="tablebtn" type="button" class="btn small ghost" title="Table tools: add or delete rows and columns" aria-haspopup="menu" aria-expanded="false" hidden data-fa="table">Table</button>
         <span id="lockstate" class="muted small"></span>
         <span class="spacer"></span>
         <button id="edit-copybtn" type="button" class="btn small ghost" title="Copy selection (or entire note if nothing is selected)">Copy</button>
@@ -188,9 +188,9 @@
       <div class="split-head">
         <span id="split-path" class="split-path">Nothing open</span>
         <span class="spacer"></span>
-        <button id="split-swap" class="btn small ghost" title="Swap this note with the main pane" disabled>⇄</button>
+        <button id="split-swap" class="btn small ghost" title="Swap this note with the main pane" disabled data-fa="right-left"></button>
         <button id="split-edit" class="btn small edit-inline" title="Edit this note in the second pane" disabled>Edit</button>
-        <button id="split-close" class="btn small icon-btn ghost" aria-label="Close the second pane" title="Close the second pane">✕</button>
+        <button id="split-close" class="btn small icon-btn ghost" aria-label="Close the second pane" title="Close the second pane" data-fa="xmark"></button>
       </div>
       <article id="split-note"></article>
       <div class="editor-wrap">
@@ -211,14 +211,14 @@
       <div class="split-head">
         <span id="pdf-title" class="split-path">PDF</span>
         <span class="spacer"></span>
-        <button id="pdf-close" class="btn small icon-btn ghost" aria-label="Close the PDF reader" title="Close the PDF reader">✕</button>
+        <button id="pdf-close" class="btn small icon-btn ghost" aria-label="Close the PDF reader" title="Close the PDF reader" data-fa="xmark"></button>
       </div>
       <iframe id="pdf-frame" title="PDF"></iframe>
     </section>
     <aside id="readpane" hidden aria-label="Note panel">
       <div class="rp-head">
         <span class="rp-title">Note panel</span>
-        <button id="readpane-close" class="btn icon-btn ghost" aria-label="Hide the note panel" title="Hide the note panel">✕</button>
+        <button id="readpane-close" class="btn icon-btn ghost" aria-label="Hide the note panel" title="Hide the note panel" data-fa="xmark"></button>
       </div>
       <section class="rp-sec" id="rp-source" hidden>
         <h2>Source</h2>
@@ -254,7 +254,7 @@
 </main>
 
 <div id="img-lightbox" class="img-lightbox" hidden aria-modal="true" role="dialog" aria-label="Image viewer">
-  <button class="img-lightbox-close" id="img-lightbox-close" aria-label="Close image viewer">✕</button>
+  <button class="img-lightbox-close" id="img-lightbox-close" aria-label="Close image viewer" data-fa="xmark"></button>
   <img id="img-lightbox-img" src="" alt="" class="img-lightbox-img">
 </div>
 
@@ -1023,9 +1023,9 @@
       <button id="history-close" class="btn icon-btn ghost" aria-label="Close">×</button>
     </div>
     <div class="history-nav">
-      <button id="history-newer" class="btn small" title="Newer version">◀ Newer</button>
+      <button id="history-newer" class="btn small" title="Newer version" data-fa="chevron-left">Newer</button>
       <span id="history-position" class="history-position"></span>
-      <button id="history-older" class="btn small" title="Older version">Older ▶</button>
+      <button id="history-older" class="btn small" title="Older version">Older <span data-fa="chevron-right"></span></button>
       <span class="spacer"></span>
       <button id="history-restore" class="btn small" title="Save this version as a new revision; no history entry is replaced">Restore this version</button>
       <button id="history-load-more" class="btn small ghost" hidden>Load more…</button>

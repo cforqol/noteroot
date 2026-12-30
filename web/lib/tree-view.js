@@ -3,6 +3,7 @@
  * icon/color, recursive note counts in brackets, active-note highlight,
  * and a per-row actions button (also reachable by right-click).
  */
+import { setIcon } from './icons.js';
 import { annotateCounts } from './tree.js';
 import { noteCacheStatus } from './offline.js';
 
@@ -202,7 +203,7 @@ function buildRootDropZone(doc, onDropNote, onDropFolder, onRootMenu) {
   btn.setAttribute('aria-label', 'Notebook root — drop here to move a note or folder to the root');
   const icon = doc.createElement('span');
   icon.className = 'icon';
-  icon.textContent = '📂';
+  setIcon(icon, 'folder-open');
   const label = doc.createElement('span');
   label.className = 'label';
   label.textContent = '/ root';
@@ -213,7 +214,7 @@ function buildRootDropZone(doc, onDropNote, onDropFolder, onRootMenu) {
     const menu = doc.createElement('button');
     menu.type = 'button';
     menu.className = 'row-menu';
-    menu.textContent = '⋯';
+    setIcon(menu, 'ellipsis');
     menu.setAttribute('aria-label', 'Actions for the notebook root');
     menu.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -310,7 +311,7 @@ export function renderTree(container, root, ctx = {}, doc = document) {
     const b = doc.createElement('button');
     b.type = 'button';
     b.className = 'row-menu';
-    b.textContent = '⋯';
+    setIcon(b, 'ellipsis');
     b.setAttribute('aria-label', `Actions for ${node.name}`);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -349,10 +350,12 @@ export function renderTree(container, root, ctx = {}, doc = document) {
         if (node.path === selected) main.classList.add('selected');
         if (node.locked) main.classList.add('locked');
         markUnsynced(main, node);
-        caret.textContent = isCollapsed ? '▸' : '▾';
+        setIcon(caret, isCollapsed ? 'caret-right' : 'caret-down');
         const icon = doc.createElement('span');
         icon.className = 'icon';
-        icon.textContent = node.locked ? '🔒' : (deco.emoji || (isCollapsed ? '📁' : '📂'));
+        if (node.locked) setIcon(icon, 'lock');
+        else if (deco.emoji) icon.textContent = deco.emoji; // glyph-ok: user data
+        else setIcon(icon, isCollapsed ? 'folder' : 'folder-open');
         const label = doc.createElement('span');
         label.className = 'label';
         label.textContent = node.name;
@@ -422,7 +425,7 @@ export function renderTree(container, root, ctx = {}, doc = document) {
         if (node.locked) {
           const lock = doc.createElement('span');
           lock.className = 'icon lock-icon';
-          lock.textContent = '🔒';
+          setIcon(lock, 'lock');
           main.append(caret, lock, ...(dot ? [dot] : []), label);
         } else {
           main.append(caret, ...(dot ? [dot] : []), label);

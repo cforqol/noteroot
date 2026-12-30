@@ -4,6 +4,7 @@
  * button and the right-click menu (rename, delete, ...). The menu itself
  * is owned by the caller; this only renders rows and reports clicks.
  */
+import { setIcon } from './icons.js';
 import { noteCacheStatus } from './offline.js';
 import { buildCacheDot } from './tree-view.js';
 
@@ -32,7 +33,7 @@ export function renderDailyNotes(container, notes, ctx, doc = document) {
   if (!notes.length) {
     const p = doc.createElement('p');
     p.className = 'muted small';
-    p.textContent = "No daily notes yet. Click 📅 to create today's note.";
+    p.textContent = "No daily notes yet. Use Today's note to create it.";
     container.append(p);
     return;
   }
@@ -62,7 +63,7 @@ export function renderDailyNotes(container, notes, ctx, doc = document) {
     const menu = doc.createElement('button');
     menu.type = 'button';
     menu.className = 'row-menu';
-    menu.textContent = '⋯';
+    setIcon(menu, 'ellipsis');
     menu.setAttribute('aria-label', `Actions for ${label}`);
     menu.addEventListener('click', (e) => {
       e.stopPropagation();

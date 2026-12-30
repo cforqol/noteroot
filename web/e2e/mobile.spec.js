@@ -121,7 +121,7 @@ test('Copy, History, Scroll and Edit sit behind one dropdown', async ({ page }) 
   await expect(page.locator('#editbtn')).toBeHidden();
   await expect(page.locator('#autoscrollbtn')).toBeHidden();
   await page.click('#noteactionsbtn');
-  await expect(page.locator('.ctx-item')).toHaveText(['⧉ Copy', '🕐 History', '▶ Scroll', '✎ Edit']);
+  await expect(page.locator('.ctx-item')).toHaveText(['Copy', 'History', 'Scroll', 'Edit']);
   await page.locator('.ctx-item', { hasText: 'Edit' }).click();
   await expect(page.locator('#editor')).toBeVisible();
 });

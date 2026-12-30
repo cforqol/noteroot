@@ -16,6 +16,7 @@
  * ever reaches a log.
  */
 
+import { setIcon } from './icons.js';
 import { formDialog, confirmDialog } from './dialog.js';
 import { saveConflictCopy, conflictDate, CONFLICTS_CHANGED_EVENT } from './conflicts.js';
 import { statusModel, describeOp } from './sync-status.js';
@@ -345,7 +346,8 @@ export function createSyncPanel({
     backdrop.addEventListener('click', close);
     content = el(doc, 'div', 'modal-content sync-panel-content');
     const head = el(doc, 'div', 'modal-header');
-    const closeX = button(doc, '✕', 'close-x', 'btn icon-btn ghost');
+    const closeX = button(doc, '', 'close-x', 'btn icon-btn ghost');
+    setIcon(closeX, 'xmark');
     closeX.setAttribute('aria-label', 'Close');
     closeX.dataset.close = '';
     closeX.addEventListener('click', close);
