@@ -89,7 +89,16 @@ async function selectShown(page, blockIndex, text) {
   await expect(async () => {
     await select(page, blockIndex, text);
     await expect(page.locator('.hl-pop')).toBeVisible({ timeout: 1500 });
+    await expect(page.getByRole('button', { name: 'Highlight', exact: true })).toBeVisible({ timeout: 1500 });
   }).toPass({ timeout: 15000 });
+}
+
+// Select and click Highlight together: under load a redraw can drop the selection (and the popover) between the two.
+async function highlightSelection(page, pick) {
+  await expect(async () => {
+    await pick();
+    await page.getByRole('button', { name: 'Highlight', exact: true }).click({ timeout: 1500 });
+  }).toPass({ timeout: 20000 });
 }
 
 test('selecting words highlights the right paragraph and shows them marked; the source gets ==text==', async ({ page }) => {
@@ -98,8 +107,7 @@ test('selecting words highlights the right paragraph and shows them marked; the 
   await expect(page.locator('#note')).toContainText('same words there');
 
 
-  await selectShown(page, 2, 'same words');
-  await page.getByRole('button', { name: 'Highlight', exact: true }).click();
+  await highlightSelection(page, () => select(page, 2, 'same words'));
   await expect(page.locator('#note mark')).toHaveText('same words');
   expect(await source('hl.md')).toContain('\nthe same words here\n\nthe ==same words== there with **bold text** and a [link](http://example.org/x) end\n');
   // the first paragraph, with the same words, is untouched
@@ -109,8 +117,7 @@ test('selecting words highlights the right paragraph and shows them marked; the 
 test('a selection across bold text and a link is marked piece by piece, and Remove takes one out', async ({ page }) => {
   await put('hl2.md', 'start **bold text** middle [link text](http://example.org/x) end\n');
   await open(page, 'hl2.md');
-  await selectShown(page, 1, 'bold text middle link');
-  await page.getByRole('button', { name: 'Highlight', exact: true }).click();
+  await highlightSelection(page, () => select(page, 1, 'bold text middle link'));
   await expect(page.locator('#note mark').first()).toBeVisible();
   expect(await source('hl2.md')).toContain('\nstart **==bold text==** ==middle== [==link== text](http://example.org/x) end\n');
   await page.locator('#note mark').first().click();
@@ -141,8 +148,9 @@ test('a triple click on a paragraph offers Highlight and marks all of it', async
   await open(page, 'hl5.md');
   const para = page.locator('#note p', { hasText: 'second paragraph' });
   await expect(para).toBeVisible();
-  await para.click({ clickCount: 3 });
-  await page.getByRole('button', { name: 'Highlight', exact: true }).click();
+  // A redraw of the reader just after the note opens drops the selection, so the triple
+  // click is repeated until the popover is up.
+  await highlightSelection(page, () => para.click({ clickCount: 3 }));
   await expect(page.locator('#note mark')).toHaveText('second paragraph there');
   expect(await source('hl5.md')).toContain('\n==second paragraph there==\n');
 });
