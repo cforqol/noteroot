@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { describe, it, expect, beforeEach } from '@jest/globals';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ICONS, hasIcon, icon, setIcon, hydrateIcons } from '../../lib/icons.js';
@@ -188,5 +188,40 @@ describe('hydrateIcons()', () => {
     const b = document.getElementById('a');
     expect(b.querySelectorAll('svg')).toHaveLength(1);
     expect(b.textContent.trim()).toBe('Menu');
+  });
+});
+
+describe('name integrity (ADR 0017)', () => {
+  const sources = () => {
+    const files = ['app.js', 'index.html'];
+    for (const f of readdirSync(join(webDir, 'lib'))) if (f.endsWith('.js') && f !== 'icons.js' && !f.startsWith('turndown')) files.push(`lib/${f}`);
+    for (const d of readdirSync(join(webDir, 'plugins'), { withFileTypes: true })) if (d.isDirectory()) files.push(`plugins/${d.name}/plugin.js`);
+    return files.map((f) => [f, read(f)]);
+  };
+  const names = new Set(Object.keys(ICONS));
+
+  it('every name given to data-fa, setIcon or an icon: property is a bundled icon', () => {
+    const bad = [];
+    for (const [file, src] of sources()) {
+      const found = [
+        ...src.matchAll(/data-fa="([^"]*)"/g),
+        ...src.matchAll(/\bsetIcon\([^,()]+(?:\([^()]*\))?,\s*['"]([a-z0-9-]+)['"]/g),
+        ...src.matchAll(/\bicon:\s*['"]([a-z0-9-]+)['"]/g),
+      ];
+      for (const m of found) if (!names.has(m[1])) bad.push(`${file}: ${m[1]}`);
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('every bundled icon is used at least once, so the map stays minimal', () => {
+    const all = sources().map(([, s]) => s).join('\n');
+    const unused = [...names].filter((n) => !new RegExp(`["'\`]${n}["'\`]`).test(all));
+    expect(unused).toEqual([]);
+  });
+
+  it('the CSS marks use a mask with its -webkit- twin', () => {
+    const css = read('style.css');
+    expect(css).toContain('-webkit-mask: url("data:image/svg+xml');
+    expect(css).toMatch(/[^-]mask: url\("data:image\/svg\+xml/);
   });
 });
