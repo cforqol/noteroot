@@ -8406,12 +8406,12 @@ const dockBySheet = {
     onSelect: (id) => { if (id !== "notes") clearMultiNotes(); },
     views: [
       {
-        id: "notes", label: "Notes", icon: "note-sticky", always: true,
+        id: "notes", label: "Notes", icon: "folder-tree", always: true,
         els: ["bookmarks-section", "multi-bar", "tree-tools", "tree-locked", "tree", "tree-status"].map($),
       },
       { id: "daily-notes", label: "Daily", icon: "calendar-day", els: [$("daily-notes-section")] },
       { id: "tags", label: "Tags", icon: "tag", els: [$("tags-section")] },
-      { id: "collections", label: "Collections", icon: "folder-tree", els: [$("collections-section")] },
+      { id: "collections", label: "Collections", icon: "layer-group", els: [$("collections-section")] },
       { id: "comments", label: "Comments", icon: "comments", els: [$("comments-section")] },
       { id: "trash", label: "Trash", icon: "trash-can", els: [$("trash-section")] },
     ],

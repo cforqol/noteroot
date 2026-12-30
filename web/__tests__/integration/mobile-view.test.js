@@ -211,6 +211,25 @@ describe('phone view (#83)', () => {
   });
 });
 
+describe('phone sidebar dock icons (#404)', () => {
+  beforeEach(() => freshDom(true));
+
+  test('Notes uses the tree icon, Collections its own, and each tab has its own icon', async () => {
+    await bootApp();
+    const icons = {};
+    for (const tab of document.querySelectorAll('#sidebar .dock-tab')) {
+      icons[tab.dataset.dockView] = tab.querySelector('.dock-icon').dataset.fa;
+    }
+    expect(icons.notes).toBe('folder-tree');
+    expect(icons['daily-notes']).toBe('calendar-day');
+    expect(icons.tags).toBe('tag');
+    expect(icons.collections).toBe('layer-group');
+    expect(icons.trash).toBe('trash-can');
+    const all = Object.values(icons);
+    expect(new Set(all).size).toBe(all.length);
+  });
+});
+
 describe('desktop view is unchanged (#83)', () => {
   beforeEach(() => freshDom(false));
 

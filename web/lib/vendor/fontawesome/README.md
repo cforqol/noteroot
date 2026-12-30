@@ -75,6 +75,7 @@ archive and per-file checksums, and the paths together.
 | `gear` | `svgs/solid/gear.svg` | `b9a38444d7af356e89bb9b2d11852847f969e8b9a45981ca0a1387477247ae81` |
 | `image` | `svgs/solid/image.svg` | `e7e5d63b9fa0b26f56dde7d3b1f6d918fbb2d3cfc93322aff57ed968f19700c4` |
 | `key` | `svgs/solid/key.svg` | `ccb59b45b388c7183fbd2542da80d41d5941f180e0556bf440f3938474d6b80e` |
+| `layer-group` | `svgs/solid/layer-group.svg` | `2258d9c85ad933a36f5c2c8ffe3674b16446294c6bb4b83b7b98c7fece601ad3` |
 | `link` | `svgs/solid/link.svg` | `457e42a7322ec454c3ae81e07d998e7521726a805b61515c6b29443f0f0bbc21` |
 | `lock` | `svgs/solid/lock.svg` | `c235ecb8a5bfed86989c97d9be37b9647cb3f3ae3218c2f8afcbcc4e13289218` |
 | `lock-open` | `svgs/solid/lock-open.svg` | `eaa06380a14fe2712df5c0629005ee6ed2f96a25f063e6413a14bdcb8ae68bf5` |
