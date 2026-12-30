@@ -901,6 +901,13 @@ Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-on
   has the same three choices (a stored legacy `solarized-*` value falls back
   to *auto*). *Auto* follows the OS (or a theme plugin); an explicit choice
   overrides both.
+- **Show icon labels** (Settings → Appearance, #400): on by default. Off
+  hides the text beside or under icons (phone dock, Edit, Copy, History,
+  Reload, Scroll, Undo, Redo, Attach, Table); icons stay, the names stay as
+  accessible names and tooltips, and menus keep their text. Per device, stored
+  in the browser only. The chrome is compact: top bar 39 px (41 on a phone),
+  tree tools 39 px (51), phone dock 45 px (41 without labels); on a phone
+  every control keeps at least a 40 px touch target.
 - **Sidebar placement** (settings): left, right, or hidden. ☰ hides the sidebar and
   brings it back on the side it was on.
 - **Phones (≤ 720 px)**: the sidebar is a slide-in drawer (from the side chosen in

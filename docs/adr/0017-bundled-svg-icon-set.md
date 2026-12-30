@@ -299,3 +299,6 @@ Clause) covers the code; the icon paths stay CC BY 4.0.
    The guard lands last so earlier commits stay green; `glyph-ok` tags go in
    with commit 5.
 8. `docs:` README third-party line, `architecture.md`, `ui-guide.md`.
+
+
+**Amended by ADR 0018 (#400):** `setIcon` puts the text in `span.btn-label` and adds `with-label` to the element.
