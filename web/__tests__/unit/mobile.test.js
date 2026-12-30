@@ -13,6 +13,11 @@ describe('noteActionItems', () => {
     expect(h.edit).toHaveBeenCalledTimes(1);
   });
 
+  test('Copy and Edit are left out when the caller shows them as buttons (#403)', () => {
+    const items = noteActionItems({ history() {}, autoscroll: { running: false, toggle() {} } });
+    expect(items.map((i) => i.label)).toEqual(['History', 'Scroll']);
+  });
+
   test('offers Scroll or Stop scrolling between History and Edit when auto-scroll is wired (#299)', () => {
     const toggle = jest.fn();
     const idle = noteActionItems({ copy() {}, history() {}, edit() {}, autoscroll: { running: false, toggle } });

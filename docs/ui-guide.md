@@ -935,9 +935,10 @@ Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-on
     token, `--dropdown-size` (#298): at least 44×44 px on phones and touch
     (coarse pointer) devices, at least 28 px high on desktop.
   - The in-app help states that split view is desktop-only (#147).
-  - **Copy**, **History**, **Scroll** and **Edit** in the note bar collapse into
-    one **⋯** dropdown (`#noteactionsbtn`). On wider windows they are separate
-    buttons (Edit now carries the ✎ icon).
+  - On an open note the note bar shows **Copy**, **Reload** and **Edit** as
+    icon-only buttons in one row (#403); **History** and **Scroll** fold into
+    the **⋯** dropdown (`#noteactionsbtn`), which opens in the middle of the
+    screen. On wider windows all of them are separate buttons with labels.
   - **One view at a time** ([ADR 0011](adr/0011-phone-sheet-dock.md)). The
     drawer and the note panel each show a single view and switch between
     them on a bottom tab bar (the dock: 56 px tabs with icon and label, an
@@ -1252,7 +1253,7 @@ keys in the current browser.
 Unsaved drafts (`nr.pad.*`) are sealed with the browser's device key since 0.7.0, like the offline store: the
 text is not readable in `localStorage` (the note name in the key is). The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage, with sealed bodies (`noteroot-offline-v2` for notes and
-images, `noteroot-static-v20-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v21-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 

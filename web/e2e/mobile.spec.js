@@ -111,18 +111,30 @@ test('no split button, no split menu item; notebook picker is in the sidebar', a
   await expect(page.locator('.ctx-item', { hasText: 'Open in split pane' })).toHaveCount(0);
 });
 
-test('Copy, History, Scroll and Edit sit behind one dropdown', async ({ page }) => {
+test('Copy and Edit are buttons on the note bar; History and Scroll sit behind a centered dropdown (#403)', async ({ page }) => {
   await openApp(page);
   await openDrawer(page);
   await page.locator('#tree [data-path="a.md"]').click();
   await expect(page.locator('#note')).toContainText('zebrafish');
-  await expect(page.locator('#copybtn')).toBeHidden();
   await expect(page.locator('#historybtn')).toBeHidden();
-  await expect(page.locator('#editbtn')).toBeHidden();
   await expect(page.locator('#autoscrollbtn')).toBeHidden();
+  // Copy, Reload, Edit and the dropdown share one row, icon only
+  const ys = [];
+  for (const id of ['copybtn', 'notereloadbtn', 'editbtn', 'noteactionsbtn']) {
+    await expect(page.locator('#' + id)).toBeVisible();
+    const b = await page.locator('#' + id).boundingBox();
+    ys.push(b.y + b.height / 2);
+  }
+  expect(Math.max(...ys) - Math.min(...ys)).toBeLessThanOrEqual(2);
+  await expect(page.locator('#copybtn')).toHaveAccessibleName(/copy/i);
   await page.click('#noteactionsbtn');
-  await expect(page.locator('.ctx-item')).toHaveText(['Copy', 'History', 'Scroll', 'Edit']);
-  await page.locator('.ctx-item', { hasText: 'Edit' }).click();
+  await expect(page.locator('.ctx-item')).toHaveText(['History', 'Scroll']);
+  const menu = await page.locator('.ctx-menu').boundingBox();
+  const vp = page.viewportSize();
+  expect(Math.abs(menu.x + menu.width / 2 - vp.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(menu.y + menu.height / 2 - vp.height / 2)).toBeLessThanOrEqual(2);
+  await page.keyboard.press('Escape');
+  await page.locator('#editbtn').click();
   await expect(page.locator('#editor')).toBeVisible();
 });
 

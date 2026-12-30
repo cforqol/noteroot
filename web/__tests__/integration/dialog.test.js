@@ -287,6 +287,21 @@ describe('showMenu', () => {
     expect(plain.textContent).toBe('Plain');
   });
 
+  test('center puts the menu in the middle of the window, whatever x and y say (#403)', () => {
+    const spy = jest.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 200, height: 100, left: 0, top: 0, right: 200, bottom: 100,
+    });
+    try {
+      showMenu(5, 5, [{ label: 'A', onSelect() {} }], document, { center: true });
+      const menu = $q('.ctx-menu');
+      expect(menu.style.left).toBe(`${(window.innerWidth - 200) / 2}px`);
+      expect(menu.style.top).toBe(`${(window.innerHeight - 100) / 2}px`);
+      expect(menu.classList.contains('ctx-menu-center')).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('outside press and Escape close it; inside press does not', () => {
     showMenu(0, 0, [{ label: 'A', onSelect() {} }]);
     $q('.ctx-menu button').dispatchEvent(new Event('pointerdown', { bubbles: true }));

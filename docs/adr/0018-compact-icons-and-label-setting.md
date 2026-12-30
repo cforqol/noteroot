@@ -232,4 +232,4 @@ has one chromium project, so each test sets the viewport itself, 1280×800 or
 
 The desktop top bar was 51, not 49, because `#q` (34) and `#notebooks` (30) were
 taller than the 32 px buttons; both are now capped at 28 px. `--dropdown-size`
-on phones is 40 px, so the #298 e2e checks 40 instead of 44. `STATIC_CACHE` is v20.
+on phones is 40 px, so the #298 e2e checks 40 instead of 44. `STATIC_CACHE` is v20 (v21 with #403).

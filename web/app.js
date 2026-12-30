@@ -2399,11 +2399,12 @@ function setView(next) {
   $("content").classList.toggle("editing", editingView);
   // Edit belongs to reading only: while the editor is open, Done is the
   // way out, and nothing else on screen is an editable note.
-  // On a phone, Copy / History / Edit fold into the one dropdown (#83).
+  // On a phone, History / Scroll fold into the one dropdown (#83); Copy and
+  // Edit stay on the bar next to Reload, icon only (#403).
   const inline = next === "read" && !isPhone();
-  $("editbtn").hidden = !inline;
+  $("editbtn").hidden = next !== "read";
+  $("copybtn").hidden = next !== "read";
   $("historybtn").hidden = !inline;
-  $("copybtn").hidden = !inline;
   $("autoscrollbtn").hidden = !inline;
   autoscroll?.stop("view");
   $("noteactionsbtn").hidden = !(next === "read" && isPhone());
@@ -8433,11 +8434,9 @@ $("noteactionsbtn")?.addEventListener("click", () => {
   const btn = $("noteactionsbtn");
   const r = btn.getBoundingClientRect();
   showMenu(r.left, r.bottom + 4, noteActionItems({
-    copy: () => $("copybtn").click(),
     history: () => $("historybtn").click(),
     autoscroll: { running: autoscroll.running(), toggle: toggleAutoscroll },
-    edit: () => $("editbtn").click(),
-  }));
+  }), document, { center: true });
 });
 
 // Auto-scroll while reading (#299): the Scroll button (a menu item on a phone)

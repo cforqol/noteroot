@@ -217,7 +217,7 @@ let closeOpenMenu = null;
  * lib/icons.js) or {separator: true}. Closes on selection,
  * outside press or Escape. Returns the close function.
  */
-export function showMenu(x, y, items, doc = document) {
+export function showMenu(x, y, items, doc = document, { center = false } = {}) {
   if (closeOpenMenu) closeOpenMenu();
   const menu = doc.createElement('div');
   menu.className = 'ctx-menu';
@@ -268,6 +268,12 @@ export function showMenu(x, y, items, doc = document) {
   const win = doc.defaultView;
   if (r.right > win.innerWidth) menu.style.left = `${Math.max(0, win.innerWidth - r.width - 4)}px`;
   if (r.bottom > win.innerHeight) menu.style.top = `${Math.max(0, win.innerHeight - r.height - 4)}px`;
+  if (center) {
+    // Middle of the window (the phone note-actions menu, #403); x and y are ignored.
+    menu.classList.add('ctx-menu-center');
+    menu.style.left = `${Math.max(0, (win.innerWidth - r.width) / 2)}px`;
+    menu.style.top = `${Math.max(0, (win.innerHeight - r.height) / 2)}px`;
+  }
   closeOpenMenu = close;
   menu.querySelector('button')?.focus();
   return close;

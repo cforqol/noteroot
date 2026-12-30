@@ -191,16 +191,22 @@ describe('phone view (#83)', () => {
     expect(document.querySelector('header.topbar').contains($('notebooks'))).toBe(false);
   });
 
-  test('Copy, History, Scroll and Edit collapse into one dropdown', async () => {
+  test('Copy and Edit are buttons next to Reload; History and Scroll sit in the dropdown, opened centered (#403)', async () => {
     await bootApp();
     await openA();
     expect($('noteactionsbtn').hidden).toBe(false);
-    expect($('editbtn').hidden).toBe(true);
+    expect($('copybtn').hidden).toBe(false);
+    expect($('editbtn').hidden).toBe(false);
+    expect($('notereloadbtn').hidden).toBe(false);
+    expect($('historybtn').hidden).toBe(true);
+    expect($('autoscrollbtn').hidden).toBe(true);
     $('noteactionsbtn').click();
     const labels = [...document.querySelectorAll('.ctx-item')].map((b) => b.textContent.trim());
-    expect(labels).toEqual(['Copy', 'History', 'Scroll', 'Edit']);
-    expect([...document.querySelectorAll('.ctx-item')].map((b) => b.dataset.fa)).toEqual(['copy', 'clock-rotate-left', 'play', 'pen']);
-    [...document.querySelectorAll('.ctx-item')][3].click();
+    expect(labels).toEqual(['History', 'Scroll']);
+    expect([...document.querySelectorAll('.ctx-item')].map((b) => b.dataset.fa)).toEqual(['clock-rotate-left', 'play']);
+    expect(document.querySelector('.ctx-menu').classList.contains('ctx-menu-center')).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    $('editbtn').click();
     await until(() => !$('editor').hidden, 'editor opened');
   });
 });

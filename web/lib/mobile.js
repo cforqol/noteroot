@@ -4,10 +4,10 @@
 /** Menu items for the note-actions dropdown, in display order. */
 export function noteActionItems({ copy, history, edit, autoscroll }) {
   return [
-    { icon: "copy", label: "Copy", onSelect: copy },
+    ...(copy ? [{ icon: "copy", label: "Copy", onSelect: copy }] : []),
     { icon: "clock-rotate-left", label: "History", onSelect: history },
     ...(autoscroll ? [{ icon: autoscroll.running ? "pause" : "play", label: autoscroll.running ? "Stop scrolling" : "Scroll", onSelect: autoscroll.toggle }] : []),
-    { icon: "pen", label: "Edit", onSelect: edit },
+    ...(edit ? [{ icon: "pen", label: "Edit", onSelect: edit }] : []),
   ];
 }
 
