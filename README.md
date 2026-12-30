@@ -736,3 +736,7 @@ Expect strict review on two things in particular: **atomic writes** and **failur
 ## License
 
 MIT + Commons Clause — see [LICENSE](LICENSE).
+
+**Third-party:** the UI icons are [Font Awesome Free](https://fontawesome.com) 6.7.2 solid icons,
+licensed CC BY 4.0 (https://fontawesome.com/license/free); the paths and the licence text are in
+[web/lib/vendor/fontawesome](web/lib/vendor/fontawesome).

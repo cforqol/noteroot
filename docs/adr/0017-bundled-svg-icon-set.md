@@ -1,6 +1,6 @@
 # ADR 0017 — One bundled SVG icon set (Font Awesome Free) for every UI icon
 
-**Status:** proposed (design for #399; the owner has not reviewed it)
+**Status:** accepted (implemented for #399)
 **Date:** 2026-12
 **Scope:** web UI, desktop and phone alike. Folder icons chosen by the user
 (emoji in the picker, `deco.emoji`) are data and stay emoji.

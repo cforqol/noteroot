@@ -508,9 +508,9 @@ action buttons (**Insert**, **Open**, **Copy URL**, **References**,
   filter or a row deletion leaves it past the new last page — so, for
   example, deleting a row near the end doesn't unexpectedly bounce you back
   to page 1.
-- The **status icon** is gray `○` (not yet verified this session), green `●`
-  (verified against its recorded hash), red `✕` (missing or corrupted), or
-  `?` (the verify request itself failed — network or server error, not a
+- The **status icon** is a gray question-mark circle (not yet verified this session), a green
+  check circle (verified against its recorded hash), a red cross circle (missing or corrupted), or
+  a question-mark circle (the verify request itself failed — network or server error, not a
   statement about the file). Desktop gets a native tooltip; tapping a bad/`?`
   icon toggles an inline text line instead, since touch has no reliable
   hover.
@@ -705,7 +705,7 @@ Browser-side, optional extensions shipped with noteroot (not part of the core UI
 |---|---|
 | **HTML renderer** | Replaces ` ```html ` fenced blocks in read mode with sandboxed `<iframe>` previews. A "Show source / Show rendered" toggle appears below each frame. The iframe uses `sandbox="allow-scripts"` — no parent-page access. |
 | **Calendar** | Adds a 📅 button to the top bar that opens a floating draggable monthly calendar. Navigate months with ‹/›; *Today* jumps back. Drag by the title bar. |
-| **Pomodoro timer** | Adds a 🍅 button to the top bar that opens a floating timer in three rows: the phase buttons *Work / Short / Long* across the top, the countdown (SVG ring) in the middle, *Start / Reset* underneath (Start toggles Pause/Resume). Phases default to 25 / 5 / 15 min and completed pomodoros are counted for the session. Drag by the title bar. The ⚙ button opens the settings panel with the phase lengths (whole minutes, 1–180 per phase) and the notifications: **Sound** (off by default) and **Flash widget** (on by default — blinks the widget window for ~3 s when a phase ends). Everything is saved to your plugin preferences the moment you change it (see below). Changing the length of the phase on screen re-arms the countdown if it has not started, or re-scales it (never longer than the new length) if it is already running. Hiding the widget never stops the countdown: the host-built 🍅 button (`host.setRunning`, #322) then carries a running indicator (pulsing accent dot, hover text *running*). If a phase ends while the widget is hidden and flashing is enabled, a small **⏰ Time is up** dialog appears instead (OK, or Esc, dismisses it); with flashing off you only get the beep. |
+| **Pomodoro timer** | Adds a stopwatch button to the top bar that opens a floating timer in three rows: the phase buttons *Work / Short / Long* across the top, the countdown (SVG ring) in the middle, *Start / Reset* underneath (Start toggles Pause/Resume). Phases default to 25 / 5 / 15 min and completed pomodoros are counted for the session. Drag by the title bar. The ⚙ button opens the settings panel with the phase lengths (whole minutes, 1–180 per phase) and the notifications: **Sound** (off by default) and **Flash widget** (on by default — blinks the widget window for ~3 s when a phase ends). Everything is saved to your plugin preferences the moment you change it (see below). Changing the length of the phase on screen re-arms the countdown if it has not started, or re-scales it (never longer than the new length) if it is already running. Hiding the widget never stops the countdown: the host-built stopwatch button (`host.setRunning`, #322) then carries a running indicator (pulsing accent dot, hover text *running*). If a phase ends while the widget is hidden and flashing is enabled, a small **⏰ Time is up** dialog appears instead (OK, or Esc, dismisses it); with flashing off you only get the beep. |
 
 ### Server-side (Lua) plugins
 

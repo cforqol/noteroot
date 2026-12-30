@@ -590,6 +590,7 @@ is held to 100 % Jest coverage:
 | `lib/comment.js` | Comments on selected text (#363), pure string functions: `commentPathFor`, `commentIdOf`, `isCommentPath`, `newCommentText` (frontmatter and body of a comment note), `planComment` (the selection to `[[id\|text]]`, refused across markup), `planUnlink` (the nth link of an id back to its text), `withoutCommentFolders` (the tree without `_comments`). |
 | `lib/comment-ui.js` | The comment popup (hover with 150 ms delay, focus, tap; view, edit with baseSha, remove link, delete to trash; Esc and a minimal focus trap), `decorateComments` (class `comment` and `data-comment` on comment wikilinks, set with DOM APIs) and `registerCommentActions` (the Comment and Attach comment buttons added to the highlight popover). |
 | `lib/comments-view.js` | The sidebar Comments list with the orphan badge, `summarizeComments`, `splitCommentLinks` (comment links apart from other outgoing links). |
+| `lib/icons.js` | The one icon set (ADR 0017, #399): a frozen map of Font Awesome Free solid paths, `icon(name)` (an `<svg class="fa-icon">` built with `createElementNS`, unknown name throws), `setIcon(el, name, text)` (icon plus text; a name that is not a bundled icon is drawn as plain text, never as markup) and `hydrateIcons(root)` (fills every `[data-fa]`) |
 | `lib/d2-diagrams.js` | `d2` code blocks (#353): `createD2Renderer({load, isDark})` renders each block with the vendored d2.js (one worker, blocks one after the other, 100,000 character and 15 second limits, restart after a timeout), draw.io-like colours in light mode and D2's dark theme in dark mode, and shows the SVG through an `<img>` data URL, never in the page; errors appear above the unchanged source |
 | `lib/mobile.js` | Phone-layout helpers (#83): `noteActionItems` (the Copy/History/Scroll/Edit items of the note bar's ⋯ dropdown), `renderSearchResults` (fills the search dialog's and the sidebar's (`#sidebar-q` / `#sidebar-results`, #146) results boxes; snippets keep only `<b>`) and `debounce`. `app.js`'s `isPhone()` (≤ 720 px) drives `syncPhoneLayout`, which moves the notebook picker into the sidebar and closes split view on phones |
 | `lib/tables.js` | Pipe-table editing model (#169, refs #86): `findTables`, `tableAtLine`, `editTable(src, {op, line, col})` (ops `add-row-above`/`add-row-below`/`add-col-before`/`add-col-after`/`delete-row`/`delete-col`/`delete-table`; the header row and the last column can't be deleted and no row can be added above the header) and `replaceTable`. Tables inside fences or frontmatter are ignored; output is formatted like format-on-save and the source's EOL style is preserved |
@@ -693,7 +694,9 @@ cache* is `caches.delete('noteroot-offline-v2')` from the page — Cache
 Storage is shared with the worker, so no message round-trip is needed.
 Cross-origin requests are not handled by the worker at all (highlight.js and
 Mermaid are vendored under `web/lib/vendor/` and precached like any other
-module, #345). The service worker cache is a read cache, not a replica.
+module, #345). The UI icons are Font Awesome Free 6.7.2 solid paths in
+`web/lib/icons.js` (CC BY 4.0, [ADR 0017](adr/0017-bundled-svg-icon-set.md);
+licence and checksums in `web/lib/vendor/fontawesome/`). The service worker cache is a read cache, not a replica.
 
 **Offline editing and sync** — [ADR 0009](adr/0009-offline-editing-and-sync.md)
 (epic #148; a ticket text that says "ADR 0005" means this record: 0005 is the
