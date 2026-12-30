@@ -123,6 +123,10 @@ kbd {
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.ghost:hover { background: var(--hover); color: var(--fg); }
 .btn.small { min-height: 26px; padding: 2px 9px; font-size: 13px; }
+.fa-icon { width: 1em; height: 1em; fill: currentColor; flex: none; vertical-align: -0.125em; }
+/* Bundled Font Awesome SVG icons (ADR 0017): sized by the parent's font-size,
+   coloured by its colour. */
+.fa-icon { width: 1em; height: 1em; fill: currentColor; flex: none; vertical-align: -0.125em; }
 .icon-btn { min-width: 32px; padding: 2px 6px; font-size: 17px; line-height: 1; }
 .btn.small.icon-btn { min-width: 26px; padding: 2px 5px; font-size: 14px; }
 /* Notebook is locked but opened this session: same 🔓 glyph as "no lock
