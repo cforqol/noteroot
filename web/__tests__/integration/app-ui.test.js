@@ -10,6 +10,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { collapsedMenuItems } from '../../lib/topbar-menu.js';
+import { noteActionItems } from '../../lib/mobile.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, '..', '..', 'index.html'), 'utf8');
@@ -2521,5 +2523,45 @@ describe('unregistering a plugin at runtime (#179)', () => {
     expect(qa('#ui-plugins-list .plugin-row').some((r) => r.textContent.toLowerCase().includes('calendar'))).toBe(false);
     expect(window.nr.unregisterPlugin('calendar')).toBe(false);
     $('settings-close').click();
+  });
+});
+
+describe('Show icon labels (#400)', () => {
+  const toggle = (on) => {
+    const cb = q('[data-setting="iconLabels"]');
+    cb.checked = on;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  afterEach(() => toggle(true));
+
+  test('the checkbox is on by default and sets body[data-icon-labels] and nr.iconLabels at once', () => {
+    expect(document.body.dataset.iconLabels).toBe('on');
+    expect(q('[data-setting="iconLabels"]').checked).toBe(true);
+    toggle(false);
+    expect(document.body.dataset.iconLabels).toBe('off');
+    expect(localStorage.getItem('nr.iconLabels')).toContain('off');
+    toggle(true);
+    expect(document.body.dataset.iconLabels).toBe('on');
+  });
+
+  test('with labels off every labelled button keeps an accessible name and a tooltip', () => {
+    toggle(false);
+    const labelled = qa('button').filter((b) => b.querySelector('.btn-label, .dock-label'));
+    expect(labelled.length).toBeGreaterThan(8);
+    for (const b of labelled) {
+      const name = b.getAttribute('aria-label') || b.textContent.trim();
+      expect(name).not.toBe('');
+      expect(b.title).not.toBe('');
+    }
+    for (const id of ['editbtn', 'copybtn', 'historybtn', 'undobtn', 'attachbtn', 'tablebtn']) {
+      expect($(id).querySelector('.btn-label')).not.toBeNull();
+    }
+  });
+
+  test('the folded and note-action menus still carry their text', () => {
+    toggle(false);
+    expect(collapsedMenuItems().every((i) => i.label.trim() !== '')).toBe(true);
+    const items = noteActionItems({ copy() {}, history() {}, edit() {}, autoscroll: { running: false, toggle() {} } });
+    expect(items.map((i) => i.label)).toEqual(['Copy', 'History', 'Scroll', 'Edit']);
   });
 });

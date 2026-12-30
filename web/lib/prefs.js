@@ -225,6 +225,8 @@ export const SETTINGS = {
   // On by default: reordering a sidebar section is an explicit opt-in
   // (#115), not something a stray drag should trigger.
   sidebarSectionsLocked: { key: 'nr.sidebarSectionsLocked', choices: ['on', 'off'], fallback: 'on' },
+  // Text beside or under icons (#400); per device, never sent to the server
+  iconLabels: { key: 'nr.iconLabels', choices: ['on', 'off'], fallback: 'on' },
   statusBar: { key: 'nr.statusBar', choices: ['on', 'off'], fallback: 'on' },
   readingSpeed: { key: 'nr.readingSpeed', choices: ['150', '200', '250', '300'], fallback: '200' },
   splitEditSide: { key: 'nr.splitEditSide', choices: ['left', 'right'], fallback: 'left' },

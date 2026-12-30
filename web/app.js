@@ -8475,6 +8475,7 @@ function applyPreferences() {
   document.body.dataset.width = s.readingWidth;
   document.body.dataset.arrowSize = s.headingArrowSize;
   document.body.dataset.counts = s.treeCounts;
+  document.body.dataset.iconLabels = s.iconLabels;
   document.documentElement.lang = s.language;
   const sidebarLocked = s.sidebarSectionsLocked !== "off";
   document.body.dataset.sidebarLocked = sidebarLocked ? "on" : "off";

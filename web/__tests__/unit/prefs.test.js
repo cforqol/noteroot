@@ -937,3 +937,20 @@ describe('prefs defensive branches', () => {
     expect(getTopbarLayout().order).toBeDefined();
   });
 });
+
+describe('iconLabels (#400)', () => {
+  test('defaults to on, round-trips off, falls back on an invalid value', () => {
+    expect(getSetting('iconLabels')).toBe('on');
+    setSetting('iconLabels', 'off');
+    expect(getSetting('iconLabels')).toBe('off');
+    localStorage.setItem('nr.iconLabels', JSON.stringify('maybe'));
+    expect(getSetting('iconLabels')).toBe('on');
+  });
+
+  test('resetPreferences clears it and exportPreferences carries it', () => {
+    setSetting('iconLabels', 'off');
+    expect(Object.keys(exportPreferences().prefs)).toContain('nr.iconLabels');
+    resetPreferences();
+    expect(getSetting('iconLabels')).toBe('on');
+  });
+});
